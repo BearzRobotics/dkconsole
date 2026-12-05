@@ -238,7 +238,7 @@ pub const Console = struct {
     origin_y: u32 = 0,
     /// Pixel row of the status bar, when there is one: it is outside the `rows` of the terminal.
     bar_y: ?u32 = null,
-    /// The wall-clock minute the bar was last redrawn for.
+    /// The wall-clock minute (or second, with clock-seconds) the bar was last redrawn for.
     bar_minute: i64 = -1,
     /// The scroll bar was drawn the last time; when this changes the rows under it are redrawn.
     sb_visible: bool = false,
@@ -395,6 +395,7 @@ pub const Console = struct {
         self.docs_loaded = true;
         self.settings = config.Settings.resolve(.{ .etc = &self.etc_doc, .defaults = &self.defs_doc }, self.vt_num);
         self.scheme = termcore.schemes.scheme(self.settings.color_scheme);
+        config.applyColors(&self.scheme, self.settings);
         sys.log_level = sys.parseLevel(self.settings.log_level);
         self.warnInvalidSettings();
         log.info("settings: font='{s}' size={d} scale={d} color-scheme={s} scrollback={d} log-level={s} mode='{s}' display='{s}' issue-file='{s}' login-program='{s}'", .{
@@ -563,20 +564,29 @@ pub const Console = struct {
         self.fonts.deinit(a);
         self.fonts = set;
         self.renderer = render.Renderer.initMixed(self.fonts.ptrs.items, self.fonts.faces.items, main_face, self.settings.scale);
+        self.renderer.bold_bright = self.settings.bold_bright;
         // A fallback face beside a PSF main font draws into its cell, which
         // `scale` may have made taller than the height asked of the face.
         if (!main_face) for (self.fonts.faces.items) |face| {
             if (face.cell_h != self.renderer.cell_h) face.resize(self.renderer.cell_h);
         };
 
-        const cols = self.out.width() / self.renderer.cell_w;
-        const total_rows: u32 = @max(1, @min(self.out.height() / self.renderer.cell_h, 1000));
+        // Padding is space kept clear around the text; the grid is centred in what is left, and
+        // `max-columns` and `max-rows` cap it (0: as large as fits).
+        const pad = @min(self.settings.padding, (self.out.width() -| self.renderer.cell_w * min_cols) / 2, (self.out.height() -| self.renderer.cell_h * (min_rows + 1)) / 2);
+        const cols = (self.out.width() - 2 * pad) / self.renderer.cell_w;
+        const total_rows: u32 = @max(1, @min((self.out.height() - 2 * pad) / self.renderer.cell_h, 1000));
         // The status bar takes one row from the terminal; a screen too small to spare one has none.
         const bar_rows: u32 = if (self.barMode() != .off and total_rows > min_rows) 1 else 0;
-        self.cols = @intCast(@max(2, @min(cols, 1000)));
-        self.rows = @intCast(total_rows - bar_rows);
+        var term_rows = total_rows - bar_rows;
+        if (self.settings.max_rows > 0) term_rows = @min(term_rows, @max(self.settings.max_rows, min_rows));
+        var grid_cols = @max(2, @min(cols, 1000));
+        if (self.settings.max_columns > 0) grid_cols = @min(grid_cols, @max(self.settings.max_columns, min_cols));
+        self.cols = @intCast(grid_cols);
+        self.rows = @intCast(term_rows);
         self.origin_x = (self.out.width() - @as(u32, self.cols) * self.renderer.cell_w) / 2;
-        const base_y = (self.out.height() - (total_rows * self.renderer.cell_h)) / 2;
+        const block_h = (term_rows + bar_rows) * self.renderer.cell_h;
+        const base_y = (self.out.height() - block_h) / 2;
         const top = self.barMode() == .top;
         self.origin_y = base_y + if (bar_rows == 1 and top) self.renderer.cell_h else 0;
         self.bar_y = if (bar_rows == 0) null else if (top) base_y else base_y + @as(u32, self.rows) * self.renderer.cell_h;
@@ -593,17 +603,32 @@ pub const Console = struct {
         return std.meta.stringToEnum(BarMode, self.settings.status_bar) orelse .off;
     }
 
+    fn statusStyle(self: *const Console) status.Style {
+        return .{
+            .clock_24h = self.settings.clock_24h,
+            .seconds = self.settings.clock_seconds,
+            .date = status.DateFormat.parse(self.settings.date_format),
+        };
+    }
+
+    /// How often the bar's clock changes, in milliseconds.
+    fn barTickMs(self: *const Console) i64 {
+        return if (self.settings.clock_seconds) 1000 else 60_000;
+    }
+
     /// Draws the status bar into `buf`.
     fn drawStatusBar(self: *Console, buf: *const drm.Buffer) void {
         const y = self.bar_y orelse return;
         var host: [65]u8 = undefined;
-        const fields = status.now(&host, self.vt_num, self.settings.clock_24h);
+        const fields = status.now(&host, self.vt_num, self.statusStyle());
         var left_buf: [256]u8 = undefined;
         var right_buf: [256]u8 = undefined;
         const left = status.expand(&left_buf, self.settings.status_left, fields);
         const right = status.expand(&right_buf, self.settings.status_right, fields);
-        // The terminal's colours, swapped: the bar reads as a title line.
-        self.renderer.drawBar(buf, self.origin_x, y, self.cols, left, right, render.pack(self.state.colors.background), render.pack(self.state.colors.foreground));
+        // The terminal's colours, swapped, unless the settings say otherwise: the bar reads as a title line.
+        const fg = if (config.parseColor(self.settings.status_foreground)) |c| @as(u32, c) else render.pack(self.state.colors.background);
+        const bg = if (config.parseColor(self.settings.status_background)) |c| @as(u32, c) else render.pack(self.state.colors.foreground);
+        self.renderer.drawBar(buf, self.origin_x, y, self.cols, left, right, fg, bg);
     }
 
     const ScrollbarMode = enum { off, auto, always };
@@ -619,6 +644,11 @@ pub const Console = struct {
         return sb;
     }
 
+    /// The pixel column just past the last cell of the grid.
+    fn gridRight(self: *const Console) u32 {
+        return self.origin_x + @as(u32, self.cols) * self.renderer.cell_w;
+    }
+
     /// Width of the strip, and so of the place where a click counts as on it.
     fn scrollbarWidth(self: *const Console) u32 {
         return @max(4, self.renderer.cell_w / 2);
@@ -631,7 +661,7 @@ pub const Console = struct {
         const w = self.scrollbarWidth();
         const bg = render.pack(self.state.colors.background);
         const fg = render.pack(self.state.colors.foreground);
-        render.drawScrollbar(buf, buf.width -| w, self.origin_y, w, h, thumb, render.mix(bg, fg, 70), render.mix(bg, fg, 210));
+        render.drawScrollbar(buf, self.gridRight() -| w, self.origin_y, w, h, thumb, render.mix(bg, fg, 70), render.mix(bg, fg, 210));
     }
 
     /// Whether (x, y) is on the scroll bar, which takes a wider strip to click on than it shows.
@@ -639,7 +669,7 @@ pub const Console = struct {
         if (self.scrollbarState() == null) return false;
         const grid_top: i32 = @intCast(self.origin_y);
         const grid_h: i32 = @intCast(@as(u32, self.rows) * self.renderer.cell_h);
-        return x >= @as(i32, @intCast(self.out.width())) - @as(i32, @intCast(self.scrollbarWidth() * 2)) and y >= grid_top and y < grid_top + grid_h;
+        return x >= @as(i32, @intCast(self.gridRight())) - @as(i32, @intCast(self.scrollbarWidth() * 2)) and y >= grid_top and y < grid_top + grid_h;
     }
 
     /// Show the part of the history the pointer's height on the scroll bar stands for.
@@ -653,7 +683,7 @@ pub const Console = struct {
     /// The minute changed since the bar was drawn: draw it again.
     fn barDue(self: *Console) bool {
         if (!self.have_display or self.bar_y == null) return false;
-        const minute = @divFloor(wallMs(), 60_000);
+        const minute = @divFloor(wallMs(), self.barTickMs());
         if (minute == self.bar_minute) return false;
         self.bar_minute = minute;
         self.markAll();
@@ -782,6 +812,7 @@ pub const Console = struct {
         var colors = try termcore.glue.terminalColors(a, self.scheme);
         // The terminal frees the palette once it has taken it.
         errdefer colors.palette.deinit(a);
+        if (config.parseColor(self.settings.cursor_color)) |c| colors.cursor = .init(termcore.glue.rgb(c));
         return vt.Terminal.init(self.tiny_io.io(), a, .{
             .cols = self.cols,
             .rows = self.rows,
@@ -1143,7 +1174,7 @@ pub const Console = struct {
         }
         // The status bar shows the time to the minute: wake when it changes, and only while it is on screen.
         if (self.have_display and self.bar_y != null) {
-            const left = 60_000 - @mod(wallMs(), 60_000);
+            const left = self.barTickMs() - @mod(wallMs(), self.barTickMs());
             ms = if (ms < 0) left else @min(ms, left);
         }
         for ([_]?i64{ self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at }) |deadline| {
@@ -1231,6 +1262,9 @@ pub const Console = struct {
         self.term.colors.background = .init(termcore.glue.rgb(self.scheme.background));
         self.term.colors.foreground = .init(termcore.glue.rgb(self.scheme.foreground));
         self.term.colors.palette.changeDefault(self.allocator, termcore.glue.palette(self.scheme)) catch {};
+        const Dynamic = @TypeOf(self.term.colors.cursor);
+        self.term.colors.cursor = if (config.parseColor(self.settings.cursor_color)) |c| Dynamic.init(termcore.glue.rgb(c)) else .unset;
+        self.renderer.bold_bright = self.settings.bold_bright;
         for (&self.damage) |*dm| dm.full = true;
         dirty.* = true;
     }
@@ -1807,6 +1841,41 @@ test "the status bar takes one row and sits outside the terminal" {
     setTestOutput(c, 640, 5 * 16);
     try c.buildLayout();
     try std.testing.expect(c.bar_y == null);
+}
+
+test "padding and max-columns/max-rows shrink and centre the grid" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 1024, 768);
+    try c.buildLayout();
+    const cols = c.cols;
+    const rows = c.rows;
+    try std.testing.expectEqual(@as(u32, 0), c.origin_x);
+
+    c.settings.padding = 16;
+    try c.buildLayout();
+    try std.testing.expectEqual(cols - 4, c.cols); // 16 px each side is two 8 px cells each
+    try std.testing.expectEqual(rows - 2, c.rows);
+    try std.testing.expectEqual(@as(u32, 16), c.origin_x);
+    try std.testing.expectEqual(@as(u32, 16), c.origin_y);
+
+    c.settings.padding = 0;
+    c.settings.max_columns = 80;
+    c.settings.max_rows = 25;
+    try c.buildLayout();
+    try std.testing.expectEqual(@as(u16, 80), c.cols);
+    try std.testing.expectEqual(@as(u16, 25), c.rows);
+    // Centred: (1024 - 80 * 8) / 2 and (768 - 25 * 16) / 2.
+    try std.testing.expectEqual(@as(u32, 192), c.origin_x);
+    try std.testing.expectEqual(@as(u32, 184), c.origin_y);
+
+    // A limit above what fits changes nothing, and a silly padding is held back.
+    c.settings.max_columns = 1000;
+    c.settings.max_rows = 1000;
+    c.settings.padding = 500;
+    try c.buildLayout();
+    try std.testing.expect(c.cols >= 20 and c.rows >= 5);
+    try std.testing.expect(c.origin_x + @as(u32, c.cols) * c.renderer.cell_w <= 1024);
 }
 
 test "the scroll bar shows while scrolled back, and dragging it moves the viewport" {

@@ -56,11 +56,35 @@ status-left = "{host}  tty{vt}"
 status-right = "{date}  {time}"
 # {time} on a 24-hour clock, or false for 12-hour with AM/PM.
 clock-24h = true
+# Show seconds in {time}. The bar then wakes once a second, not once a minute.
+clock-seconds = false
+# How {date} is written: iso (2026-12-05), us (12/05/2026), eu (05/12/2026) or
+# long (Sat 5 Dec 2026). The time zone is the system's (/etc/localtime or TZ).
+date-format = "iso"
+# The bar's colours, "#rrggbb"; empty: the terminal's colours, swapped.
+status-foreground = ""
+status-background = ""
 # Run login with -p (BusyBox, shadow and util-linux all take it): login normally
 # clears the environment but TERM, so without this COLORTERM never reaches the
 # shell. The only variables dkconsole gives login are TERM and COLORTERM, so
 # nothing else is preserved. Set false for a login-program that rejects -p.
 login-preserve-env = true
+# Colours replace the colour scheme's own; each is "#rrggbb", or empty for the
+# scheme's. `palette` takes the 16 ANSI colours in order (black, red, green,
+# yellow, blue, magenta, cyan, white, then the bright ones), separated by commas;
+# fewer than 16 set the first ones.
+foreground = ""
+background = ""
+cursor-color = ""
+palette = ""
+# Bold text in the colours 0 to 7 is drawn in 8 to 15, as the Linux console does.
+bold-bright = true
+# Space kept clear around the text, in pixels, and the largest grid to use, in
+# characters (0: as large as fits; at least 20 columns and 5 rows otherwise). The
+# grid is centred in what is left. Useful on a TV that crops the screen edges.
+padding = 0
+max-columns = 0
+max-rows = 0
 # The banner shown before each login. \n \l \s \r \m \v \o \d \t \u \U \S \S{VAR}
 # and \e are expanded; a missing file shows nothing. Empty turns the banner off.
 issue-file = "/etc/issue"

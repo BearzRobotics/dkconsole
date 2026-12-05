@@ -23,6 +23,32 @@ const Tm = extern struct {
     zone: ?[*:0]const u8,
 };
 
+/// How `{date}` is written. The names are the values of the `date-format` setting.
+pub const DateFormat = enum {
+    /// 2026-12-05
+    iso,
+    /// 12/05/2026
+    us,
+    /// 05/12/2026
+    eu,
+    /// Sat 5 Dec 2026 (English names)
+    long,
+
+    pub fn parse(text: []const u8) DateFormat {
+        return std.meta.stringToEnum(DateFormat, text) orelse .iso;
+    }
+};
+
+/// How the clock and date read, from the settings.
+pub const Style = struct {
+    clock_24h: bool = true,
+    seconds: bool = false,
+    date: DateFormat = .iso,
+};
+
+const weekdays = [_][]const u8{ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+const months = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+
 pub const Fields = struct {
     host: []const u8,
     vt: u32,
@@ -31,11 +57,14 @@ pub const Fields = struct {
     day: u32,
     hour: u32,
     minute: u32,
-    clock_24h: bool,
+    second: u32 = 0,
+    /// 0 is Sunday.
+    weekday: u32 = 0,
+    style: Style = .{},
 };
 
 /// The host name goes into `host_buf`; the time is the local time.
-pub fn now(host_buf: []u8, vt: u32, clock_24h: bool) Fields {
+pub fn now(host_buf: []u8, vt: u32, style: Style) Fields {
     var host: []const u8 = "?";
     if (host_buf.len > 1 and gethostname(host_buf.ptr, host_buf.len - 1) == 0) {
         host_buf[host_buf.len - 1] = 0;
@@ -52,7 +81,9 @@ pub fn now(host_buf: []u8, vt: u32, clock_24h: bool) Fields {
         .day = @intCast(@max(0, tm.mday)),
         .hour = @intCast(@max(0, tm.hour)),
         .minute = @intCast(@max(0, tm.min)),
-        .clock_24h = clock_24h,
+        .second = @intCast(@max(0, @min(tm.sec, 59))),
+        .weekday = @intCast(@max(0, @min(tm.wday, 6))),
+        .style = style,
     };
 }
 
@@ -83,14 +114,9 @@ fn expandTo(w: *std.Io.Writer, template: []const u8, f: Fields) !void {
         } else if (std.mem.eql(u8, name, "vt")) {
             try w.print("{d}", .{f.vt});
         } else if (std.mem.eql(u8, name, "date")) {
-            try w.print("{d:0>4}-{d:0>2}-{d:0>2}", .{ f.year, f.month, f.day });
+            try writeDate(w, f);
         } else if (std.mem.eql(u8, name, "time")) {
-            if (f.clock_24h) {
-                try w.print("{d:0>2}:{d:0>2}", .{ f.hour, f.minute });
-            } else {
-                const h = if (f.hour % 12 == 0) 12 else f.hour % 12;
-                try w.print("{d:0>2}:{d:0>2} {s}", .{ h, f.minute, if (f.hour < 12) "AM" else "PM" });
-            }
+            try writeTime(w, f);
         } else {
             try w.writeAll(template[i .. end + 1]);
         }
@@ -98,9 +124,30 @@ fn expandTo(w: *std.Io.Writer, template: []const u8, f: Fields) !void {
     }
 }
 
+fn writeDate(w: *std.Io.Writer, f: Fields) !void {
+    switch (f.style.date) {
+        .iso => try w.print("{d:0>4}-{d:0>2}-{d:0>2}", .{ f.year, f.month, f.day }),
+        .us => try w.print("{d:0>2}/{d:0>2}/{d:0>4}", .{ f.month, f.day, f.year }),
+        .eu => try w.print("{d:0>2}/{d:0>2}/{d:0>4}", .{ f.day, f.month, f.year }),
+        .long => try w.print("{s} {d} {s} {d}", .{
+            weekdays[@min(f.weekday, 6)],
+            f.day,
+            months[@min(f.month -| 1, 11)],
+            f.year,
+        }),
+    }
+}
+
+fn writeTime(w: *std.Io.Writer, f: Fields) !void {
+    const h = if (f.style.clock_24h) f.hour else if (f.hour % 12 == 0) 12 else f.hour % 12;
+    try w.print("{d:0>2}:{d:0>2}", .{ h, f.minute });
+    if (f.style.seconds) try w.print(":{d:0>2}", .{f.second});
+    if (!f.style.clock_24h) try w.print(" {s}", .{if (f.hour < 12) "AM" else "PM"});
+}
+
 const testing = std.testing;
 
-const sample: Fields = .{ .host = "bearz", .vt = 3, .year = 2026, .month = 12, .day = 5, .hour = 13, .minute = 7, .clock_24h = true };
+const sample: Fields = .{ .host = "bearz", .vt = 3, .year = 2026, .month = 12, .day = 5, .hour = 13, .minute = 7, .second = 9, .weekday = 6 };
 
 test "fields fill in" {
     var buf: [64]u8 = undefined;
@@ -111,12 +158,39 @@ test "fields fill in" {
 test "12-hour clock" {
     var buf: [64]u8 = undefined;
     var f = sample;
-    f.clock_24h = false;
+    f.style.clock_24h = false;
     try testing.expectEqualStrings("01:07 PM", expand(&buf, "{time}", f));
     f.hour = 0;
     try testing.expectEqualStrings("12:07 AM", expand(&buf, "{time}", f));
     f.hour = 12;
     try testing.expectEqualStrings("12:07 PM", expand(&buf, "{time}", f));
+    f.hour = 11;
+    try testing.expectEqualStrings("11:07 AM", expand(&buf, "{time}", f));
+}
+
+test "seconds, with either clock" {
+    var buf: [64]u8 = undefined;
+    var f = sample;
+    f.style.seconds = true;
+    try testing.expectEqualStrings("13:07:09", expand(&buf, "{time}", f));
+    f.style.clock_24h = false;
+    try testing.expectEqualStrings("01:07:09 PM", expand(&buf, "{time}", f));
+}
+
+test "date formats" {
+    var buf: [64]u8 = undefined;
+    var f = sample;
+    f.style.date = .us;
+    try testing.expectEqualStrings("12/05/2026", expand(&buf, "{date}", f));
+    f.style.date = .eu;
+    try testing.expectEqualStrings("05/12/2026", expand(&buf, "{date}", f));
+    f.style.date = .long;
+    try testing.expectEqualStrings("Sat 5 Dec 2026", expand(&buf, "{date}", f));
+    f.month = 1;
+    f.weekday = 0;
+    try testing.expectEqualStrings("Sun 5 Jan 2026", expand(&buf, "{date}", f));
+    try testing.expectEqual(DateFormat.iso, DateFormat.parse("nonsense"));
+    try testing.expectEqual(DateFormat.us, DateFormat.parse("us"));
 }
 
 test "unknown names, a missing brace and a short buffer" {
@@ -129,8 +203,9 @@ test "unknown names, a missing brace and a short buffer" {
 
 test "now reads a plausible clock and host name" {
     var host: [65]u8 = undefined;
-    const f = now(&host, 2, true);
+    const f = now(&host, 2, .{});
     try testing.expect(f.year >= 2024);
     try testing.expect(f.month >= 1 and f.month <= 12);
+    try testing.expect(f.weekday <= 6 and f.second <= 59);
     try testing.expect(f.host.len > 0);
 }

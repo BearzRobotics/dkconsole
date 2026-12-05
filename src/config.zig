@@ -34,6 +34,10 @@ pub const keys = [_]Key{
     .{ .name = "fallback-fonts", .kind = .list, .default = "" },
     .{ .name = "font-size", .kind = .int, .default = "0", .min = 0, .max = 128 },
     .{ .name = "scale", .kind = .int, .default = "1", .min = 1, .max = 2 },
+    // Space around the text, in pixels, and the largest grid to use (0: as large as fits).
+    .{ .name = "padding", .kind = .int, .default = "0", .min = 0, .max = 500 },
+    .{ .name = "max-columns", .kind = .int, .default = "0", .min = 0, .max = 1000 },
+    .{ .name = "max-rows", .kind = .int, .default = "0", .min = 0, .max = 1000 },
     .{ .name = "mode", .kind = .string, .default = "" },
     .{ .name = "display", .kind = .string, .default = "" },
     .{ .name = "login-program", .kind = .string, .default = "" },
@@ -48,9 +52,21 @@ pub const keys = [_]Key{
     .{ .name = "status-left", .kind = .string, .default = "{host}  tty{vt}" },
     .{ .name = "status-right", .kind = .string, .default = "{date}  {time}" },
     .{ .name = "clock-24h", .kind = .boolean, .default = "true" },
+    .{ .name = "clock-seconds", .kind = .boolean, .default = "false" },
+    .{ .name = "date-format", .kind = .string, .default = "iso", .choices = &.{ "iso", "us", "eu", "long" } },
+    .{ .name = "status-foreground", .kind = .string, .default = "" },
+    .{ .name = "status-background", .kind = .string, .default = "" },
     // `color-scheme`, `cursor-style`, `scrollback-lines` and `osc52` are the
     // terminal settings DKTerm shares; see `Settings.resolve`.
     .{ .name = "color-scheme", .alias = "colors", .kind = .string, .default = "campbell", .choices = &color_schemes },
+    // Colours override the scheme's: "#rrggbb", or empty for the scheme's own.
+    .{ .name = "foreground", .kind = .string, .default = "" },
+    .{ .name = "background", .kind = .string, .default = "" },
+    .{ .name = "cursor-color", .kind = .string, .default = "" },
+    // The 16 ANSI colours, 0 to 15, as "#rrggbb" separated by commas or spaces; fewer set the first ones.
+    .{ .name = "palette", .kind = .list, .default = "" },
+    // Bold text in the colours 0 to 7 is drawn in 8 to 15, as the Linux console does.
+    .{ .name = "bold-bright", .kind = .boolean, .default = "true" },
     .{ .name = "cursor-style", .kind = .string, .default = "block", .choices = &.{ "block", "bar", "underline" } },
     .{ .name = "scrollback-lines", .kind = .int, .default = "2000", .min = 0, .max = 100000 },
     // A strip at the right edge showing where the screen is in the scrollback.
@@ -102,6 +118,12 @@ pub fn check(key: *const Key, value: []const u8) ?[]const u8 {
             if (std.mem.eql(u8, key.name, "login-program") and value.len > 0 and value[0] != '/') return "must be an absolute path";
             if (std.mem.eql(u8, key.name, "term") and !terminfo.validName(value)) return "expected a terminal name such as xterm-256color or linux";
             if ((std.mem.eql(u8, key.name, "status-left") or std.mem.eql(u8, key.name, "status-right")) and value.len > 200) return "too long (200 bytes at most)";
+            if (isColorKey(key.name) and value.len > 0 and parseColor(value) == null) return "expected a colour as #rrggbb";
+            if (std.mem.eql(u8, key.name, "palette")) {
+                var n: usize = 0;
+                var it = std.mem.tokenizeAny(u8, value, ", ");
+                while (it.next()) |c| : (n += 1) if (n >= 16 or parseColor(c) == null) return "expected up to 16 colours as #rrggbb, separated by commas";
+            }
             if (std.mem.eql(u8, key.name, "display") and std.mem.indexOfAny(u8, value, " /\t") != null) return "expected a connector name such as HDMI-A-1";
             if (std.mem.eql(u8, key.name, "issue-file") and value.len > 0 and value[0] != '/') return "must be an absolute path";
             return null;
@@ -109,12 +131,41 @@ pub fn check(key: *const Key, value: []const u8) ?[]const u8 {
         .int => {
             const n = std.fmt.parseInt(i64, value, 10) catch return "not a whole number";
             if (n < key.min or n > key.max) return "out of range";
+            if (std.mem.eql(u8, key.name, "max-columns") and n != 0 and n < 20) return "at least 20, or 0 for no limit";
+            if (std.mem.eql(u8, key.name, "max-rows") and n != 0 and n < 5) return "at least 5, or 0 for no limit";
             return null;
         },
         .boolean => {
             if (ini.parseBool(value) == null) return "must be true or false";
             return null;
         },
+    }
+}
+
+fn isColorKey(name: []const u8) bool {
+    for ([_][]const u8{ "foreground", "background", "cursor-color", "status-foreground", "status-background" }) |k| {
+        if (std.mem.eql(u8, name, k)) return true;
+    }
+    return false;
+}
+
+/// "#rrggbb" or "rrggbb" as 0xRRGGBB.
+pub fn parseColor(text: []const u8) ?u24 {
+    const hex = if (text.len > 0 and text[0] == '#') text[1..] else text;
+    if (hex.len != 6) return null;
+    for (hex) |c| if (!std.ascii.isHex(c)) return null;
+    return std.fmt.parseInt(u24, hex, 16) catch null;
+}
+
+/// The scheme with the colours the settings override.
+pub fn applyColors(scheme: *termcore.schemes.Scheme, s: Settings) void {
+    if (parseColor(s.foreground)) |c| scheme.foreground = c;
+    if (parseColor(s.background)) |c| scheme.background = c;
+    var it = std.mem.tokenizeAny(u8, s.palette, ", ");
+    var i: usize = 0;
+    while (it.next()) |tok| : (i += 1) {
+        if (i >= scheme.ansi.len) break;
+        if (parseColor(tok)) |c| scheme.ansi[i] = c;
     }
 }
 
@@ -179,6 +230,18 @@ pub const Settings = struct {
     status_left: []const u8,
     status_right: []const u8,
     clock_24h: bool,
+    clock_seconds: bool,
+    date_format: []const u8,
+    status_foreground: []const u8,
+    status_background: []const u8,
+    foreground: []const u8,
+    background: []const u8,
+    cursor_color: []const u8,
+    palette: []const u8,
+    bold_bright: bool,
+    padding: u32,
+    max_columns: u32,
+    max_rows: u32,
     color_scheme: []const u8,
     cursor: termcore.options.CursorStyle,
     scrollback_lines: u32,
@@ -216,6 +279,18 @@ pub const Settings = struct {
             .status_left = L.get(layers, vt, "status-left"),
             .status_right = L.get(layers, vt, "status-right"),
             .clock_24h = ini.parseBool(L.get(layers, vt, "clock-24h")) orelse true,
+            .clock_seconds = ini.parseBool(L.get(layers, vt, "clock-seconds")) orelse false,
+            .date_format = L.get(layers, vt, "date-format"),
+            .status_foreground = L.get(layers, vt, "status-foreground"),
+            .status_background = L.get(layers, vt, "status-background"),
+            .foreground = L.get(layers, vt, "foreground"),
+            .background = L.get(layers, vt, "background"),
+            .cursor_color = L.get(layers, vt, "cursor-color"),
+            .palette = L.get(layers, vt, "palette"),
+            .bold_bright = ini.parseBool(L.get(layers, vt, "bold-bright")) orelse true,
+            .padding = L.int(layers, vt, "padding"),
+            .max_columns = L.int(layers, vt, "max-columns"),
+            .max_rows = L.int(layers, vt, "max-rows"),
             // A name `check` has passed, so it is the one `shared` read.
             .color_scheme = L.get(layers, vt, "color-scheme"),
             .cursor = shared.cursor,
@@ -326,6 +401,50 @@ test "scrollbar setting" {
     defer etc.deinit();
     try testing.expectEqualStrings("always", Settings.resolve(.{ .etc = &etc }, 1).scrollbar);
     try testing.expectEqualStrings("always", Settings.resolve(.{ .etc = &etc }, 3).scrollbar);
+}
+
+test "colours: parsing, checking and applying over a scheme" {
+    try testing.expectEqual(@as(?u24, 0x1A2B3C), parseColor("#1a2b3c"));
+    try testing.expectEqual(@as(?u24, 0xFFFFFF), parseColor("FFFFFF"));
+    try testing.expectEqual(@as(?u24, null), parseColor("#fff"));
+    try testing.expectEqual(@as(?u24, null), parseColor("#12345g"));
+    try testing.expectEqual(@as(?u24, null), parseColor("+12345"));
+    try testing.expect(check(find("foreground").?, "") == null);
+    try testing.expect(check(find("foreground").?, "#ffffff") == null);
+    try testing.expect(check(find("foreground").?, "white") != null);
+    try testing.expect(check(find("palette").?, "#000000, #111111 #222222") == null);
+    try testing.expect(check(find("palette").?, "#000000, nope") != null);
+    try testing.expect(check(find("palette").?, "#000000,#000000,#000000,#000000,#000000,#000000,#000000,#000000,#000000,#000000,#000000,#000000,#000000,#000000,#000000,#000000,#000000") != null);
+
+    var etc = try ini.Document.parse(testing.allocator, "[console]\nforeground = \"#112233\"\nbackground = \"000000\"\npalette = \"#010101, #020202\"\nbold-bright = false\n[vt.2]\nforeground = \"red\"\n");
+    defer etc.deinit();
+    const s1 = Settings.resolve(.{ .etc = &etc }, 1);
+    var scheme = termcore.schemes.scheme("campbell");
+    const untouched = scheme.ansi[5];
+    applyColors(&scheme, s1);
+    try testing.expectEqual(@as(u24, 0x112233), scheme.foreground);
+    try testing.expectEqual(@as(u24, 0), scheme.background);
+    try testing.expectEqual(@as(u24, 0x010101), scheme.ansi[0]);
+    try testing.expectEqual(@as(u24, 0x020202), scheme.ansi[1]);
+    try testing.expectEqual(untouched, scheme.ansi[5]);
+    try testing.expect(!s1.bold_bright);
+    // A colour that is not one is skipped, so VT 2 keeps the [console] one.
+    try testing.expectEqualStrings("#112233", Settings.resolve(.{ .etc = &etc }, 2).foreground);
+}
+
+test "layout and date settings" {
+    const d = Settings.resolve(.{}, 1);
+    try testing.expectEqual(@as(u32, 0), d.padding);
+    try testing.expectEqual(@as(u32, 0), d.max_columns);
+    try testing.expectEqualStrings("iso", d.date_format);
+    try testing.expect(!d.clock_seconds);
+    try testing.expect(check(find("max-columns").?, "80") == null);
+    try testing.expect(check(find("max-columns").?, "0") == null);
+    try testing.expect(check(find("max-columns").?, "10") != null);
+    try testing.expect(check(find("max-rows").?, "3") != null);
+    try testing.expect(check(find("padding").?, "501") != null);
+    try testing.expect(check(find("date-format").?, "us") == null);
+    try testing.expect(check(find("date-format").?, "french") != null);
 }
 
 test "status bar settings" {

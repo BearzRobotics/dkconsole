@@ -33,6 +33,8 @@ pub const Renderer = struct {
     scale: u32,
     cell_w: u32,
     cell_h: u32,
+    /// Bold text in colours 0 to 7 is drawn in 8 to 15.
+    bold_bright: bool = true,
 
     pub fn init(fonts: []const *const psf.Font, scale: u32) Renderer {
         return initMixed(fonts, &.{}, false, scale);
@@ -92,6 +94,7 @@ pub const Renderer = struct {
         raw: vt.Cell,
         style: vt.Style,
         selected: bool,
+        bold_bright: bool,
     ) Colors {
         const default_fg = state.colors.foreground;
         const default_bg = state.colors.background;
@@ -105,7 +108,7 @@ pub const Renderer = struct {
         if (raw.style_id != 0) {
             fg = colorOf(state, style.fg_color, default_fg);
             bg = colorOf(state, style.bg_color, bg);
-            if (style.flags.bold and style.fg_color == .palette and style.fg_color.palette < 8) {
+            if (bold_bright and style.flags.bold and style.fg_color == .palette and style.fg_color.palette < 8) {
                 fg = state.colors.palette[style.fg_color.palette + 8];
             }
             if (style.flags.inverse) std.mem.swap(Rgb, &fg, &bg);
@@ -268,7 +271,7 @@ pub const Renderer = struct {
             if (raw.wide == .spacer_tail or raw.wide == .spacer_head) continue;
             const style = if (raw.style_id != 0) styles[x] else vt.Style{};
             const sel = if (selection) |r| x >= r[0] and x <= r[1] else false;
-            var colors = cellColors(state, raw, style, sel);
+            var colors = cellColors(state, raw, style, sel, self.bold_bright);
             const is_cursor = if (cursor) |c| c.y == y and c.x == x else false;
             if (is_cursor and cursor.?.style == .block) {
                 colors.bg = cursor.?.color;
