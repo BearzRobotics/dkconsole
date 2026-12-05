@@ -123,5 +123,5 @@ any later version (`GPL-2.0-or-later`). It comes with no warranty. See `LICENSE`
 to 0.3.0 were published under the MIT License.
 
 What is built into the program keeps its own license: DKTermCore (dkterm) is
-`LGPL-2.0-or-later`, toml-zig and libghostty-vt are MIT, and the Terminus font's license is in
-`third_party/terminus`.
+`LGPL-2.0-or-later`, toml-zig and libghostty-vt are MIT, and the Spleen font (BSD-2-Clause)'s license is in
+`third_party/spleen`.

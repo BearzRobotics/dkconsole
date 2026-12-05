@@ -10,13 +10,14 @@
 #   font-size = 32
 [console]
 # Path to a font file: a PSF font (PSF1 or PSF2, not gzipped) or a monospace
-# TrueType font (.ttf). Empty: the built-in Terminus font. List what is on this
-# system with `dkconsole config fonts`.
+# TrueType font (.ttf). Empty: the built-in Spleen font. `spleen-16`, `-24`, `-32`
+# and `-64` pick one built-in size. List what is on this system with
+# `dkconsole config fonts`.
 font = ""
 # Font files (PSF or TrueType), separated by commas or spaces, for characters
 # the main font lacks.
 fallback-fonts = ""
-# Height of a character cell in pixels. The built-in font comes in 16, 24 and 32;
+# Height of a character cell in pixels. The built-in font comes in 16, 24, 32 and 64;
 # a TrueType font takes any size. 0 chooses from the screen's physical size,
 # keeping at least 80x24 characters.
 font-size = 0

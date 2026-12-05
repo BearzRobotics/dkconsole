@@ -23,9 +23,10 @@ pub fn build(b: *std.Build) void {
     mod.addImport("termcore", dkterm.module("termcore"));
     mod.addImport("toml", toml.module("toml"));
     mod.addImport("ghostty-vt", dkterm.module("ghostty-vt"));
-    mod.addAnonymousImport("terminus16", .{ .root_source_file = b.path("third_party/terminus/Uni3-Terminus16.psf") });
-    mod.addAnonymousImport("terminus24", .{ .root_source_file = b.path("third_party/terminus/Uni3-Terminus24x12.psf") });
-    mod.addAnonymousImport("terminus32", .{ .root_source_file = b.path("third_party/terminus/Uni3-Terminus32x16.psf") });
+    mod.addAnonymousImport("spleen16", .{ .root_source_file = b.path("third_party/spleen/spleen-8x16.psfu") });
+    mod.addAnonymousImport("spleen24", .{ .root_source_file = b.path("third_party/spleen/spleen-12x24.psfu") });
+    mod.addAnonymousImport("spleen32", .{ .root_source_file = b.path("third_party/spleen/spleen-16x32.psfu") });
+    mod.addAnonymousImport("spleen64", .{ .root_source_file = b.path("third_party/spleen/spleen-32x64.psfu") });
     const truetype = b.createModule(.{ .root_source_file = b.path("src/truetype.zig"), .target = target, .optimize = optimize, .link_libc = true });
     mod.addImport("truetype", truetype);
 
@@ -35,7 +36,6 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(exe);
     b.installFile("data/config.example.toml", "share/dkconsole/config.example.toml");
 
-    const tests = b.step("test", "Run the tests");
     // Service files, so a package does not have to write its own: dinit services dktty1 to dktty9
     // and systemd units dktty1.service to dktty9.service, each set made from one source file.
     // None is enabled; the distribution picks the VTs. Paths are relative to the install prefix: a
@@ -55,6 +55,7 @@ pub fn build(b: *std.Build) void {
         b.getInstallStep().dependOn(&b.addInstallFile(dinit_files.add(unit, unit_text), b.fmt("{s}/{s}", .{ systemd_dir, unit })).step);
     }
 
+    const tests = b.step("test", "Run the tests");
     tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod })).step);
     // A module runs only its own tests.
     tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = truetype })).step);

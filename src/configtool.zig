@@ -179,7 +179,7 @@ fn deepCheck(allocator: std.mem.Allocator, key: *const config.Key, value: []cons
 }
 
 fn fontLoads(allocator: std.mem.Allocator, name: []const u8) bool {
-    for (psf.builtin_data) |b| if (std.mem.eql(u8, b.name, name)) return true;
+    if (psf.builtinHeight(name) != null) return true;
     const data = sys.readFile(allocator, name, 32 << 20) catch return false;
     defer allocator.free(data);
     if (ttf.looksLikeTrueType(data)) {

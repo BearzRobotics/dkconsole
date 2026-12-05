@@ -163,8 +163,7 @@ const FontSet = struct {
     }
 
     fn addBuiltin(self: *FontSet, a: std.mem.Allocator, height: u32) !void {
-        const i: usize = if (height >= 32) 2 else if (height >= 24) 1 else 0;
-        try self.add(a, psf.builtin_data[i].data, null);
+        try self.add(a, psf.builtin_data[psf.builtinIndexFor(height)].data, null);
     }
 };
 
@@ -503,11 +502,8 @@ pub const Console = struct {
         var h = self.settings.font_size * self.settings.scale;
         if (h == 0) h = drm.chooseFontHeight(self.out.width(), self.out.height(), self.out.mm_height) * self.settings.scale;
         var main_ok = false;
-        var builtin_height: ?u32 = null;
-        // `config fonts` lists the built-in fonts by name: terminus-16, -24 and -32.
-        for (psf.builtin_data) |b| {
-            if (std.mem.eql(u8, b.name, font)) builtin_height = std.fmt.parseInt(u32, b.name["terminus-".len..], 10) catch null;
-        }
+        // `config fonts` lists the built-in fonts by name: spleen-16, -24, -32 and -64.
+        const builtin_height = psf.builtinHeight(font);
         if (builtin_height == null and font.len > 0) main_ok = set.addFile(a, font, h);
         // A TrueType cell is not half as wide as it is tall: shrink until 80 columns fit.
         const main_face = main_ok and set.faces.items.len > 0;
@@ -1631,7 +1627,7 @@ test "reloads, relayouts, selections and logouts free what they replace" {
     defer destroyTestConsole(c);
     setTestOutput(c, 1920, 1080);
     const dejavu = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf";
-    const fonts = [_][]const u8{ "", "terminus-32", dejavu, "/etc/hostname", "/nonexistent" };
+    const fonts = [_][]const u8{ "", "spleen-32", dejavu, "/etc/hostname", "/nonexistent" };
     var dirty = false;
     for (0..3) |_| {
         for (fonts) |font| {
@@ -1667,7 +1663,7 @@ test "a TrueType fallback does not become the main font" {
     setTestOutput(c, 1920, 1080);
     const dejavu = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
     if (!sys.exists(dejavu)) return error.SkipZigTest;
-    c.settings.font = "terminus-32";
+    c.settings.font = "spleen-32";
     try c.buildLayout();
     const cell = .{ c.renderer.cell_w, c.renderer.cell_h, c.cols, c.rows };
     c.settings.fallback_fonts = dejavu;

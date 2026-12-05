@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! PSF bitmap console fonts (SPEC.md 5.11, *Fonts*). Reads PSF2, the format
 //! of the kernel's own fonts, and PSF1, which the older kbd fonts (and the
-//! built-in Terminus 16) use. A font is a header, a glyph bitmap array and an
+//! older kbd fonts use. A font is a header, a glyph bitmap array and an
 //! optional Unicode table; drawing a glyph is copying bits.
 //!
 //! The font borrows the bytes it is given: they are either `@embedFile` data or
@@ -164,13 +164,33 @@ pub const Font = struct {
     }
 };
 
-/// The fonts built into the program (SPEC.md 5.11): Terminus at 16, 24 and
-/// 32 pixels high.
-pub const builtin_data = [_]struct { name: []const u8, data: []const u8 }{
-    .{ .name = "terminus-16", .data = @embedFile("terminus16") },
-    .{ .name = "terminus-24", .data = @embedFile("terminus24") },
-    .{ .name = "terminus-32", .data = @embedFile("terminus32") },
+/// The fonts built into the program (SPEC.md 5.11): Spleen at 16, 24, 32 and
+/// 64 pixels high, each cell half as wide as it is tall.
+pub const builtin_data = [_]struct { name: []const u8, height: u32, data: []const u8 }{
+    .{ .name = "spleen-16", .height = 16, .data = @embedFile("spleen16") },
+    .{ .name = "spleen-24", .height = 24, .data = @embedFile("spleen24") },
+    .{ .name = "spleen-32", .height = 32, .data = @embedFile("spleen32") },
+    .{ .name = "spleen-64", .height = 64, .data = @embedFile("spleen64") },
 };
+
+/// The height of the built-in font that `name` selects, or null. The names the
+/// console used before Spleen, `terminus-16`, `-24` and `-32`, still select the
+/// built-in font of that height.
+pub fn builtinHeight(name: []const u8) ?u32 {
+    for (builtin_data) |b| if (std.mem.eql(u8, b.name, name)) return b.height;
+    const old = "terminus-";
+    if (!std.mem.startsWith(u8, name, old)) return null;
+    const h = std.fmt.parseInt(u32, name[old.len..], 10) catch return null;
+    return if (h == 16 or h == 24 or h == 32) h else null;
+}
+
+/// The index in `builtin_data` of the largest font no taller than `height`
+/// (the smallest one if none is that small).
+pub fn builtinIndexFor(height: u32) usize {
+    var i: usize = builtin_data.len - 1;
+    while (i > 0 and builtin_data[i].height > height) i -= 1;
+    return i;
+}
 
 const testing = std.testing;
 
@@ -185,13 +205,24 @@ test "built-in fonts parse and have ASCII, accents and a box fallback source" {
     }
 }
 
-test "heights are 16, 24 and 32" {
-    const want = [_]u32{ 16, 24, 32 };
+test "heights are 16, 24, 32 and 64, and each cell is half as wide as it is tall" {
+    const want = [_]u32{ 16, 24, 32, 64 };
     for (builtin_data, want) |b, h| {
         var f = try Font.parse(testing.allocator, b.data);
         defer f.deinit(testing.allocator);
         try testing.expectEqual(h, f.height);
+        try testing.expectEqual(h / 2, f.width);
     }
+}
+
+test "built-in font names, including the old Terminus ones" {
+    try testing.expectEqual(@as(?u32, 64), builtinHeight("spleen-64"));
+    try testing.expectEqual(@as(?u32, 24), builtinHeight("terminus-24"));
+    try testing.expectEqual(@as(?u32, null), builtinHeight("terminus-64"));
+    try testing.expectEqual(@as(?u32, null), builtinHeight("/usr/share/fonts/a.ttf"));
+    try testing.expectEqual(@as(usize, 0), builtinIndexFor(8));
+    try testing.expectEqual(@as(usize, 1), builtinIndexFor(31));
+    try testing.expectEqual(@as(usize, 3), builtinIndexFor(200));
 }
 
 test "psf1 without a table maps code points to glyph numbers" {
