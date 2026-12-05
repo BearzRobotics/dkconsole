@@ -13,6 +13,9 @@
             .url = "https://github.com/BearzRobotics/toml-zig/releases/download/v0.3.0/toml-0.3.0.tar.gz",
             .hash = "toml-0.3.0-dDatLHHPAwDGJqTia2l02jhc2Hm6D0tZw1VtOAOWcm-E",
         },
+        // Image decoding for the kitty graphics protocol (PNG): the copy dkde and util-terminal share,
+        // patched against hostile files. See third_party/zigimg/PROVENANCE.dkconsole.md.
+        .zigimg = .{ .path = "third_party/zigimg" },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src", "data", "third_party", "LICENSE" },
 }

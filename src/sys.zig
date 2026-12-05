@@ -97,6 +97,28 @@ pub fn writeAllFd(fd: c_int, data: []const u8) !void {
     }
 }
 
+const O_NOFOLLOW = 0o400000;
+
+/// Writes `data` to a new file `path`, readable by its owner only. Fails with `error.Exists`
+/// when the name is taken (nothing is replaced) and never follows a symbolic link there.
+pub fn writePrivateFile(path: []const u8, data: []const u8) error{ Exists, AccessDenied, Failed }!void {
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const z = pathZ(&pb, path) orelse return error.Failed;
+    const fd = open(z.ptr, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, @as(c_uint, 0o600));
+    if (fd < 0) {
+        return switch (errno()) {
+            17 => error.Exists,
+            1, 13, 30 => error.AccessDenied,
+            else => error.Failed,
+        };
+    }
+    defer _ = close(fd);
+    writeAllFd(fd, data) catch {
+        _ = unlink(z.ptr);
+        return error.Failed;
+    };
+}
+
 extern fn readlink(path: [*:0]const u8, buf: [*]u8, size: usize) isize;
 extern fn getpid() c_int;
 extern fn fchmod(fd: c_int, mode: c_uint) c_int;

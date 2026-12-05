@@ -20,6 +20,7 @@ const psf = @import("psf.zig");
 const ttf = @import("ttf.zig");
 const render = @import("render.zig");
 const sys = @import("sys.zig");
+const imgdecode = @import("imgdecode.zig");
 const terminfo = @import("terminfo.zig");
 const keycompat = @import("keycompat.zig");
 const status = @import("status.zig");
@@ -82,6 +83,26 @@ const hangup_wait_ms = 100;
 /// A main font must leave at least this many cells on the screen.
 const min_cols = 20;
 const min_rows = 5;
+
+/// The terminal's PNG hook: programs such as icat send the file as it is. The picture is decoded in a
+/// child process (see imgdecode.zig), so a damaged one cannot end the console.
+fn decodePng(gpa: std.mem.Allocator, data: []const u8) vt.sys.DecodeError!vt.sys.Image {
+    const img = imgdecode.decode(gpa, data) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.InvalidData,
+    };
+    return .{
+        .width = std.math.cast(u32, img.width) orelse {
+            img.deinit(gpa);
+            return error.InvalidData;
+        },
+        .height = std.math.cast(u32, img.height) orelse {
+            img.deinit(gpa);
+            return error.InvalidData;
+        },
+        .data = img.rgba,
+    };
+}
 
 /// The most pictures drawn in one frame.
 const max_images = 64;
@@ -290,6 +311,7 @@ pub const Console = struct {
     help_open: bool = false,
     /// Pictures were drawn last time, so the rows under them must be drawn again when they go.
     images_shown: bool = false,
+    image_gen: u64 = 0,
     /// The screen is black for want of input (blank-timeout, or Shift+F2).
     blanked: bool = false,
     last_input_ms: i64 = 0,
@@ -842,6 +864,8 @@ pub const Console = struct {
     // ---- terminal --------------------------------------------------------------------
 
     fn setupTerminal(self: *Console) !void {
+        // Without a hook the terminal refuses PNG pictures (kitty graphics f=100), which is what icat sends.
+        vt.sys.decode_png = &decodePng;
         self.term = try self.newTerminal();
         self.attachStream();
     }
@@ -1367,6 +1391,12 @@ pub const Console = struct {
         _ = now;
         if (!self.have_display or self.hold_until != null) return;
         self.state.update(self.allocator, &self.term) catch return;
+        // A picture shown, moved or taken away changes no cell, so say so here.
+        const gen = self.state.imagePlacementsGeneration();
+        if (gen != self.image_gen) {
+            self.image_gen = gen;
+            self.markAll();
+        }
         // The strip covers cells: when it appears or goes, redraw them.
         const sb_now = self.scrollbarState() != null;
         if (sb_now != self.sb_visible) {
@@ -2251,6 +2281,37 @@ test "kitty graphics: the support query is answered and a placed picture is draw
     const x: u32 = @intCast(c.origin_x + @as(u32, @intCast(p.x)) * 8 + 1);
     const y: u32 = @intCast(c.origin_y + @as(u32, @intCast(p.y)) * 16 + 1);
     try std.testing.expectEqual(@as(u32, 0xFF0000), buf.row(y)[x]);
+}
+
+test "kitty graphics: a PNG sent as it is (icat) is decoded and drawn" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 640, 400);
+    try c.buildLayout();
+    c.resizeTerminal();
+
+    // A 1 x 1 blue PNG, sent in one chunk the way icat does: a=T (transmit and show), f=100.
+    const png = try @import("png.zig").encodeRgb(a, 1, 1, &.{ 0, 0, 255 });
+    defer a.free(png);
+    const b64 = try a.alloc(u8, std.base64.standard.Encoder.calcSize(png.len));
+    defer a.free(b64);
+    _ = std.base64.standard.Encoder.encode(b64, png);
+    const seq = try std.fmt.allocPrint(a, "\x1b_Ga=T,f=100,c=2,r=1,q=2;{s}\x1b\\", .{b64});
+    defer a.free(seq);
+    c.stream.nextSlice(seq);
+
+    try c.state.update(a, &c.term);
+    var it = c.state.imagePlacementIterator();
+    const p = it.next() orelse return error.NoPlacementFound;
+    const bytes = try a.alignedAlloc(u8, .fromByteUnits(4096), 640 * 400 * 4);
+    defer a.free(bytes);
+    @memset(bytes, 0);
+    const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = 640 * 4, .size = bytes.len, .width = 640, .height = 400, .pixels = bytes };
+    c.drawImages(&buf);
+    const x: u32 = @intCast(c.origin_x + @as(u32, @intCast(p.x)) * 8 + 1);
+    const y: u32 = @intCast(c.origin_y + @as(u32, @intCast(p.y)) * 16 + 1);
+    try std.testing.expectEqual(@as(u32, 0x0000FF), buf.row(y)[x]);
 }
 
 test "blanking: idle time, Shift+F2, and the waking key is not typed" {

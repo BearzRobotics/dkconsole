@@ -74,6 +74,8 @@ test {
     _ = @import("report.zig");
     _ = @import("configtool.zig");
     _ = @import("tui.zig");
+    _ = @import("imgdecode.zig");
+    _ = @import("png.zig");
     _ = @import("settings_help.zig");
     _ = @import("kbd.zig");
     _ = @import("drm.zig");

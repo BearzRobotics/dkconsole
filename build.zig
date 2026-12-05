@@ -22,6 +22,8 @@ pub fn build(b: *std.Build) void {
     mod.addOptions("build_options", opts);
     mod.addImport("termcore", dkterm.module("termcore"));
     mod.addImport("toml", toml.module("toml"));
+    const zigimg = b.dependency("zigimg", .{ .target = target, .optimize = optimize });
+    mod.addImport("zigimg", zigimg.module("zigimg"));
     mod.addImport("ghostty-vt", dkterm.module("ghostty-vt"));
     mod.addAnonymousImport("spleen16", .{ .root_source_file = b.path("third_party/spleen/spleen-8x16.psfu") });
     mod.addAnonymousImport("spleen24", .{ .root_source_file = b.path("third_party/spleen/spleen-12x24.psfu") });

@@ -1,0 +1,379 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Image decoding to 8-bit RGBA, on the vendored zigimg (third_party/zigimg). A copy of
+//! util-terminal's src/media/image/decode.zig, unchanged but for this note.
+//! Knows nothing about terminals (ai/SPEC.md §9).
+//!
+//! Safety measures, taken over from dkde's `src/imgcodec` (same author and
+//! project family), which found by mutation testing that zigimg can panic or
+//! over-allocate on hostile files:
+//!   - only formats on an allowlist reach zigimg (`trusted`);
+//!   - the pixel count the header claims is checked before anything is
+//!     allocated for it (`headerPixels`, `max_pixels`).
+//!   - on Linux the decoder runs in a forked child, so a panic or a runaway
+//!     decode ends the child, not the program (`runIsolated`).
+
+const std = @import("std");
+const builtin = @import("builtin");
+const zigimg = @import("zigimg");
+
+pub const Error = error{ Unsupported, TooBig, OutOfMemory };
+
+/// 8-bit RGBA, straight (not premultiplied) alpha, rows top to bottom.
+pub const Decoded = struct {
+    width: usize,
+    height: usize,
+    rgba: []u8,
+
+    pub fn deinit(self: Decoded, allocator: std.mem.Allocator) void {
+        allocator.free(self.rgba);
+    }
+};
+
+/// Largest picture accepted (width * height). 4 bytes each: 400 MB of RGBA at the limit.
+pub const max_pixels: usize = 100 * 1000 * 1000;
+
+/// Whether decoding runs in a child process (see `runIsolated`). Tests of
+/// the decoder itself may turn it off; programs should leave it on.
+pub var isolate_decoding: bool = true;
+
+/// Decode any allowlisted format. For animated files this is the first frame.
+pub fn decode(allocator: std.mem.Allocator, bytes: []const u8) Error!Decoded {
+    if (!trusted(bytes)) return error.Unsupported;
+    // zigimg takes its memory as the header asks, so the header is read first:
+    // a file of a few bytes can claim a picture of gigabytes.
+    const claimed = headerPixels(bytes) orelse return error.Unsupported;
+    if (claimed > max_pixels) return error.TooBig;
+    return run(allocator, claimed, bytes, decodeWork);
+}
+
+/// Width and height of a decoded picture.
+const Dim = struct { width: usize, height: usize };
+
+/// zigimg's decoding, writing RGBA into `dest`. Its memory comes from a pool
+/// of its own that is thrown away whole: on some damaged files zigimg does not
+/// free what it took. `error.TooBig` if the picture does not fit `dest`.
+fn decodeWork(bytes: []const u8, dest: []u8) Error!Dim {
+    var pool: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer pool.deinit();
+    const scratch = pool.allocator();
+    var img = zigimg.Image.fromMemory(scratch, bytes) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.Unsupported,
+    };
+    if (img.width * img.height > max_pixels) return error.TooBig;
+    img.convert(scratch, .rgba32) catch return error.Unsupported;
+    const px = img.pixels.rgba32;
+    if (dest.len < px.len * 4) return error.TooBig;
+    for (px, 0..) |p, i| {
+        dest[i * 4] = p.r;
+        dest[i * 4 + 1] = p.g;
+        dest[i * 4 + 2] = p.b;
+        dest[i * 4 + 3] = p.a;
+    }
+    return .{ .width = img.width, .height = img.height };
+}
+
+/// Run `work` (in a child process when possible) and return its pixels in
+/// memory from `allocator`.
+fn run(allocator: std.mem.Allocator, claimed: u64, input: []const u8, comptime work: fn ([]const u8, []u8) Error!Dim) Error!Decoded {
+    const pixel_bytes = std.math.mul(usize, std.math.cast(usize, claimed) orelse return error.TooBig, 4) catch return error.TooBig;
+    if (isolate_decoding and can_isolate) {
+        if (runIsolated(allocator, pixel_bytes, input, work)) |result| return result else |e| switch (e) {
+            // No child could be made (forbidden by a sandbox, or no memory):
+            // decode here rather than not at all.
+            error.NoChild => {},
+            else => |real| return real,
+        }
+    }
+    const buf = try allocator.alloc(u8, pixel_bytes);
+    defer allocator.free(buf);
+    const dim = try work(input, buf);
+    return finish(allocator, dim, buf);
+}
+
+/// Copy the `dim` picture out of `buf` into its own allocation.
+fn finish(allocator: std.mem.Allocator, dim: Dim, buf: []const u8) Error!Decoded {
+    const len = std.math.mul(usize, std.math.mul(usize, dim.width, dim.height) catch return error.Unsupported, 4) catch return error.Unsupported;
+    if (len > buf.len) return error.Unsupported;
+    return .{ .width = dim.width, .height = dim.height, .rgba = try allocator.dupe(u8, buf[0..len]) };
+}
+
+const can_isolate = builtin.os.tag == .linux;
+const linux = std.os.linux;
+
+/// What a decoding child leaves for its parent, in shared memory, ahead of the
+/// pixels. `state` is written last.
+const Shared = extern struct { state: u32, width: u64, height: u64 };
+const State = enum(u32) { pending = 0, ok = 1, too_big = 2, out_of_memory = 3, unsupported = 4 };
+
+/// Longest a decoding child may use the CPU, in seconds; the kernel then kills
+/// it (RLIMIT_CPU).
+const child_cpu_seconds = 60;
+
+/// zigimg can panic (ending the whole program) on damaged files, for example a
+/// PNG chunk length near 2^32 or JPEG run lengths past a block (dkde notes
+/// PARSE-014 and R2-IMG-001). None of that is visible from the header, so the
+/// decoding runs in a forked child: if it dies, the file is reported as
+/// `error.Unsupported` and the caller carries on. The pixels come back through
+/// anonymous memory the two share. Linux only; other systems decode in-process.
+fn runIsolated(allocator: std.mem.Allocator, pixel_bytes: usize, input: []const u8, comptime work: fn ([]const u8, []u8) Error!Dim) (Error || error{NoChild})!Decoded {
+    const total = std.math.add(usize, @sizeOf(Shared), pixel_bytes) catch return error.TooBig;
+    const m = linux.mmap(null, total, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED, .ANONYMOUS = true, .NORESERVE = true }, -1, 0);
+    if (linux.errno(m) != .SUCCESS) return error.NoChild;
+    const base: [*]u8 = @ptrFromInt(m);
+    defer _ = linux.munmap(base, total);
+    const shared: *volatile Shared = @ptrCast(@alignCast(base));
+    shared.state = @backingInt(State.pending);
+    const pixels = base[@sizeOf(Shared)..total];
+
+    const forked = linux.fork();
+    if (linux.errno(forked) != .SUCCESS) return error.NoChild;
+    if (forked == 0) {
+        // The child. Nothing here returns: exit_group skips every handler the
+        // parent installed. Its stderr is closed so a panic's trace is not
+        // shown; the parent reports what happened.
+        _ = linux.setrlimit(.CPU, &.{ .cur = child_cpu_seconds, .max = child_cpu_seconds });
+        _ = linux.close(2);
+        if (work(input, pixels)) |dim| {
+            shared.width = dim.width;
+            shared.height = dim.height;
+            shared.state = @backingInt(State.ok);
+        } else |e| shared.state = @backingInt(switch (e) {
+            error.TooBig => State.too_big,
+            error.OutOfMemory => State.out_of_memory,
+            error.Unsupported => State.unsupported,
+        });
+        linux.exit_group(0);
+    }
+
+    var status: i32 = 0;
+    while (true) {
+        const rc = linux.waitpid(@intCast(forked), &status, 0);
+        switch (linux.errno(rc)) {
+            .SUCCESS => break,
+            .INTR => continue,
+            else => return error.Unsupported,
+        }
+    }
+    const raw: u32 = @bitCast(status);
+    if (!linux.W.IFEXITED(raw) or linux.W.EXITSTATUS(raw) != 0) {
+        // Panicked, killed or ran out of CPU time: damaged in a way the decoder cannot take.
+        return error.Unsupported;
+    }
+    switch (@as(State, @fromBackingInt(@intCast(shared.state)))) {
+        .ok => {},
+        .too_big => return error.TooBig,
+        .out_of_memory => return error.OutOfMemory,
+        .pending, .unsupported => return error.Unsupported,
+    }
+    const width = std.math.cast(usize, shared.width) orelse return error.Unsupported;
+    const height = std.math.cast(usize, shared.height) orelse return error.Unsupported;
+    return finish(allocator, .{ .width = width, .height = height }, pixels);
+}
+
+fn big16(b: []const u8, at: usize) u64 {
+    return std.mem.readInt(u16, b[at..][0..2], .big);
+}
+
+/// How many pixels a file of a trusted format will take to decode, by its own
+/// account; null when that cannot be read. For a GIF, every frame's.
+pub fn headerPixels(b: []const u8) ?u64 {
+    if (std.mem.startsWith(u8, b, "\x89PNG")) {
+        if (b.len < 24 or !std.mem.eql(u8, b[12..16], "IHDR")) return null;
+        return @as(u64, std.mem.readInt(u32, b[16..20], .big)) *| std.mem.readInt(u32, b[20..24], .big);
+    }
+    if (std.mem.startsWith(u8, b, "\xff\xd8")) {
+        var i: usize = 2;
+        while (i + 4 <= b.len) {
+            if (b[i] != 0xFF) return null;
+            const marker = b[i + 1];
+            if (marker == 0xFF) {
+                i += 1;
+                continue;
+            }
+            if (marker >= 0xC0 and marker <= 0xCF and marker != 0xC4 and marker != 0xC8 and marker != 0xCC) {
+                if (i + 9 > b.len) return null;
+                return big16(b, i + 5) * big16(b, i + 7);
+            }
+            if (marker == 0xD8 or marker == 0x01 or (marker >= 0xD0 and marker <= 0xD7)) {
+                i += 2;
+                continue;
+            }
+            i += 2 + @as(usize, @intCast(big16(b, i + 2)));
+        }
+        return null;
+    }
+    if (std.mem.startsWith(u8, b, "GIF8")) return gifPixels(b);
+    if (std.mem.startsWith(u8, b, "BM")) {
+        if (b.len < 26) return null;
+        const header = std.mem.readInt(u32, b[14..18], .little);
+        if (header == 12) return @as(u64, std.mem.readInt(u16, b[18..20], .little)) * std.mem.readInt(u16, b[20..22], .little);
+        const width = std.mem.readInt(i32, b[18..22], .little);
+        const height = std.mem.readInt(i32, b[22..26], .little);
+        return @as(u64, @abs(width)) *| @abs(height);
+    }
+    if (std.mem.startsWith(u8, b, "qoif")) {
+        if (b.len < 12) return null;
+        return @as(u64, std.mem.readInt(u32, b[4..8], .big)) *| std.mem.readInt(u32, b[8..12], .big);
+    }
+    return netpbmPixels(b);
+}
+
+/// The screen times the number of frames: all of them are decoded.
+fn gifPixels(b: []const u8) ?u64 {
+    if (b.len < 13) return null;
+    const screen = @as(u64, std.mem.readInt(u16, b[6..8], .little)) * std.mem.readInt(u16, b[8..10], .little);
+    var largest = screen;
+    var frames: u64 = 0;
+    var i: usize = 13;
+    if (b[10] & 0x80 != 0) i += @as(usize, 3) << @intCast((b[10] & 7) + 1);
+    while (i < b.len) {
+        const kind = b[i];
+        i += 1;
+        if (kind == 0x21) {
+            i += 1; // the extension's label
+        } else if (kind == 0x2C) {
+            if (i + 9 > b.len) break;
+            largest = @max(largest, @as(u64, std.mem.readInt(u16, b[i + 4 ..][0..2], .little)) * std.mem.readInt(u16, b[i + 6 ..][0..2], .little));
+            frames += 1;
+            const flags = b[i + 8];
+            i += 9;
+            if (flags & 0x80 != 0) i += @as(usize, 3) << @intCast((flags & 7) + 1);
+            i += 1; // the smallest code size
+        } else break;
+        // Data in blocks, ended by an empty one.
+        while (i < b.len and b[i] != 0) i += @as(usize, b[i]) + 1;
+        i += 1;
+    }
+    return largest *| @max(frames, 1);
+}
+
+fn netpbmPixels(b: []const u8) ?u64 {
+    if (b.len < 3 or b[0] != 'P') return null;
+    const pam = b[1] == '7';
+    var words = std.mem.tokenizeAny(u8, b[2..@min(b.len, 4096)], " \t\r\n");
+    var width: ?u64 = null;
+    var height: ?u64 = null;
+    while (words.next()) |word| {
+        if (word[0] == '#') {
+            // A comment runs to the end of its line.
+            const rest = words.buffer[words.index - word.len ..];
+            const end = std.mem.indexOfScalar(u8, rest, '\n') orelse return null;
+            words.index = words.index - word.len + end;
+            continue;
+        }
+        if (pam) {
+            if (std.mem.eql(u8, word, "WIDTH")) width = std.fmt.parseInt(u64, words.next() orelse return null, 10) catch return null;
+            if (std.mem.eql(u8, word, "HEIGHT")) height = std.fmt.parseInt(u64, words.next() orelse return null, 10) catch return null;
+            if (std.mem.eql(u8, word, "ENDHDR")) break;
+        } else {
+            const n = std.fmt.parseInt(u64, word, 10) catch return null;
+            if (width == null) width = n else {
+                height = n;
+                break;
+            }
+        }
+    }
+    return (width orelse return null) *| (height orelse return null);
+}
+
+/// Whether `bytes` start as a format zigimg may be given.
+fn trusted(bytes: []const u8) bool {
+    const starts = [_][]const u8{ "\x89PNG\r\n\x1a\n", "\xff\xd8\xff", "GIF87a", "GIF89a", "BM", "qoif" };
+    for (starts) |s| if (std.mem.startsWith(u8, bytes, s)) return true;
+    // PBM, PGM, PPM and PAM: "P1" to "P7" and white space.
+    return bytes.len > 2 and bytes[0] == 'P' and bytes[1] >= '1' and bytes[1] <= '7' and std.ascii.isWhitespace(bytes[2]);
+}
+
+test "a picture too large is refused from its header, before anything is taken for it" {
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    const huge = [_][]const u8{
+        "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\xff\xff\x00\x00\xff\xff\x08\x06\x00\x00\x00",
+        "\xff\xd8\xff\xe0\x00\x04ab\xff\xc0\x00\x11\x08\xff\xff\xff\xff\x03",
+        "GIF89a\xff\xff\xff\xff\x00\x00\x00",
+        "BM\x00\x00\x00\x00\x00\x00\x00\x00\x36\x00\x00\x00\x28\x00\x00\x00\x00\x00\x01\x00\x00\x00\xff\xff",
+        "qoif\x00\x00\xff\xff\x00\x00\xff\xff\x04\x00",
+        "P6\n# 5 5\n65535 65535\n255\n",
+        "P7\nWIDTH 65535\nHEIGHT 65535\nDEPTH 4\nENDHDR\n",
+    };
+    for (huge) |bytes| try std.testing.expectError(error.TooBig, decode(failing.allocator(), bytes));
+    // Sizes that cannot be read are not handed on.
+    try std.testing.expectError(error.Unsupported, decode(failing.allocator(), "P6\n"));
+    try std.testing.expectError(error.Unsupported, decode(failing.allocator(), "\xff\xd8\xff\xd9"));
+    try std.testing.expectEqual(@as(?u64, 6), headerPixels("P5\n# note\n3 2\n255\n"));
+    // Three frames of a 10 by 10 screen are 300 pixels.
+    const frame = "\x2c\x00\x00\x00\x00\x0a\x00\x0a\x00\x00\x02\x01\x00\x00";
+    try std.testing.expectEqual(@as(?u64, 300), headerPixels("GIF89a\x0a\x00\x0a\x00\x00\x00\x00" ++ frame ++ frame ++ frame ++ "\x3b"));
+}
+
+/// 2x2 RGBA PNG: red, green / blue, white at alpha 128.
+const test_png = "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x02\x00\x00\x00\x02\x08\x06\x00\x00\x00\x72\xb6\x0d\x24\x00\x00\x00\x13\x49\x44\x41\x54\x78\x9c\x63\xf8\xcf\xc0\xf0\x1f\x0c\x81\x34\x08\x34\x00\x00\x49\x49\x09\x78\x28\xa0\xdb\x77\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+
+test "decodes a small PNG to RGBA" {
+    const t = std.testing;
+    const d = try decode(t.allocator, test_png);
+    defer d.deinit(t.allocator);
+    try t.expectEqual(@as(usize, 2), d.width);
+    try t.expectEqual(@as(usize, 2), d.height);
+    try t.expectEqualSlices(u8, &.{ 255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128 }, d.rgba);
+}
+
+test "unlisted and damaged input is refused, not decoded" {
+    const t = std.testing;
+    try t.expectError(error.Unsupported, decode(t.allocator, "II*\x00junk")); // TIFF: not on the allowlist
+    try t.expectError(error.Unsupported, decode(t.allocator, ""));
+    try t.expectError(error.Unsupported, decode(t.allocator, test_png[0..20])); // header cut short
+    // Cut inside the pixel data: an error, never pixels.
+    if (decode(t.allocator, test_png[0 .. test_png.len - 20])) |d| {
+        d.deinit(t.allocator);
+        return error.TestUnexpectedResult;
+    } else |_| {}
+}
+
+// ---- isolation ----------------------------------------------------------
+
+fn okWork(_: []const u8, dest: []u8) Error!Dim {
+    @memset(dest[0..8], 7);
+    return .{ .width = 2, .height = 1 };
+}
+fn panicWork(_: []const u8, _: []u8) Error!Dim {
+    @panic("simulated decoder panic");
+}
+fn bigWork(_: []const u8, _: []u8) Error!Dim {
+    return error.TooBig;
+}
+fn lyingWork(_: []const u8, dest: []u8) Error!Dim {
+    @memset(dest, 1);
+    return .{ .width = 1 << 40, .height = 1 << 40 }; // claims more than it wrote
+}
+
+test "a child that returns pixels delivers them" {
+    if (!can_isolate) return error.SkipZigTest;
+    const d = try run(std.testing.allocator, 2, "", okWork);
+    defer d.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 2), d.width);
+    try std.testing.expectEqualSlices(u8, &.{ 7, 7, 7, 7, 7, 7, 7, 7 }, d.rgba);
+}
+
+test "a panic in the child is an error here, not the end of the program" {
+    if (!can_isolate) return error.SkipZigTest;
+    try std.testing.expectError(error.Unsupported, run(std.testing.allocator, 2, "", panicWork));
+    // And the parent keeps working afterwards.
+    const d = try run(std.testing.allocator, 2, "", okWork);
+    d.deinit(std.testing.allocator);
+}
+
+test "the child's error kinds reach the caller" {
+    if (!can_isolate) return error.SkipZigTest;
+    try std.testing.expectError(error.TooBig, run(std.testing.allocator, 2, "", bigWork));
+    try std.testing.expectError(error.Unsupported, run(std.testing.allocator, 2, "", lyingWork));
+}
+
+test "without isolation the same work runs here" {
+    const old = isolate_decoding;
+    isolate_decoding = false;
+    defer isolate_decoding = old;
+    const d = try run(std.testing.allocator, 2, "", okWork);
+    defer d.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 2), d.width);
+}
