@@ -81,15 +81,29 @@ pub fn loadDoc(allocator: std.mem.Allocator, path: []const u8, problem: *Problem
 }
 
 const usage =
-    \\usage: dkconsole config list [--user] [--vt N]
-    \\       dkconsole config get [--user] [--vt N] KEY
-    \\       dkconsole config set [--user] [--vt N] KEY VALUE
-    \\       dkconsole config reset [--user] [--vt N] KEY
-    \\       dkconsole config fonts
-    \\       dkconsole config tui [--user] [--vt N]
+    \\usage: dkconsole config COMMAND [--user] [--vt N] [ARGS]
     \\
-    \\--user works on your own settings, ~/.config/dkconsole/config.toml, which apply while you are
-    \\logged in on a console; without it the system's /etc/dkconsole/config.toml is used.
+    \\  tui                 the settings menu (root: the system's; anyone else: their own)
+    \\  list                every setting, its value, and which file it comes from
+    \\  get KEY             one setting's value
+    \\  set KEY VALUE       change one (checked first; the file is written whole or not at all)
+    \\  reset KEY           remove it from the file, so the default applies again
+    \\  check               look for mistakes in the file; exits 1 if there are any
+    \\  fonts               the built-in fonts, and the PSF and TrueType ones found on this system
+    \\
+    \\  --user   work on your own settings, ~/.config/dkconsole/config.toml, which apply while you are
+    \\           logged in on a console. Only look-and-feel settings are allowed, and not those the
+    \\           administrator `locked`. Without it: the system's /etc/dkconsole/config.toml (root).
+    \\  --vt N   the settings of that console only ([vt.N]), over the ones for all of them
+    \\
+    \\Settings are read again by running consoles as soon as the file is saved; a few (such as
+    \\login-program and fallback) are read when a console starts. Values are in
+    \\/usr/share/dkconsole/config.example.toml, with a description of each.
+    \\
+    \\examples:  dkconsole config set status-bar top
+    \\           dkconsole config set --user color-scheme solarized-dark
+    \\           dkconsole config set --vt 2 font-size 32
+    \\           sudo dkconsole config tui
     \\
 ;
 
@@ -99,6 +113,10 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) u8 {
         return 2;
     }
     const cmd = args[0];
+    if (std.mem.eql(u8, cmd, "--help") or std.mem.eql(u8, cmd, "-h") or std.mem.eql(u8, cmd, "help")) {
+        sys.print(out_fd, "{s}", .{usage});
+        return 0;
+    }
     var rest = args[1..];
     var vt: u32 = 0;
     var user = false;
@@ -169,6 +187,7 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) u8 {
     if (std.mem.eql(u8, cmd, "get") and rest.len == 1) return @max(get(layers, vt, rest[0]), @intFromBool(broken));
     if (std.mem.eql(u8, cmd, "set") and rest.len == 2) return set(allocator, target, scope_path, vt, rest[0], rest[1]);
     if (std.mem.eql(u8, cmd, "reset") and rest.len == 1) return reset(allocator, target, scope_path, vt, rest[0]);
+    if (std.mem.eql(u8, cmd, "check") and rest.len == 0) return check(allocator, scope_path, user);
     if (std.mem.eql(u8, cmd, "fonts") and rest.len == 0) return fonts(allocator);
     sys.print(err_fd, "{s}", .{usage});
     return 2;
@@ -228,6 +247,55 @@ fn deepCheck(allocator: std.mem.Allocator, key: *const config.Key, value: []cons
         while (it.next()) |f| if (!fontLoads(allocator, f)) return "a listed font file is not found, or not a PSF or TrueType font";
     }
     return null;
+}
+
+/// Looks for mistakes in the settings file at `path`, writing one line for each to `w`; returns how
+/// many. A file that is not TOML counts as one. Unknown names are not found (the file keeps them).
+pub fn audit(allocator: std.mem.Allocator, path: []const u8, user: bool, w: *std.Io.Writer) usize {
+    var problem: Problem = .{};
+    var doc = loadDoc(allocator, path, &problem) catch {
+        w.print("{s}\n", .{problem.text()}) catch {};
+        return 1;
+    };
+    defer doc.deinit();
+    var etc_doc: ini.Document = loadDoc(allocator, etcPath(), &problem) catch ini.Document.init(allocator);
+    defer etc_doc.deinit();
+    var n: usize = 0;
+    var gbuf: [24]u8 = undefined;
+    var vt: u32 = 0;
+    while (vt <= 63) : (vt += 1) {
+        const g = groupFor(&gbuf, vt);
+        if (!doc.hasGroup(g)) continue;
+        for (&config.keys) |*k| {
+            if (!doc.has(g, k.name)) continue;
+            const text = doc.get(g, k.name) orelse {
+                w.print("[{s}] {s}: not a text, number or on/off value\n", .{ g, k.name }) catch {};
+                n += 1;
+                continue;
+            };
+            if (deepCheck(allocator, k, text)) |why| {
+                w.print("[{s}] {s} = {s}: {s}\n", .{ g, k.name, text, why }) catch {};
+                n += 1;
+            }
+            if (user) if (userRefusal(&etc_doc, k.name)) |why| {
+                w.print("[{s}] {s}: ignored, {s}\n", .{ g, k.name, why }) catch {};
+                n += 1;
+            };
+        }
+    }
+    return n;
+}
+
+fn check(allocator: std.mem.Allocator, path: []const u8, user: bool) u8 {
+    var buf: [8192]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    const n = audit(allocator, path, user, &w);
+    if (n == 0) {
+        sys.print(out_fd, "{s}: no mistakes found\n", .{path});
+        return 0;
+    }
+    sys.print(err_fd, "{s}: {d} mistake(s)\n{s}", .{ path, n, w.buffered() });
+    return 1;
 }
 
 fn fontLoads(allocator: std.mem.Allocator, name: []const u8) bool {
@@ -384,6 +452,29 @@ test "change sets, replaces and removes a value, and says why it refuses" {
     try std.testing.expect(!change(a, "/nonexistent/x.toml", false, 0, "nonsense", "1", &problem));
     try std.testing.expect(!change(a, "/nonexistent/x.toml", false, 0, "scale", "9", &problem));
     try std.testing.expect(std.mem.indexOf(u8, problem.text(), "refused") != null);
+}
+
+test "the audit finds a bad value and a file that is not TOML, and passes a good one" {
+    const a = std.testing.allocator;
+    const path = "/tmp/dkconsole-audit-test.toml";
+    defer {
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        if (sys.pathZ(&pb, path)) |z| _ = sys.unlink(z.ptr);
+    }
+    var buf: [1024]u8 = undefined;
+    {
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        if (sys.pathZ(&pb, path)) |z| _ = sys.unlink(z.ptr);
+    }
+    try sys.writePrivateFile(path, "[console]\nscale = 9\nstatus-bar = \"top\"\n[vt.3]\ncolor-scheme = \"nope\"\n");
+    var w: std.Io.Writer = .fixed(&buf);
+    try std.testing.expectEqual(@as(usize, 2), audit(a, path, false, &w));
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "[console] scale = 9") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "[vt:3] color-scheme") != null);
+    var w2: std.Io.Writer = .fixed(&buf);
+    try std.testing.expectEqual(@as(usize, 0), audit(a, "/nonexistent/none.toml", false, &w2));
+    var w3: std.Io.Writer = .fixed(&buf);
+    try std.testing.expectEqual(@as(usize, 1), audit(a, "/proc/version", false, &w3));
 }
 
 test "only a missing settings file counts as an empty one" {

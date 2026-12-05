@@ -105,6 +105,8 @@ fn decodePng(gpa: std.mem.Allocator, data: []const u8) vt.sys.DecodeError!vt.sys
     };
 }
 
+extern "c" fn tcgetpgrp(fd: c_int) c_int;
+
 /// A user's settings file is read up to this size.
 const user_config_max = 64 * 1024;
 /// How long after the login prints something to look at who it belongs to.
@@ -531,11 +533,14 @@ pub const Console = struct {
         if (now < at) return;
         self.session_check_at = null;
         if (!self.login_running or self.pty.pid <= 0) return;
-        const uid = sys.processUid(self.allocator, self.pty.pid) orelse return;
-        const want: ?u32 = if (uid == 0) null else uid;
-        if (want == self.session_uid) return;
-        self.session_uid = want;
-        if (want) |u| log.info("session of user {d} began; reading their settings", .{u}) else log.info("session ended; the system's settings apply", .{});
+        // login(1) stays root and runs the user's shell in a child, so ask who has the terminal.
+        // Root having it (the prompt, or sudo) changes nothing; the end of the session does that.
+        var pgrp: c_int = tcgetpgrp(self.pty.master);
+        if (pgrp <= 0) pgrp = self.pty.pid;
+        const uid = sys.processUid(self.allocator, pgrp) orelse return;
+        if (uid == 0 or self.session_uid == uid) return;
+        self.session_uid = uid;
+        log.info("session of user {d} began; reading their settings", .{uid});
         self.reloadConfig(dirty);
     }
 

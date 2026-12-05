@@ -29,6 +29,10 @@
   child process.
 - **Status bar:** the clock now redraws only the bar once a minute, not the whole screen (which showed
   as a flicker on some displays).
+- **Menu:** saving is shown ("Saved: ..."); leaving checks the file and lists mistakes before closing;
+  Enter on `font` opens a searchable list of the built-in and system fonts. `config check`, and a
+  fuller `--help`. Pictures up to 256 MB decoded (`image-memory`); a user's session is found through
+  the terminal's foreground process, since login(1) stays root.
 - **Per-user settings:** `~/.config/dkconsole/config.toml` overrides the system's while that user is
   logged in, for the look-and-feel settings only, read with the user's rights; `locked` lets the
   administrator take more away. `config set/reset/list/get/tui --user`, and the menu does it for a

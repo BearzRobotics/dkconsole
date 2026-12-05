@@ -24,6 +24,19 @@ fn panicked(message: []const u8, first_address: ?usize) noreturn {
 
 pub const std_options: std.Options = .{ .log_level = .debug, .logFn = sys.logFn };
 
+const usage_text =
+    \\usage: dkconsole --vt N          run on virtual terminal N (started by a service, as agetty is)
+    \\       dkconsole config ...      view and change the settings; `dkconsole config` explains
+    \\       dkconsole report          what the console sees (display, input, fonts), for a bug report
+    \\       dkconsole recovery ...    after crashes: `recovery status`, `recovery reset --vt N`
+    \\       dkconsole version
+    \\
+    \\Settings: /etc/dkconsole/config.toml (the system's), ~/.config/dkconsole/config.toml (a user's,
+    \\while logged in). `dkconsole config tui` is a menu for them; /usr/share/dkconsole/config.example.toml
+    \\describes every setting. Keys on the console: Shift+F1 shows them.
+    \\
+;
+
 pub fn main(init: std.process.Init.Minimal) !void {
     var arena_state: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer arena_state.deinit();
@@ -34,6 +47,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
     if (args.items.len >= 1 and std.mem.eql(u8, args.items[0], "config")) {
         std.process.exit(configtool.run(arena, args.items[1..]));
+    }
+    if (args.items.len == 1 and (std.mem.eql(u8, args.items[0], "--help") or std.mem.eql(u8, args.items[0], "-h") or std.mem.eql(u8, args.items[0], "help"))) {
+        _ = std.c.write(1, usage_text.ptr, usage_text.len);
+        std.process.exit(0);
     }
     if (args.items.len == 1 and std.mem.eql(u8, args.items[0], "report")) std.process.exit(report.report(arena));
     if (args.items.len >= 1 and std.mem.eql(u8, args.items[0], "recovery")) std.process.exit(report.recovery(arena, args.items[1..]));
@@ -48,15 +65,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         // the commands that run once and exit.
         if (n >= 1 and n <= 63) std.process.exit(console.run(std.heap.c_allocator, .{ .vt = n }));
     }
-    const usage =
-        \\usage: dkconsole --vt N          run on virtual terminal N
-        \\       dkconsole config ...      change the console settings
-        \\       dkconsole report          what the console sees, for a bug report
-        \\       dkconsole recovery ...    crash record: status, reset --vt N
-        \\       dkconsole version
-        \\
-    ;
-    _ = std.c.write(2, usage.ptr, usage.len);
+    _ = std.c.write(2, usage_text.ptr, usage_text.len);
     std.process.exit(2);
 }
 

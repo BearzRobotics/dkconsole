@@ -14,6 +14,8 @@ const configtool = @import("configtool.zig");
 const help = @import("settings_help.zig");
 const ini = @import("tomlcfg.zig");
 const sys = @import("sys.zig");
+const psf = @import("psf.zig");
+const fontscan = @import("fontscan.zig");
 
 pub const Input = union(enum) {
     up,
@@ -86,6 +88,18 @@ pub const App = struct {
     message_len: usize = 0,
     message_bad: bool = false,
     quit: bool = false,
+    /// Set after a change was written: the title says so, until the menu closes.
+    saved: bool = false,
+    /// Mistakes found in the file when leaving; the menu waits for the answer.
+    audit_open: bool = false,
+    audit_buf: [2048]u8 = undefined,
+    audit_len: usize = 0,
+    /// The font chooser: every font found, narrowed by what is typed.
+    picker_open: bool = false,
+    fonts: [][]u8 = &.{},
+    pick_filter: [48]u8 = undefined,
+    pick_filter_len: usize = 0,
+    pick_row: usize = 0,
 
     pub fn init(allocator: std.mem.Allocator, vt: u32, user: bool) App {
         var app: App = .{ .allocator = allocator, .vt = vt, .user = user, .etc = ini.Document.init(allocator), .defaults = ini.Document.init(allocator) };
@@ -107,6 +121,99 @@ pub const App = struct {
         self.etc.deinit();
         self.defaults.deinit();
         if (self.mine) |*m| m.deinit();
+        self.freeFonts();
+    }
+
+    fn freeFonts(self: *App) void {
+        for (self.fonts) |f| self.allocator.free(f);
+        if (self.fonts.len > 0) self.allocator.free(self.fonts);
+        self.fonts = &.{};
+    }
+
+    /// Asks to leave: the file is looked over first, and mistakes are shown before the menu closes.
+    fn requestQuit(self: *App) void {
+        var w: std.Io.Writer = .fixed(&self.audit_buf);
+        const n = configtool.audit(self.allocator, self.path(), self.user, &w);
+        self.audit_len = w.buffered().len;
+        if (n == 0) self.quit = true else self.audit_open = true;
+    }
+
+    // ---- the font chooser ------------------------------------------------------
+
+    fn openPicker(self: *App) void {
+        self.freeFonts();
+        var list: std.ArrayList([]u8) = .empty;
+        // The first entry is the built-in font: an empty value.
+        list.append(self.allocator, self.allocator.dupe(u8, "") catch return) catch return;
+        for (psf.builtin_data) |b| list.append(self.allocator, self.allocator.dupe(u8, b.name) catch continue) catch {};
+        if (fontscan.scan(self.allocator)) |found| {
+            defer self.allocator.free(found);
+            for (found) |f| list.append(self.allocator, f) catch self.allocator.free(f);
+        } else |_| {}
+        self.fonts = list.toOwnedSlice(self.allocator) catch &.{};
+        self.pick_filter_len = 0;
+        self.pick_row = 0;
+        self.picker_open = true;
+    }
+
+    fn pickMatches(self: *const App, name: []const u8) bool {
+        if (self.pick_filter_len == 0) return true;
+        const needle = self.pick_filter[0..self.pick_filter_len];
+        if (name.len < needle.len) return false;
+        var i: usize = 0;
+        while (i + needle.len <= name.len) : (i += 1) {
+            if (std.ascii.eqlIgnoreCase(name[i..][0..needle.len], needle)) return true;
+        }
+        return false;
+    }
+
+    fn pickCount(self: *const App) usize {
+        var n: usize = 0;
+        for (self.fonts) |f| if (self.pickMatches(f)) {
+            n += 1;
+        };
+        return n;
+    }
+
+    fn pickAt(self: *const App, index: usize) ?[]const u8 {
+        var n: usize = 0;
+        for (self.fonts) |f| if (self.pickMatches(f)) {
+            if (n == index) return f;
+            n += 1;
+        };
+        return null;
+    }
+
+    fn handlePicker(self: *App, input: Input) void {
+        switch (input) {
+            .esc => self.picker_open = false,
+            .up => self.pick_row -|= 1,
+            .down => self.pick_row = @min(self.pick_row + 1, self.pickCount() -| 1),
+            .page_up => self.pick_row -|= 10,
+            .page_down => self.pick_row = @min(self.pick_row + 10, self.pickCount() -| 1),
+            .enter => {
+                const chosen = self.pickAt(self.pick_row) orelse return;
+                self.picker_open = false;
+                // `apply` reads `fonts`, and checks the file loads before it writes anything.
+                var copy: [512]u8 = undefined;
+                const n = @min(chosen.len, copy.len);
+                @memcpy(copy[0..n], chosen[0..n]);
+                self.apply(copy[0..n]);
+            },
+            .backspace => {
+                while (self.pick_filter_len > 0) {
+                    self.pick_filter_len -= 1;
+                    if (self.pick_filter[self.pick_filter_len] & 0xC0 != 0x80) break;
+                }
+                self.pick_row = 0;
+            },
+            .char => |c| if (c >= 32 and c != 127 and self.pick_filter_len < self.pick_filter.len) {
+                self.pick_filter[self.pick_filter_len] = c;
+                self.pick_filter_len += 1;
+                self.pick_row = 0;
+            },
+            else => {},
+        }
     }
 
     fn path(self: *const App) []const u8 {
@@ -194,7 +301,8 @@ pub const App = struct {
         }
         if (configtool.change(self.allocator, self.path(), self.user, self.vt, key.name, value, &problem)) {
             self.reload();
-            if (value) |v| self.say(false, "{s} = {s}", .{ key.name, if (v.len == 0) "(empty)" else v }) else self.say(false, "{s} back to its default", .{key.name});
+            self.saved = true;
+            if (value) |v| self.say(false, "Saved: {s} = {s}   (consoles read it again by themselves)", .{ key.name, if (v.len == 0) "(empty)" else v }) else self.say(false, "Saved: {s} is back to its default", .{key.name});
         } else self.say(true, "{s}: {s}", .{ key.name, problem.text() });
     }
 
@@ -216,6 +324,7 @@ pub const App = struct {
     fn activate(self: *App) void {
         const key = self.selected();
         if (self.locked()) return self.say(true, "{s}: the administrator has locked this setting", .{key.name});
+        if (std.mem.eql(u8, key.name, "font")) return self.openPicker();
         const now = self.current(key).text;
         if (key.kind == .boolean) {
             self.apply(if (std.mem.eql(u8, now, "true")) "false" else "true");
@@ -230,6 +339,19 @@ pub const App = struct {
     }
 
     pub fn handle(self: *App, input: Input) void {
+        if (self.audit_open) {
+            switch (input) {
+                .char => |c| if (c == 'q' or c == 'Q') {
+                    self.quit = true;
+                } else if (c == 'b' or c == 'B') {
+                    self.audit_open = false;
+                },
+                .esc, .enter => self.audit_open = false,
+                else => {},
+            }
+            return;
+        }
+        if (self.picker_open) return self.handlePicker(input);
         if (self.editing) {
             switch (input) {
                 .enter => {
@@ -263,10 +385,10 @@ pub const App = struct {
             .left => self.moveGroup(false),
             .right, .tab => self.moveGroup(true),
             .enter => self.activate(),
-            .esc => self.quit = true,
+            .esc => self.requestQuit(),
             .backspace => {},
             .char => |c| switch (c) {
-                'q', 'Q' => self.quit = true,
+                'q', 'Q' => self.requestQuit(),
                 'k' => self.handle(.up),
                 'j' => self.handle(.down),
                 'h' => self.handle(.left),
@@ -291,11 +413,59 @@ pub const App = struct {
         self.message_len = 0;
     }
 
+    fn renderAudit(self: *const App, w: *std.Io.Writer, width: usize, height: usize) !void {
+        _ = height;
+        try w.writeAll("\x1b[7;31m");
+        try padded(w, " Mistakes in the settings file", width);
+        try w.print("\x1b[0m\r\n\r\n {s}\r\n\r\n", .{self.path()});
+        var lines = std.mem.splitScalar(u8, self.audit_buf[0..self.audit_len], '\n');
+        while (lines.next()) |l| if (l.len > 0) {
+            try w.writeAll(" \x1b[31m\u{2022}\x1b[0m ");
+            try w.writeAll(l[0..@min(l.len, width - 4)]);
+            try w.writeAll("\r\n");
+        };
+        try w.writeAll("\r\n The console ignores a setting it cannot use. Fix it from the menu (b), or leave it (q).\r\n\r\n");
+        try w.writeAll("\x1b[7m");
+        try padded(w, " b / Enter: back to the menu   q: quit anyway", width);
+        try w.writeAll("\x1b[0m");
+    }
+
+    fn renderPicker(self: *const App, w: *std.Io.Writer, width: usize, height: usize) !void {
+        try w.writeAll("\x1b[7m");
+        try padded(w, " Choose a font   (PSF and monospace TrueType found on this system)", width);
+        try w.print("\x1b[0m\r\n Search: {s}_\r\n\r\n", .{self.pick_filter[0..self.pick_filter_len]});
+        const list_h = height - 6;
+        const count = self.pickCount();
+        const top = if (self.pick_row < list_h) 0 else self.pick_row - list_h + 1;
+        var shown: usize = 0;
+        var i = top;
+        while (i < count and shown < list_h) : ({
+            i += 1;
+            shown += 1;
+        }) {
+            const name = self.pickAt(i).?;
+            const sel = i == self.pick_row;
+            if (sel) try w.writeAll("\x1b[7m");
+            try w.writeAll(if (sel) "> " else "  ");
+            const label = if (name.len == 0) "(the built-in font)" else name;
+            try padded(w, label[0..@min(label.len, width - 3)], width - 2);
+            if (sel) try w.writeAll("\x1b[0m");
+            try w.writeAll("\r\n");
+        }
+        if (count == 0) try w.writeAll("  nothing matches\r\n");
+        try w.print("\x1b[{d};1H\x1b[2m {d} of {d} fonts\x1b[0m", .{ height - 1, count, self.fonts.len });
+        try w.print("\x1b[{d};1H\x1b[7m", .{height});
+        try padded(w, " type: search   Up/Down: move   Enter: use this font   Esc: cancel", width);
+        try w.writeAll("\x1b[0m");
+    }
+
     /// Draws the whole screen: `cols` by `rows` characters, ANSI.
     pub fn render(self: *const App, w: *std.Io.Writer, cols: usize, rows: usize) !void {
         const width = @max(cols, 40);
         const height = @max(rows, 12);
         try w.writeAll("\x1b[H\x1b[2J");
+        if (self.audit_open) return self.renderAudit(w, width, height);
+        if (self.picker_open) return self.renderPicker(w, width, height);
         // Title.
         try w.writeAll("\x1b[7m");
         var title: [96]u8 = undefined;
@@ -306,6 +476,7 @@ pub const App = struct {
             std.fmt.bufPrint(&title, " dkconsole: {s} settings for tty{d}   {s}", .{ whose, self.vt, self.path() }) catch "";
         try padded(w, t, width);
         try w.writeAll("\x1b[0m\r\n");
+        if (self.saved) try w.writeAll("\x1b[s\x1b[1;" ++ "1H\x1b[7;32m \u{2713} saved \x1b[0m\x1b[u");
         // Groups.
         for (help.groups, 0..) |g, i| {
             if (self.groupSize(i) == 0) continue;
@@ -361,7 +532,7 @@ pub const App = struct {
         try padded(w, if (self.editing)
             " type the value   Enter: save   Esc: cancel   Backspace: delete"
         else
-            " Up/Down: move   Left/Right: group   Enter: change   r: default   q: quit   * set in the file", width);
+            " Up/Down: move   Left/Right: group   Enter: change (font: choose)   r: default   q: quit   * set in the file", width);
         try w.writeAll("\x1b[0m");
     }
 };
@@ -532,6 +703,41 @@ test "a user's menu shows only what a user may set, and marks what the administr
         };
     }
     return error.ScrollbarNotListed;
+}
+
+test "the font chooser narrows by what is typed, and leaving checks the file" {
+    const a = testing.allocator;
+    var app: App = .{ .allocator = a, .vt = 0, .etc = ini.Document.init(a), .defaults = ini.Document.init(a) };
+    defer app.deinit();
+    app.fonts = try a.alloc([]u8, 3);
+    app.fonts[0] = try a.dupe(u8, "");
+    app.fonts[1] = try a.dupe(u8, "spleen-16");
+    app.fonts[2] = try a.dupe(u8, "/usr/share/fonts/DejaVuSansMono.ttf");
+    app.picker_open = true;
+    try testing.expectEqual(@as(usize, 3), app.pickCount());
+    for ("dejavu") |c| app.handle(.{ .char = c });
+    try testing.expectEqual(@as(usize, 1), app.pickCount());
+    try testing.expectEqualStrings("/usr/share/fonts/DejaVuSansMono.ttf", app.pickAt(0).?);
+    var buf: [4096]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try app.render(&w, 80, 24);
+    try testing.expect(std.mem.indexOf(u8, w.buffered(), "DejaVuSansMono") != null);
+    app.handle(.esc);
+    try testing.expect(!app.picker_open);
+
+    // A file with a bad value holds the menu open at q, and says which.
+    var f: std.Io.Writer = .fixed(&app.audit_buf);
+    try f.writeAll("[console] scale = 9: out of range\n");
+    app.audit_len = f.buffered().len;
+    app.audit_open = true;
+    var w2: std.Io.Writer = .fixed(&buf);
+    try app.render(&w2, 80, 24);
+    try testing.expect(std.mem.indexOf(u8, w2.buffered(), "scale = 9") != null);
+    app.handle(.enter);
+    try testing.expect(!app.audit_open and !app.quit);
+    app.audit_open = true;
+    app.handle(.{ .char = 'q' });
+    try testing.expect(app.quit);
 }
 
 test "typing a value is edited in place, and Escape drops it" {

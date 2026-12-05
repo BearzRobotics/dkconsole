@@ -88,7 +88,7 @@ pub const keys = [_]Key{
     .{ .name = "screenshot-dir", .kind = .string, .default = "/var/tmp" },
     // Settings a user may not change in their own file, separated by commas (see `user_keys`).
     .{ .name = "locked", .kind = .list, .default = "" },
-    .{ .name = "image-memory", .kind = .int, .default = "32", .min = 0, .max = 4096 },
+    .{ .name = "image-memory", .kind = .int, .default = "256", .min = 0, .max = 4096 },
 };
 
 pub fn find(name: []const u8) ?*const Key {
