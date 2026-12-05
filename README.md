@@ -47,6 +47,7 @@ resolution such as `1920x1080@60`), `display` (which connector), `issue-file` an
 ```
 dkconsole config list [--vt N]            what is in effect, and where each value comes from
 dkconsole config get [--vt N] KEY
+dkconsole config tui [--vt N]             a full-screen menu over all of these (needs a terminal)
 dkconsole config set [--vt N] KEY VALUE   checked first; writes nothing if already in effect
 dkconsole config reset [--vt N] KEY
 dkconsole config fonts                    fonts it can use on this system
@@ -87,6 +88,13 @@ translated, and only for plain keys; a name is checked against the installed ter
 `xterm-256color`, then `xterm`, then `linux`, with a warning in the log); the emulator is the same
 whatever `TERM` says, so `TERM=vt100` or `dumb` makes programs ask for less, not the console
 act like a VT100.
+
+## Copy and paste
+
+Drag with the left button to select; the text is copied when you let go. Ctrl+Shift+C or a right
+click copies the selection again, and Ctrl+Shift+V, Shift+Insert or a middle click pastes. Each
+console has its own buffer, so nothing carries over to another tty. Hold Shift to select while a
+program is using the mouse.
 
 ## Status bar
 

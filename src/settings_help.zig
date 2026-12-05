@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! The group and one-line description of every setting, for the menu
+//! (`dkconsole config tui`). The long documentation stays in
+//! data/config.example.toml; a test fails if a setting in `config.keys` has no
+//! entry here, or an entry names no setting.
+
+const std = @import("std");
+const config = @import("config.zig");
+
+pub const Info = struct {
+    name: []const u8,
+    group: []const u8,
+    help: []const u8,
+};
+
+/// The order the menu shows its groups in.
+pub const groups = [_][]const u8{ "Display", "Fonts", "Colors", "Layout", "Status bar", "Terminal", "Login", "Logging" };
+
+pub const table = [_]Info{
+    .{ .name = "mode", .group = "Display", .help = "Display mode, e.g. 1920x1080 or 1920x1080@60. Empty: the display's preferred mode." },
+    .{ .name = "display", .group = "Display", .help = "Connector to use, e.g. HDMI-A-1 (see `dkconsole report`). Empty: the first connected one." },
+    .{ .name = "scale", .group = "Display", .help = "1, or 2 to double every pixel on very dense screens." },
+    .{ .name = "font", .group = "Fonts", .help = "Font file (PSF or TrueType), or spleen-16/-24/-32/-64. Empty: the built-in font." },
+    .{ .name = "fallback-fonts", .group = "Fonts", .help = "Font files for characters the main font lacks, separated by commas." },
+    .{ .name = "font-size", .group = "Fonts", .help = "Character cell height in pixels. Built-in: 16, 24, 32 or 64. 0: chosen from the screen's size." },
+    .{ .name = "color-scheme", .group = "Colors", .help = "campbell, one-half-dark, solarized-dark or solarized-light." },
+    .{ .name = "foreground", .group = "Colors", .help = "Text color as #rrggbb, replacing the scheme's. Empty: the scheme's own." },
+    .{ .name = "background", .group = "Colors", .help = "Background color as #rrggbb, replacing the scheme's. Empty: the scheme's own." },
+    .{ .name = "cursor-color", .group = "Colors", .help = "Cursor color as #rrggbb. Empty: the text color." },
+    .{ .name = "palette", .group = "Colors", .help = "The 16 ANSI colors as #rrggbb, separated by commas; fewer set the first ones." },
+    .{ .name = "bold-bright", .group = "Colors", .help = "Draw bold text in colors 0-7 in the bright colors 8-15, as the Linux console does." },
+    .{ .name = "padding", .group = "Layout", .help = "Pixels kept clear around the text (useful where a TV crops the edges)." },
+    .{ .name = "max-columns", .group = "Layout", .help = "Largest grid width in characters; 0 as wide as fits, otherwise at least 20." },
+    .{ .name = "max-rows", .group = "Layout", .help = "Largest grid height in characters; 0 as tall as fits, otherwise at least 5." },
+    .{ .name = "status-bar", .group = "Status bar", .help = "A row of text at the top or bottom of the screen: off, top or bottom." },
+    .{ .name = "status-left", .group = "Status bar", .help = "Left end of the bar. {host} {vt} {date} {time} are filled in." },
+    .{ .name = "status-right", .group = "Status bar", .help = "Right end of the bar. {host} {vt} {date} {time} are filled in." },
+    .{ .name = "clock-24h", .group = "Status bar", .help = "24-hour clock; off for 12-hour with AM/PM." },
+    .{ .name = "clock-seconds", .group = "Status bar", .help = "Show seconds. The bar then wakes once a second instead of once a minute." },
+    .{ .name = "date-format", .group = "Status bar", .help = "iso 2026-12-05, us 12/05/2026, eu 05/12/2026 or long Sat 5 Dec 2026." },
+    .{ .name = "status-foreground", .group = "Status bar", .help = "Bar text color as #rrggbb. Empty: the terminal's background color." },
+    .{ .name = "status-background", .group = "Status bar", .help = "Bar background as #rrggbb. Empty: the terminal's text color." },
+    .{ .name = "term", .group = "Terminal", .help = "TERM for the login. xterm-256color suits the emulator; linux and screen/tmux adjust key codes." },
+    .{ .name = "colorterm", .group = "Terminal", .help = "COLORTERM for the login: truecolor, 24bit, or empty to leave it unset." },
+    .{ .name = "cursor-style", .group = "Terminal", .help = "Cursor shape unless a program chooses one: block, bar or underline." },
+    .{ .name = "cursor-blink", .group = "Terminal", .help = "Blink the cursor. Off lets an idle machine sleep." },
+    .{ .name = "scrollback-lines", .group = "Terminal", .help = "Lines kept for Shift+PageUp; 0 keeps none." },
+    .{ .name = "scrollbar", .group = "Terminal", .help = "Strip showing where the screen is in the history: off, auto (while scrolled back) or always." },
+    .{ .name = "osc52", .group = "Terminal", .help = "Let programs set the paste buffer. Off: only what you select can be pasted." },
+    .{ .name = "image-memory", .group = "Terminal", .help = "Megabytes of image data (kitty graphics) the terminal stores; 0 turns it off." },
+    .{ .name = "login-program", .group = "Login", .help = "Program that asks for the name and password. Empty: the first login found." },
+    .{ .name = "login-preserve-env", .group = "Login", .help = "Start login with -p so TERM and COLORTERM reach the shell. Off for a login that rejects -p." },
+    .{ .name = "issue-file", .group = "Login", .help = "Banner shown before each login (\\n \\l \\s ... expand). Empty: no banner." },
+    .{ .name = "fallback", .group = "Login", .help = "Command to run when the console cannot start or crashed 3 times; %N is the VT. Read at start." },
+    .{ .name = "log-level", .group = "Logging", .help = "How much is logged: error, warn, info or debug." },
+};
+
+pub fn info(name: []const u8) ?*const Info {
+    for (&table) |*i| if (std.mem.eql(u8, i.name, name)) return i;
+    return null;
+}
+
+const testing = std.testing;
+
+test "every setting has help and a known group, and every entry is a setting" {
+    for (&config.keys) |*k| {
+        const i = info(k.name) orelse {
+            std.debug.print("no entry in settings_help.table for '{s}'\n", .{k.name});
+            return error.MissingHelp;
+        };
+        try testing.expect(i.help.len > 0);
+        var known = false;
+        for (groups) |g| known = known or std.mem.eql(u8, g, i.group);
+        try testing.expect(known);
+    }
+    for (&table) |*i| try testing.expect(config.find(i.name) != null);
+    try testing.expectEqual(config.keys.len, table.len);
+}

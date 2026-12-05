@@ -10,6 +10,16 @@
   with a warning. See "TERM and COLORTERM" in the README.
 - **Status bar:** `status-bar`, `status-left`, `status-right` and `clock-24h`: a row with host, VT,
   date and time, off by default.
+- **Colors:** `foreground`, `background`, `cursor-color`, a 16-entry `palette`, `bold-bright`, and
+  `status-foreground`/`status-background`, as `#rrggbb`.
+- **Layout:** `padding` (pixels) and `max-columns`/`max-rows`; the grid stays centered. The scroll
+  bar now sits at the grid's edge.
+- **Date and time:** `date-format` (`iso`, `us`, `eu`, `long`) and `clock-seconds`, beside `clock-24h`.
+- **`dkconsole config tui`:** a full-screen menu over the settings file, grouped, with a line of help
+  for each setting; every change is checked and written as `config set` does. `--vt N` edits one VT.
+- **Copy and paste:** Ctrl+Shift+C copies the selection, Ctrl+Shift+V pastes, and a right click
+  copies it after a left-button drag (a drag still copies on release; middle click and Shift+Insert
+  still paste). The buffer is per console.
 
 - `zig build` installs dinit services `dktty1` to `dktty9` and systemd units `dktty1.service`
   to `dktty9.service` (`-Ddinit-dir`, `-Dsystemd-dir`). None is enabled; the distribution picks the VTs.

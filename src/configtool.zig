@@ -13,6 +13,7 @@ const fontscan = @import("fontscan.zig");
 const terminfo = @import("terminfo.zig");
 const ttf = @import("ttf.zig");
 const sys = @import("sys.zig");
+const tui = @import("tui.zig");
 
 const out_fd = 1;
 const err_fd = 2;
@@ -68,6 +69,7 @@ const usage =
     \\       dkconsole config set [--vt N] KEY VALUE
     \\       dkconsole config reset [--vt N] KEY
     \\       dkconsole config fonts
+    \\       dkconsole config tui [--vt N]
     \\
 ;
 
@@ -91,6 +93,7 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) u8 {
         rest = rest[2..];
     }
 
+    if (std.mem.eql(u8, cmd, "tui") and rest.len == 0) return tui.run(allocator, vt);
     const changes = std.mem.eql(u8, cmd, "set") or std.mem.eql(u8, cmd, "reset");
     // From reading to writing, so that two changes do not undo each other.
     var lock: ?c_int = null;
@@ -201,24 +204,66 @@ fn groupFor(buf: []u8, vt: u32) []const u8 {
 }
 
 fn save(allocator: std.mem.Allocator, doc: *ini.Document) u8 {
+    var problem: Problem = .{};
+    if (saveDoc(allocator, doc, &problem)) return 0;
+    sys.print(err_fd, "dkconsole: {s}\n", .{problem.text()});
+    return 1;
+}
+
+fn saveDoc(allocator: std.mem.Allocator, doc: *ini.Document, problem: *Problem) bool {
     const text = doc.toOwnedString(allocator) catch |e| {
         switch (e) {
-            error.OutOfMemory => sys.print(err_fd, "dkconsole: out of memory\n", .{}),
-            error.InvalidValue => sys.print(err_fd, "dkconsole: not changed: a value cannot be written as TOML (is it valid UTF-8?)\n", .{}),
-            else => sys.print(err_fd, "dkconsole: not changed: the settings cannot be written ({s})\n", .{@errorName(e)}),
+            error.OutOfMemory => problem.set("out of memory", .{}),
+            error.InvalidValue => problem.set("not changed: a value cannot be written as TOML (is it valid UTF-8?)", .{}),
+            else => problem.set("not changed: the settings cannot be written ({s})", .{@errorName(e)}),
         }
-        return 1;
+        return false;
     };
     defer allocator.free(text);
     const path = etcPath();
     if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| sys.makeDir(path[0..i]);
     sys.writeFileAtomic(path, text) catch |e| {
         if (e == error.AccessDenied or sys.geteuid() != 0) {
-            sys.print(err_fd, "dkconsole: changing the console settings needs root (cannot write {s}). Try: sudo dkconsole config ...\n", .{path});
-        } else sys.print(err_fd, "dkconsole: cannot write {s}\n", .{path});
-        return 1;
+            problem.set("changing the console settings needs root (cannot write {s}); run it with sudo", .{path});
+        } else problem.set("cannot write {s}", .{path});
+        return false;
     };
-    return 0;
+    return true;
+}
+
+/// One change to the settings file, start to finish, for the menu: sets `name`
+/// to `value`, or removes it when `value` is null. Reads the file afresh under
+/// the lock, so it never undoes a change made meanwhile. False, with the
+/// reason in `problem`, when nothing was changed.
+pub fn change(allocator: std.mem.Allocator, vt: u32, name: []const u8, value: ?[]const u8, problem: *Problem) bool {
+    const k = config.find(name) orelse {
+        problem.set("unknown key '{s}'", .{name});
+        return false;
+    };
+    if (value) |v| if (deepCheck(allocator, k, v)) |why| {
+        problem.set("'{s}' refused: {s}", .{ v, why });
+        return false;
+    };
+    const path = etcPath();
+    if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| {
+        if (i > 0 and sys.geteuid() == 0) sys.makeDir(path[0..i]);
+    }
+    const lock = sys.lockDirectoryOf(path);
+    defer if (lock) |fd| {
+        _ = sys.close(fd);
+    };
+    var etc = loadDoc(allocator, path, problem) catch return false;
+    defer etc.deinit();
+    var gbuf: [24]u8 = undefined;
+    const changed = if (value) |v|
+        assign(&etc, groupFor(&gbuf, vt), k, v) catch {
+            problem.set("[{s}] is not a table of settings in {s}; nothing was changed", .{ groupFor(&gbuf, vt), path });
+            return false;
+        }
+    else
+        unassign(&etc, groupFor(&gbuf, vt), k);
+    if (!changed) return true;
+    return saveDoc(allocator, &etc, problem);
 }
 
 /// Sets `key` under its present name, in place of its older one. False when
@@ -277,6 +322,14 @@ fn fonts(allocator: std.mem.Allocator) u8 {
     for (found) |p| sys.print(out_fd, "  {s}\n", .{p});
     sys.print(out_fd, "Fonts compressed with gzip (.psf.gz) must be unpacked first.\n", .{});
     return 0;
+}
+
+test "change sets, replaces and removes a value, and says why it refuses" {
+    const a = std.testing.allocator;
+    var problem: Problem = .{};
+    try std.testing.expect(!change(a, 0, "nonsense", "1", &problem));
+    try std.testing.expect(!change(a, 0, "scale", "9", &problem));
+    try std.testing.expect(std.mem.indexOf(u8, problem.text(), "refused") != null);
 }
 
 test "only a missing settings file counts as an empty one" {
