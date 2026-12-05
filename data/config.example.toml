@@ -119,3 +119,21 @@ log-level = "info"
 # The most image data (kitty graphics) the terminal stores, in megabytes; 0
 # turns the protocol off. The console does not draw images yet.
 image-memory = 32
+
+# ---- Input -------------------------------------------------------------------
+# Key repeat on every keyboard: milliseconds before a held key repeats, and
+# repeats per second. 0 keeps the keyboard's own (the kernel's 250 ms and 33/s).
+# Once set, a value put back to 0 takes a restart of the console to undo.
+key-repeat-delay = 0
+key-repeat-rate = 0
+# false ignores mice and touchpads: no pointer, no selecting, no wheel.
+mouse = true
+# The keymap is the kernel's: load it with loadkeys or localectl.
+
+# ---- Power and bell ----------------------------------------------------------
+# Seconds without input before the screen goes black (0: never). Any key or
+# click wakes it and is not passed on; Shift+F2 blanks at once. The screen is
+# drawn black; the display itself is not switched off.
+blank-timeout = 0
+# Flash a frame around the screen when a program rings the bell (BEL).
+visual-bell = false

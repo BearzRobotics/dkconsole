@@ -36,6 +36,8 @@ const ABS_X = 0;
 const ABS_Y = 1;
 const KEY_MAX = 0x2ff;
 
+const EVIOCGREP: c_ulong = 0x80084503;
+const EVIOCSREP: c_ulong = 0x40084503;
 pub const BTN_LEFT = 0x110;
 pub const BTN_RIGHT = 0x111;
 pub const BTN_MIDDLE = 0x112;
@@ -133,6 +135,9 @@ pub const Input = struct {
     allocator: std.mem.Allocator,
     devices: std.ArrayList(Device) = .empty,
     watch_fd: c_int = -1,
+    /// Key repeat to set on keyboards, in ms before the first repeat and repeats per second; 0 leaves the kernel's.
+    repeat_delay: u32 = 0,
+    repeat_rate: u32 = 0,
 
     pub fn init(allocator: std.mem.Allocator) Input {
         return .{ .allocator = allocator };
@@ -151,6 +156,23 @@ pub const Input = struct {
         }
         var n: u32 = 0;
         while (n < 64) : (n += 1) self.tryOpen(n);
+    }
+
+    /// Sets the key repeat the settings ask for on every keyboard now open.
+    pub fn setRepeat(self: *Input, delay_ms: u32, rate_hz: u32) void {
+        self.repeat_delay = delay_ms;
+        self.repeat_rate = rate_hz;
+        for (self.devices.items) |d| if (d.kind == .keyboard) self.applyRepeat(d.fd);
+    }
+
+    /// EVIOCGREP and EVIOCSREP take {delay in ms, period in ms}. A setting left at 0 keeps what the keyboard has.
+    fn applyRepeat(self: *const Input, fd: c_int) void {
+        if (self.repeat_delay == 0 and self.repeat_rate == 0) return;
+        var rep: [2]c_uint = .{ 0, 0 };
+        _ = sys.ioctl(fd, EVIOCGREP, &rep);
+        if (self.repeat_delay > 0) rep[0] = self.repeat_delay;
+        if (self.repeat_rate > 0) rep[1] = 1000 / self.repeat_rate;
+        if (sys.ioctl(fd, EVIOCSREP, &rep) != 0) log.debug("key repeat not set on a keyboard (errno {d})", .{sys.errno()});
     }
 
     /// Close the devices (and the watch): done when the VT is released, so a
@@ -206,6 +228,7 @@ pub const Input = struct {
             _ = sys.close(fd);
             return;
         };
+        if (kind == .keyboard) self.applyRepeat(fd);
         var name: [64]u8 = @splat(0);
         _ = sys.ioctl(fd, eviocgname(name.len), &name);
         log.info("input: event{d} {s} ({s})", .{ number, @tagName(kind), std.mem.sliceTo(&name, 0) });

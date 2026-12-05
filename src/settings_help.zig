@@ -14,7 +14,7 @@ pub const Info = struct {
 };
 
 /// The order the menu shows its groups in.
-pub const groups = [_][]const u8{ "Display", "Fonts", "Colors", "Layout", "Status bar", "Terminal", "Login", "Logging" };
+pub const groups = [_][]const u8{ "Display", "Fonts", "Colors", "Layout", "Status bar", "Terminal", "Input", "Power and bell", "Login", "Logging" };
 
 pub const table = [_]Info{
     .{ .name = "mode", .group = "Display", .help = "Display mode, e.g. 1920x1080 or 1920x1080@60. Empty: the display's preferred mode." },
@@ -48,6 +48,11 @@ pub const table = [_]Info{
     .{ .name = "scrollbar", .group = "Terminal", .help = "Strip showing where the screen is in the history: off, auto (while scrolled back) or always." },
     .{ .name = "osc52", .group = "Terminal", .help = "Let programs set the paste buffer. Off: only what you select can be pasted." },
     .{ .name = "image-memory", .group = "Terminal", .help = "Megabytes of image data (kitty graphics) the terminal stores; 0 turns it off." },
+    .{ .name = "key-repeat-delay", .group = "Input", .help = "Milliseconds before a held key repeats; 0 keeps the keyboard's own." },
+    .{ .name = "key-repeat-rate", .group = "Input", .help = "Repeats per second of a held key; 0 keeps the keyboard's own." },
+    .{ .name = "mouse", .group = "Input", .help = "Use the mouse or touchpad: pointer, selecting, scrolling. Off ignores them." },
+    .{ .name = "blank-timeout", .group = "Power and bell", .help = "Seconds without input before the screen goes black; 0 never. Any key or click wakes it (Shift+F2 blanks at once)." },
+    .{ .name = "visual-bell", .group = "Power and bell", .help = "Flash a frame around the screen when a program rings the bell." },
     .{ .name = "login-program", .group = "Login", .help = "Program that asks for the name and password. Empty: the first login found." },
     .{ .name = "login-preserve-env", .group = "Login", .help = "Start login with -p so TERM and COLORTERM reach the shell. Off for a login that rejects -p." },
     .{ .name = "issue-file", .group = "Login", .help = "Banner shown before each login (\\n \\l \\s ... expand). Empty: no banner." },

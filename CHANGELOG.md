@@ -20,6 +20,8 @@
 - **Copy and paste:** Ctrl+Shift+C copies the selection, Ctrl+Shift+V pastes, and a right click
   copies it after a left-button drag (a drag still copies on release; middle click and Shift+Insert
   still paste). The buffer is per console.
+- **Input:** `key-repeat-delay`, `key-repeat-rate` and `mouse`. **Power and bell:** `blank-timeout`
+  (idle seconds before the screen goes black; any key wakes it; Shift+F2 blanks now) and `visual-bell`.
 - **Key help:** Shift+F1 shows the console's keys in a box; any key closes it. `{help}` in the
   status bar templates adds a reminder.
 

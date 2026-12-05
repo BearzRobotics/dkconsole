@@ -353,6 +353,73 @@ pub inline fn mix(bg: u32, fg: u32, a: u8) u32 {
     return (r << 16) | (g << 8) | b;
 }
 
+/// How the bytes of a decoded image are laid out, per pixel.
+pub const PixelFormat = enum {
+    rgb,
+    rgba,
+    gray,
+    gray_alpha,
+
+    fn bytes(self: PixelFormat) usize {
+        return switch (self) {
+            .gray => 1,
+            .gray_alpha => 2,
+            .rgb => 3,
+            .rgba => 4,
+        };
+    }
+};
+
+/// The rectangle of the screen a picture may be drawn in.
+pub const Clip = struct { x: u32, y: u32, w: u32, h: u32 };
+
+/// Draws the part (`sx`, `sy`, `sw` by `sh`) of a `width` by `height` picture into the
+/// `dw` by `dh` rectangle whose top-left corner is (`dx`, `dy`), which may be partly outside
+/// `clip`: only what is inside is drawn. Nearest-pixel scaling, with transparency blended over
+/// what is there.
+pub fn drawImage(
+    buf: *const drm.Buffer,
+    clip: Clip,
+    dx: i32,
+    dy: i32,
+    dw: u32,
+    dh: u32,
+    data: []const u8,
+    format: PixelFormat,
+    width: u32,
+    height: u32,
+    sx: u32,
+    sy: u32,
+    sw: u32,
+    sh: u32,
+) void {
+    if (dw == 0 or dh == 0 or sw == 0 or sh == 0 or width == 0 or height == 0) return;
+    const bpp = format.bytes();
+    if (data.len < @as(usize, width) * height * bpp) return;
+    const x0: i64 = @max(dx, @as(i32, @intCast(@min(clip.x, std.math.maxInt(i32)))));
+    const y0: i64 = @max(dy, @as(i32, @intCast(@min(clip.y, std.math.maxInt(i32)))));
+    const x1: i64 = @min(@as(i64, dx) + dw, @min(@as(i64, clip.x) + clip.w, buf.width));
+    const y1: i64 = @min(@as(i64, dy) + dh, @min(@as(i64, clip.y) + clip.h, buf.height));
+    var y = y0;
+    while (y < y1) : (y += 1) {
+        const v: u64 = @min(sy + (@as(u64, @intCast(y - dy)) * sh) / dh, height - 1);
+        const row = buf.row(@intCast(y));
+        var x = x0;
+        while (x < x1) : (x += 1) {
+            const u: u64 = @min(sx + (@as(u64, @intCast(x - dx)) * sw) / dw, width - 1);
+            const px = data[(v * width + u) * bpp ..][0..bpp];
+            const r: u32, const g: u32, const b: u32, const a: u32 = switch (format) {
+                .rgb => .{ px[0], px[1], px[2], 255 },
+                .rgba => .{ px[0], px[1], px[2], px[3] },
+                .gray => .{ px[0], px[0], px[0], 255 },
+                .gray_alpha => .{ px[0], px[0], px[0], px[1] },
+            };
+            const slot = &row[@intCast(x)];
+            slot.* = if (a == 255) (r << 16) | (g << 8) | b else if (a == 0) slot.* else mix(slot.*, (r << 16) | (g << 8) | b, @intCast(a));
+        }
+    }
+}
+
 /// A 12x19 arrow, one bit per pixel: bit set means white, with a black outline
 /// where `outline` has it.
 pub const pointer_w = 12;
@@ -531,6 +598,45 @@ test "text is drawn in the colours the escape sequences ask for" {
     try testing.expectEqual(@as(u32, 0), countPixels(&s.buf, 16, 0, 8, 16, red));
     // The empty second row is all background.
     try testing.expectEqual(@as(u32, 8 * 16), countPixels(&s.buf, 0, 16, 8, 16, bg));
+}
+
+test "drawImage scales, clips and blends" {
+    const a = testing.allocator;
+    var buf = try fakeBuffer(a, 16, 8);
+    defer a.free(buf.pixels);
+    Renderer.fill(&buf, 0, 0, 16, 8, 0x000000);
+    // 2x1 picture: a red pixel and a green one, drawn 8 wide and 2 tall at (4, 2).
+    const pic = [_]u8{ 255, 0, 0, 0, 255, 0 };
+    const all: Clip = .{ .x = 0, .y = 0, .w = 16, .h = 8 };
+    drawImage(&buf, all, 4, 2, 8, 2, &pic, .rgb, 2, 1, 0, 0, 2, 1);
+    try testing.expectEqual(@as(u32, 0xFF0000), buf.row(2)[4]);
+    try testing.expectEqual(@as(u32, 0xFF0000), buf.row(2)[7]);
+    try testing.expectEqual(@as(u32, 0x00FF00), buf.row(3)[8]);
+    try testing.expectEqual(@as(u32, 0), buf.row(4)[4]); // below it
+    try testing.expectEqual(@as(u32, 0), buf.row(2)[3]); // left of it
+
+    // Partly above and left of the clip: only the inside is drawn.
+    Renderer.fill(&buf, 0, 0, 16, 8, 0);
+    const box: Clip = .{ .x = 6, .y = 2, .w = 4, .h = 3 };
+    drawImage(&buf, box, 4, 0, 8, 8, &pic, .rgb, 2, 1, 0, 0, 2, 1);
+    try testing.expectEqual(@as(u32, 0), buf.row(2)[5]);
+    try testing.expectEqual(@as(u32, 0xFF0000), buf.row(2)[6]);
+    try testing.expectEqual(@as(u32, 0), buf.row(5)[6]);
+    try testing.expectEqual(@as(u32, 0), buf.row(2)[10]);
+
+    // Transparency: a half-transparent white over black is grey; a clear pixel changes nothing.
+    Renderer.fill(&buf, 0, 0, 16, 8, 0);
+    const glass = [_]u8{ 255, 255, 255, 128, 255, 255, 255, 0 };
+    drawImage(&buf, all, 0, 0, 2, 1, &glass, .rgba, 2, 1, 0, 0, 2, 1);
+    try testing.expect(buf.row(0)[0] & 0xFF >= 0x7F and buf.row(0)[0] & 0xFF <= 0x81);
+    try testing.expectEqual(@as(u32, 0), buf.row(0)[1]);
+    // A picture shorter than it claims, and a zero size, draw nothing and do not crash.
+    drawImage(&buf, all, 0, 0, 2, 1, glass[0..3], .rgba, 2, 1, 0, 0, 2, 1);
+    drawImage(&buf, all, 0, 0, 0, 1, &glass, .rgba, 2, 1, 0, 0, 2, 1);
+    // Gray and gray-alpha pictures.
+    Renderer.fill(&buf, 0, 0, 16, 8, 0);
+    drawImage(&buf, all, 0, 0, 1, 1, &[_]u8{200}, .gray, 1, 1, 0, 0, 1, 1);
+    try testing.expectEqual(@as(u32, 0xC8C8C8), buf.row(0)[0]);
 }
 
 test "scale 2 doubles every pixel" {

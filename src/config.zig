@@ -77,6 +77,13 @@ pub const keys = [_]Key{
     // otherwise choose what the next paste types.
     .{ .name = "osc52", .kind = .boolean, .default = "false" },
     .{ .name = "log-level", .kind = .string, .default = "info", .choices = &.{ "error", "warn", "info", "debug" } },
+    // Input: key repeat (0: the kernel's), and the pointer.
+    .{ .name = "key-repeat-delay", .kind = .int, .default = "0", .min = 0, .max = 2000 },
+    .{ .name = "key-repeat-rate", .kind = .int, .default = "0", .min = 0, .max = 100 },
+    .{ .name = "mouse", .kind = .boolean, .default = "true" },
+    // Power and bell: blank after this many idle seconds (0: never), and flash on BEL.
+    .{ .name = "blank-timeout", .kind = .int, .default = "0", .min = 0, .max = 86400 },
+    .{ .name = "visual-bell", .kind = .boolean, .default = "false" },
     .{ .name = "image-memory", .kind = .int, .default = "32", .min = 0, .max = 4096 },
 };
 
@@ -250,6 +257,11 @@ pub const Settings = struct {
     osc52: bool,
     fallback: []const u8,
     image_memory_mb: u32,
+    key_repeat_delay: u32,
+    key_repeat_rate: u32,
+    mouse: bool,
+    blank_timeout: u32,
+    visual_bell: bool,
     log_level: []const u8,
 
     pub fn resolve(layers: Layers, vt: u32) Settings {
@@ -300,6 +312,11 @@ pub const Settings = struct {
             .osc52 = shared.osc52,
             .fallback = L.get(layers, vt, "fallback"),
             .image_memory_mb = L.int(layers, vt, "image-memory"),
+            .key_repeat_delay = L.int(layers, vt, "key-repeat-delay"),
+            .key_repeat_rate = L.int(layers, vt, "key-repeat-rate"),
+            .mouse = ini.parseBool(L.get(layers, vt, "mouse")) orelse true,
+            .blank_timeout = L.int(layers, vt, "blank-timeout"),
+            .visual_bell = ini.parseBool(L.get(layers, vt, "visual-bell")) orelse false,
             .log_level = L.get(layers, vt, "log-level"),
         };
     }
@@ -430,6 +447,18 @@ test "colours: parsing, checking and applying over a scheme" {
     try testing.expect(!s1.bold_bright);
     // A colour that is not one is skipped, so VT 2 keeps the [console] one.
     try testing.expectEqualStrings("#112233", Settings.resolve(.{ .etc = &etc }, 2).foreground);
+}
+
+test "input and power settings" {
+    const d = Settings.resolve(.{}, 1);
+    try testing.expectEqual(@as(u32, 0), d.key_repeat_delay);
+    try testing.expect(d.mouse and !d.visual_bell);
+    try testing.expectEqual(@as(u32, 0), d.blank_timeout);
+    try testing.expect(check(find("key-repeat-rate").?, "30") == null);
+    try testing.expect(check(find("key-repeat-rate").?, "101") != null);
+    try testing.expect(check(find("blank-timeout").?, "300") == null);
+    try testing.expect(check(find("blank-timeout").?, "-1") != null);
+    try testing.expect(check(find("mouse").?, "maybe") != null);
 }
 
 test "layout and date settings" {

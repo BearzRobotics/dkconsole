@@ -83,6 +83,9 @@ const hangup_wait_ms = 100;
 const min_cols = 20;
 const min_rows = 5;
 
+/// The most pictures drawn in one frame.
+const max_images = 64;
+
 const help_lines = [_][]const u8{
     "dkconsole keys",
     "",
@@ -93,6 +96,7 @@ const help_lines = [_][]const u8{
     "Ctrl+Shift+V, Shift+Ins   paste (middle click too)",
     "Ctrl+Alt+F1 to F12        switch to another tty",
     "Shift+F1                  this help (any key closes)",
+    "Shift+F2                  blank the screen (any key wakes)",
     "",
     "Settings: dkconsole config tui   (as root)",
 };
@@ -284,6 +288,13 @@ pub const Console = struct {
     login_running: bool = false,
     /// The key-help box (Shift+F1) is on screen.
     help_open: bool = false,
+    /// Pictures were drawn last time, so the rows under them must be drawn again when they go.
+    images_shown: bool = false,
+    /// The screen is black for want of input (blank-timeout, or Shift+F2).
+    blanked: bool = false,
+    last_input_ms: i64 = 0,
+    /// A visual bell frame is on screen until then.
+    bell_until: ?i64 = null,
     last_cursor: ?struct { x: u16, y: u16 } = null,
     cursor_on: bool = true,
     next_blink: i64 = 0,
@@ -719,8 +730,12 @@ pub const Console = struct {
     fn acquire(self: *Console) void {
         // The keyboard first. The kernel's own is off, so until ours is read
         // nobody can switch away from this VT.
+        self.input.repeat_delay = self.settings.key_repeat_delay;
+        self.input.repeat_rate = self.settings.key_repeat_rate;
         self.input.open();
         self.have_input = true;
+        self.last_input_ms = nowMs();
+        self.blanked = false;
         if (kbd.Keymap.load(self.allocator, self.vtdev.fd)) |km| {
             // The decoder reads the keymap through a pointer, and keeps its
             // lock keys.
@@ -884,6 +899,7 @@ pub const Console = struct {
         e.write_pty = onWritePty;
         e.render_hold = onRenderHold;
         e.clipboard_write = onClipboardWrite;
+        e.bell = onBell;
         e.device_attributes = onDeviceAttributes;
         e.size = onSizeReport;
         e.xtversion = onXtversion;
@@ -959,6 +975,13 @@ pub const Console = struct {
         self.term.modes.set(.synchronized_output, false);
         self.markAll();
         return true;
+    }
+
+    fn onBell(handler: *vt.TerminalStream.Handler) void {
+        const self = fromHandler(handler);
+        if (!self.settings.visual_bell or self.blanked) return;
+        self.bell_until = nowMs() + 150;
+        self.markAll();
     }
 
     fn onClipboardWrite(handler: *vt.TerminalStream.Handler, write: vt.clipboard.Write) void {
@@ -1176,6 +1199,7 @@ pub const Console = struct {
             if (self.expireRenderHold(nowMs())) dirty = true;
             if (self.cursor_blink_due(now)) dirty = true;
             if (self.barDue()) dirty = true;
+            if (self.powerDue(nowMs())) dirty = true;
             if (dirty) self.draw(now);
         }
     }
@@ -1199,6 +1223,14 @@ pub const Console = struct {
         // The status bar shows the time to the minute: wake when it changes, and only while it is on screen.
         if (self.have_display and self.bar_y != null) {
             const left = self.barTickMs() - @mod(wallMs(), self.barTickMs());
+            ms = if (ms < 0) left else @min(ms, left);
+        }
+        if (self.have_display and self.settings.blank_timeout > 0 and !self.blanked) {
+            const left = @max(0, self.last_input_ms + @as(i64, self.settings.blank_timeout) * 1000 - nowMs());
+            ms = if (ms < 0) left else @min(ms, left);
+        }
+        if (self.bell_until) |t| {
+            const left = @max(0, t - nowMs());
             ms = if (ms < 0) left else @min(ms, left);
         }
         for ([_]?i64{ self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at }) |deadline| {
@@ -1289,6 +1321,8 @@ pub const Console = struct {
         const Dynamic = @TypeOf(self.term.colors.cursor);
         self.term.colors.cursor = if (config.parseColor(self.settings.cursor_color)) |c| Dynamic.init(termcore.glue.rgb(c)) else .unset;
         self.renderer.bold_bright = self.settings.bold_bright;
+        if (self.have_input) self.input.setRepeat(self.settings.key_repeat_delay, self.settings.key_repeat_rate);
+        if (!self.settings.mouse) self.pointer_visible = false;
         for (&self.damage) |*dm| dm.full = true;
         dirty.* = true;
     }
@@ -1352,6 +1386,8 @@ pub const Console = struct {
         if (cursor) |c| self.markRow(c.y);
         self.last_cursor = if (cursor) |c| .{ .x = c.x, .y = c.y } else null;
         self.markPointerRows();
+        // A picture is drawn over the cells, so while there are any (or were just now) everything is redrawn.
+        if (self.images_shown or self.hasPlaceholderImages()) self.markAll();
         self.state.clean();
 
         if (self.flip_pending) return; // keep the damage; the flip event brings us back
@@ -1360,7 +1396,11 @@ pub const Console = struct {
         if (!any) return;
         const buf = &self.bufs[self.back].?;
 
-        if (dm.full) {
+        if (self.blanked) {
+            render.Renderer.fill(buf, 0, 0, buf.width, buf.height, 0);
+            dm.full = false;
+            @memset(dm.rows.items, false);
+        } else if (dm.full) {
             self.renderer.drawMargins(buf, self.origin_y, self.rows, render.pack(self.state.colors.background));
             for (0..self.state.rows) |y| self.renderer.drawRow(buf, self.origin_x, self.origin_y, &self.state, y, cursor);
         } else {
@@ -1371,10 +1411,14 @@ pub const Console = struct {
         dm.full = false;
         @memset(dm.rows.items, false);
         // Every time, not only on a full redraw: the pointer may have passed over it.
-        self.drawStatusBar(buf);
-        self.drawScrollbar(buf);
-        if (self.help_open) self.drawHelp(buf);
-        if (self.pointer_visible) render.drawPointer(buf, @intCast(@max(0, self.pointer_x)), @intCast(@max(0, self.pointer_y)));
+        if (!self.blanked) {
+            self.drawImages(buf);
+            self.drawStatusBar(buf);
+            self.drawScrollbar(buf);
+            if (self.help_open) self.drawHelp(buf);
+            if (self.bell_until != null) self.drawBellFrame(buf);
+        }
+        if (self.pointer_visible and !self.blanked) render.drawPointer(buf, @intCast(@max(0, self.pointer_x)), @intCast(@max(0, self.pointer_y)));
 
         if (self.dev.?.flip(&self.out, buf)) {
             self.flip_pending = true;
@@ -1424,6 +1468,18 @@ pub const Console = struct {
 
     fn handleInput(self: *Console, ev: evdev.Event, dirty: *bool) void {
         switch (ev) {
+            .key => {},
+            else => if (!self.settings.mouse) return,
+        }
+        self.last_input_ms = nowMs();
+        // The first input after a blank only wakes the screen; it is not typed.
+        if (self.blanked) {
+            self.blanked = false;
+            self.markAll();
+            dirty.* = true;
+            return;
+        }
+        switch (ev) {
             .key => |k| self.handleKey(k.code, k.value, dirty),
             .motion => |m| {
                 self.pointer_visible = true;
@@ -1471,6 +1527,12 @@ pub const Console = struct {
         }
         if (kbd.vtSwitch(&ev)) |n| {
             self.vtdev.activate(n);
+            return;
+        }
+        if (ev.action == .press and code == 60 and ev.shift and !ev.ctrl and !ev.alt) { // Shift+F2
+            self.blanked = true;
+            self.markAll();
+            dirty.* = true;
             return;
         }
         // The help box takes the next key that is not a modifier, and keeps it from the shell.
@@ -1627,6 +1689,79 @@ pub const Console = struct {
         self.help_open = open;
         self.markAll(); // closing needs the cells back, and opening is drawn over a clean frame
         dirty.* = true;
+    }
+
+    fn hasPlaceholderImages(self: *const Console) bool {
+        var it = self.state.imagePlacementIterator();
+        return it.next() != null;
+    }
+
+    /// Pictures the terminal was asked to show (the kitty graphics protocol: `icat`, `kitten icat`),
+    /// above the text, in the order of their z-index. The grid's pixel rectangle clips them.
+    fn drawImages(self: *Console, buf: *const drm.Buffer) void {
+        var list: [max_images]vt.RenderState.ImagePlacement = undefined;
+        var n: usize = 0;
+        var it = self.state.imagePlacementIterator();
+        while (it.next()) |p| {
+            if (n == list.len) break;
+            list[n] = p;
+            n += 1;
+        }
+        self.images_shown = n > 0;
+        if (n == 0) return;
+        std.mem.sort(vt.RenderState.ImagePlacement, list[0..n], {}, struct {
+            fn less(_: void, a: vt.RenderState.ImagePlacement, b: vt.RenderState.ImagePlacement) bool {
+                if (a.layer != b.layer) return @backingInt(a.layer) < @backingInt(b.layer);
+                return a.z < b.z;
+            }
+        }.less);
+        const storage = &self.term.screens.active.kitty_images;
+        const clip: render.Clip = .{ .x = self.origin_x, .y = self.origin_y, .w = @as(u32, self.cols) * self.renderer.cell_w, .h = @as(u32, self.rows) * self.renderer.cell_h };
+        for (list[0..n]) |p| {
+            const img = storage.imageById(p.image_id) orelse continue;
+            const bytes = switch (img.data) {
+                .complete => |d| d,
+                .pending => continue,
+            };
+            const format: render.PixelFormat = switch (img.format) {
+                .rgb => .rgb,
+                .rgba => .rgba,
+                .gray => .gray,
+                .gray_alpha => .gray_alpha,
+                .png => continue, // decoded to RGBA before it is stored
+            };
+            const dx = @as(i32, @intCast(self.origin_x)) + p.x * @as(i32, @intCast(self.renderer.cell_w)) + @as(i32, @intCast(p.offset_x));
+            const dy = @as(i32, @intCast(self.origin_y)) + p.y * @as(i32, @intCast(self.renderer.cell_h)) + @as(i32, @intCast(p.offset_y));
+            const sw = if (p.source_width == 0) img.width else p.source_width;
+            const sh = if (p.source_height == 0) img.height else p.source_height;
+            render.drawImage(buf, clip, dx, dy, p.width, p.height, bytes, format, img.width, img.height, p.source_x, p.source_y, sw, sh);
+        }
+    }
+
+    fn drawBellFrame(self: *Console, buf: *const drm.Buffer) void {
+        const t: u32 = @max(4, self.renderer.cell_w / 2);
+        const fg = render.pack(self.state.colors.foreground);
+        render.Renderer.fill(buf, 0, 0, buf.width, t, fg);
+        render.Renderer.fill(buf, 0, buf.height -| t, buf.width, t, fg);
+        render.Renderer.fill(buf, 0, 0, t, buf.height, fg);
+        render.Renderer.fill(buf, buf.width -| t, 0, t, buf.height, fg);
+    }
+
+    /// The idle time ran out, or the bell frame has been up long enough.
+    fn powerDue(self: *Console, now: i64) bool {
+        if (!self.have_display) return false;
+        var due = false;
+        if (self.bell_until) |t| if (now >= t) {
+            self.bell_until = null;
+            self.markAll();
+            due = true;
+        };
+        if (self.settings.blank_timeout > 0 and !self.blanked and now - self.last_input_ms >= @as(i64, self.settings.blank_timeout) * 1000) {
+            self.blanked = true;
+            self.markAll();
+            due = true;
+        }
+        return due;
     }
 
     fn drawHelp(self: *Console, buf: *const drm.Buffer) void {
@@ -2075,6 +2210,90 @@ fn useShiftCtrlKeymap(c: *Console) !void {
     table[29] = (7 << 8) | 2;
     c.keymap.tables[0] = table;
     c.decoder = kbd.Decoder.init(&c.keymap);
+}
+
+test "kitty graphics: the support query is answered and a placed picture is drawn" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 640, 400);
+    try c.buildLayout();
+    c.resizeTerminal();
+    // The program's input is a pipe, so what the console writes back to it can be read here.
+    var fds: [2]c_int = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), std.c.pipe(&fds));
+    defer _ = sys.close(fds[0]);
+    c.pty = .{ .master = fds[1], .pid = 0 };
+    c.login_running = true;
+    defer c.login_running = false;
+
+    // What icat asks first: transmit one pixel with action q (query), and expect OK.
+    c.stream.nextSlice("\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\");
+    var reply: [64]u8 = undefined;
+    const got = sys.read(fds[0], &reply, reply.len);
+    try std.testing.expect(got > 0);
+    try std.testing.expectEqualStrings("\x1b_Gi=31;OK\x1b\\", reply[0..@intCast(got)]);
+
+    // Then it sends a picture and places it: one red RGB pixel, shown over 2 columns and 1 row.
+    c.stream.nextSlice("\x1b_Ga=T,f=24,s=1,v=1,c=2,r=1,q=2;/wAA\x1b\\");
+    try c.state.update(a, &c.term);
+    var it = c.state.imagePlacementIterator();
+    const p = it.next() orelse return error.NoPlacementFound;
+    try std.testing.expectEqual(@as(u32, 2 * 8), p.width);
+    try std.testing.expectEqual(@as(u32, 16), p.height);
+
+    const bytes = try a.alignedAlloc(u8, .fromByteUnits(4096), 640 * 400 * 4);
+    defer a.free(bytes);
+    @memset(bytes, 0);
+    const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = 640 * 4, .size = bytes.len, .width = 640, .height = 400, .pixels = bytes };
+    c.drawImages(&buf);
+    try std.testing.expect(c.images_shown);
+    const x: u32 = @intCast(c.origin_x + @as(u32, @intCast(p.x)) * 8 + 1);
+    const y: u32 = @intCast(c.origin_y + @as(u32, @intCast(p.y)) * 16 + 1);
+    try std.testing.expectEqual(@as(u32, 0xFF0000), buf.row(y)[x]);
+}
+
+test "blanking: idle time, Shift+F2, and the waking key is not typed" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    try useShiftCtrlKeymap(c);
+    defer c.keymap.deinit();
+    var dirty = false;
+    c.have_display = true;
+    c.settings.blank_timeout = 10;
+    c.last_input_ms = 1000;
+    try std.testing.expect(!c.powerDue(5000));
+    try std.testing.expect(c.powerDue(11_000));
+    try std.testing.expect(c.blanked);
+    c.handleInput(.{ .key = .{ .code = 30, .value = 1 } }, &dirty); // wakes, and is dropped
+    try std.testing.expect(!c.blanked);
+    // Shift+F2 blanks at once.
+    c.handleInput(.{ .key = .{ .code = 42, .value = 1 } }, &dirty);
+    c.handleInput(.{ .key = .{ .code = 60, .value = 1 } }, &dirty);
+    try std.testing.expect(c.blanked);
+    c.handleInput(.{ .motion = .{ .dx = 1, .dy = 1 } }, &dirty);
+    try std.testing.expect(!c.blanked);
+    // With the mouse off, motion is ignored: it neither wakes nor shows a pointer.
+    c.settings.mouse = false;
+    c.blanked = true;
+    c.handleInput(.{ .motion = .{ .dx = 1, .dy = 1 } }, &dirty);
+    try std.testing.expect(c.blanked);
+    c.have_display = false;
+}
+
+test "the bell flashes only when asked to, and for a short while" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    c.have_display = true;
+    c.stream.nextSlice("\x07");
+    try std.testing.expect(c.bell_until == null);
+    c.settings.visual_bell = true;
+    c.stream.nextSlice("\x07");
+    try std.testing.expect(c.bell_until != null);
+    try std.testing.expect(!c.powerDue(c.bell_until.? - 1));
+    try std.testing.expect(c.powerDue(c.bell_until.? + 1));
+    try std.testing.expect(c.bell_until == null);
+    c.have_display = false;
 }
 
 test "Shift+F1 opens the key help, and the next key closes it without typing" {
