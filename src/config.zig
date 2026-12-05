@@ -86,6 +86,8 @@ pub const keys = [_]Key{
     .{ .name = "visual-bell", .kind = .boolean, .default = "false" },
     // Where Print Screen (or Shift+F3) saves a PNG of the screen.
     .{ .name = "screenshot-dir", .kind = .string, .default = "/var/tmp" },
+    // Settings a user may not change in their own file, separated by commas (see `user_keys`).
+    .{ .name = "locked", .kind = .list, .default = "" },
     .{ .name = "image-memory", .kind = .int, .default = "32", .min = 0, .max = 4096 },
 };
 
@@ -110,7 +112,7 @@ fn valid(doc: *const ini.Document, group_name: []const u8, key: *const Key) ?[]c
     return null;
 }
 
-pub const Source = enum { default, system_defaults, etc, vt };
+pub const Source = enum { default, system_defaults, etc, vt, user };
 
 pub const Value = struct { text: []const u8, source: Source };
 
@@ -127,6 +129,10 @@ pub fn check(key: *const Key, value: []const u8) ?[]const u8 {
             if (std.mem.eql(u8, key.name, "login-program") and value.len > 0 and value[0] != '/') return "must be an absolute path";
             if (std.mem.eql(u8, key.name, "term") and !terminfo.validName(value)) return "expected a terminal name such as xterm-256color or linux";
             if ((std.mem.eql(u8, key.name, "status-left") or std.mem.eql(u8, key.name, "status-right")) and value.len > 200) return "too long (200 bytes at most)";
+            if (std.mem.eql(u8, key.name, "locked")) {
+                var it = std.mem.tokenizeAny(u8, value, ", ");
+                while (it.next()) |name| if (find(name) == null) return "expected setting names separated by commas";
+            }
             if (std.mem.eql(u8, key.name, "screenshot-dir") and (value.len == 0 or value[0] != '/' or value.len > 200)) return "expected an absolute directory path";
             if (isColorKey(key.name) and value.len > 0 and parseColor(value) == null) return "expected a colour as #rrggbb";
             if (std.mem.eql(u8, key.name, "palette")) {
@@ -179,19 +185,53 @@ pub fn applyColors(scheme: *termcore.schemes.Scheme, s: Settings) void {
     }
 }
 
-/// The layers a value can come from, most specific first. Either document may
+/// The layers a value can come from, most specific first. Any document may
 /// be absent (no file).
 pub const Layers = struct {
+    /// The logged-in user's own file, from `~/.config/dkconsole/config.toml`.
+    user: ?*const ini.Document = null,
     etc: ?*const ini.Document = null,
     defaults: ?*const ini.Document = null,
 };
 
-/// Look up `key` for `vt` (0 = no VT): `[vt:N]` in /etc, then `[console]` in
-/// /etc, then the shipped defaults file, then the compiled-in default. A value
-/// that fails `check` is skipped, so a typo never breaks the console.
+/// What a user may set in their own file: how the console looks and feels. Nothing that starts a
+/// program, reads a file or reaches the hardware for root (login-program, fonts, issue-file, mode,
+/// display, screenshot-dir, osc52, image-memory, term).
+pub const user_keys = [_][]const u8{
+    "status-bar",    "status-left",      "status-right",      "clock-24h",
+    "clock-seconds", "date-format",      "status-foreground", "status-background",
+    "color-scheme",  "foreground",       "background",        "cursor-color",
+    "palette",       "bold-bright",      "cursor-style",      "cursor-blink",
+    "scrollbar",     "scrollback-lines", "padding",           "max-columns",
+    "max-rows",      "font-size",        "scale",             "visual-bell",
+    "blank-timeout", "key-repeat-delay", "key-repeat-rate",   "mouse",
+};
+
+pub fn userMay(name: []const u8) bool {
+    for (user_keys) |k| if (std.mem.eql(u8, k, name)) return true;
+    return false;
+}
+
+/// Whether the administrator's `locked` list (in /etc) keeps users from setting `name`.
+pub fn isLocked(etc: ?*const ini.Document, name: []const u8) bool {
+    const d = etc orelse return false;
+    const list = d.get(group, "locked") orelse return false;
+    var it = std.mem.tokenizeAny(u8, list, ", ");
+    while (it.next()) |l| if (std.mem.eql(u8, l, name)) return true;
+    return false;
+}
+
+/// Look up `key` for `vt` (0 = no VT): the user's `[vt:N]` then `[console]` (only for the settings
+/// a user may set, and the administrator has not locked), then `[vt:N]` in /etc, then `[console]`
+/// in /etc, then the shipped defaults file, then the compiled-in default. A value that fails
+/// `check` is skipped, so a typo never breaks the console.
 pub fn lookup(layers: Layers, vt: u32, key: *const Key) Value {
     var gbuf: [24]u8 = undefined;
     const vt_group = std.fmt.bufPrint(&gbuf, "vt:{d}", .{vt}) catch "";
+    if (layers.user) |u| if (userMay(key.name) and !isLocked(layers.etc, key.name)) {
+        if (vt != 0) if (valid(u, vt_group, key)) |v| return .{ .text = v, .source = .user };
+        if (valid(u, group, key)) |v| return .{ .text = v, .source = .user };
+    };
     if (layers.etc) |d| {
         if (vt != 0) if (valid(d, vt_group, key)) |v| return .{ .text = v, .source = .vt };
         if (valid(d, group, key)) |v| return .{ .text = v, .source = .etc };
@@ -471,6 +511,33 @@ test "screenshot-dir must be an absolute path" {
     try testing.expect(check(find("screenshot-dir").?, "/root/shots") == null);
     try testing.expect(check(find("screenshot-dir").?, "shots") != null);
     try testing.expect(check(find("screenshot-dir").?, "") != null);
+}
+
+test "a user's file overrides the system's for the settings a user may set, unless locked" {
+    var etc = try ini.Document.parse(testing.allocator, "[console]\nstatus-bar = \"top\"\nlogin-program = \"/bin/login\"\nscrollbar = \"always\"\nlocked = \"scrollbar\"\n[vt.2]\ncursor-style = \"bar\"\n");
+    defer etc.deinit();
+    var user = try ini.Document.parse(testing.allocator, "[console]\nstatus-bar = \"off\"\nlogin-program = \"/tmp/evil\"\nscrollbar = \"off\"\ncursor-style = \"underline\"\nscale = 7\n[vt.1]\nstatus-bar = \"bottom\"\n");
+    defer user.deinit();
+    const layers: Layers = .{ .user = &user, .etc = &etc };
+    // The user turns the bar off, and has their own for tty1.
+    try testing.expectEqualStrings("off", lookup(layers, 3, find("status-bar").?).text);
+    try testing.expectEqual(Source.user, lookup(layers, 3, find("status-bar").?).source);
+    try testing.expectEqualStrings("bottom", lookup(layers, 1, find("status-bar").?).text);
+    // A setting that runs a program as root is not theirs to set.
+    try testing.expectEqualStrings("/bin/login", lookup(layers, 1, find("login-program").?).text);
+    // The administrator locked this one.
+    try testing.expectEqualStrings("always", lookup(layers, 1, find("scrollbar").?).text);
+    // Their own [console] wins over the administrator's [vt.2] for the same setting.
+    try testing.expectEqualStrings("underline", lookup(layers, 2, find("cursor-style").?).text);
+    // A value that fails its check is skipped, as in the system file.
+    try testing.expectEqualStrings("1", lookup(layers, 1, find("scale").?).text);
+    // Without a user, only the system's file counts.
+    try testing.expectEqualStrings("top", lookup(.{ .etc = &etc }, 3, find("status-bar").?).text);
+    try testing.expect(check(find("locked").?, "scrollbar, status-bar") == null);
+    try testing.expect(check(find("locked").?, "not-a-setting") != null);
+    // Everything a user may set is a real setting, and nothing dangerous is on the list.
+    for (user_keys) |k| try testing.expect(find(k) != null);
+    for ([_][]const u8{ "login-program", "font", "fallback-fonts", "issue-file", "mode", "display", "screenshot-dir", "osc52", "term", "fallback", "locked", "image-memory" }) |k| try testing.expect(!userMay(k));
 }
 
 test "layout and date settings" {

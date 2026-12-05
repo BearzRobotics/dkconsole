@@ -105,6 +105,11 @@ fn decodePng(gpa: std.mem.Allocator, data: []const u8) vt.sys.DecodeError!vt.sys
     };
 }
 
+/// A user's settings file is read up to this size.
+const user_config_max = 64 * 1024;
+/// How long after the login prints something to look at who it belongs to.
+const session_check_ms = 300;
+
 /// The most pictures drawn in one frame.
 const max_images = 64;
 
@@ -252,6 +257,13 @@ pub const Console = struct {
     etc_doc: @import("tomlcfg.zig").Document = undefined,
     defs_doc: @import("tomlcfg.zig").Document = undefined,
     docs_loaded: bool = false,
+    /// The logged-in user's own settings, and who that is: the real user id of the login's process
+    /// once it is not root's. Null at the login prompt.
+    user_doc: @import("tomlcfg.zig").Document = undefined,
+    user_loaded: bool = false,
+    session_uid: ?u32 = null,
+    /// When to look at who the login's process belongs to: after it has printed something.
+    session_check_at: ?i64 = null,
     settings: config.Settings = undefined,
     conf_watch: c_int = -1,
     /// The watch is on the parent: the settings directory does not exist yet.
@@ -457,7 +469,8 @@ pub const Console = struct {
         var dbuf: [std.fs.max_path_bytes]u8 = undefined;
         self.reloadDoc(&self.defs_doc, configtool.defaultsPath(&dbuf));
         self.docs_loaded = true;
-        self.settings = config.Settings.resolve(.{ .etc = &self.etc_doc, .defaults = &self.defs_doc }, self.vt_num);
+        self.reloadUserDoc();
+        self.settings = config.Settings.resolve(.{ .user = if (self.session_uid != null) &self.user_doc else null, .etc = &self.etc_doc, .defaults = &self.defs_doc }, self.vt_num);
         self.scheme = termcore.schemes.scheme(self.settings.color_scheme);
         config.applyColors(&self.scheme, self.settings);
         sys.log_level = sys.parseLevel(self.settings.log_level);
@@ -468,6 +481,62 @@ pub const Console = struct {
             self.settings.mode_text,     self.settings.display,          self.settings.issue_file,
             self.settings.login_program,
         });
+    }
+
+    /// Reads the logged-in user's own settings, if there is a user: `~/.config/dkconsole/config.toml`,
+    /// opened with that user's rights (see `sys.readFileAs`).
+    fn reloadUserDoc(self: *Console) void {
+        if (self.user_loaded) self.user_doc.deinit();
+        self.user_doc = @import("tomlcfg.zig").Document.init(self.allocator);
+        self.user_loaded = true;
+        const uid = self.session_uid orelse return;
+        const pw = std.c.getpwuid(uid) orelse return;
+        const home = std.mem.span(pw.dir orelse return);
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        const path = std.fmt.bufPrint(&pb, "{s}/.config/dkconsole/config.toml", .{home}) catch return;
+        self.loadUserDocFrom(path, uid, pw.gid);
+        self.watchUserFile(path);
+    }
+
+    fn loadUserDocFrom(self: *Console, path: []const u8, uid: u32, gid: u32) void {
+        const text = sys.readFileAs(self.allocator, uid, gid, path, user_config_max) catch |e| {
+            if (e != error.NotFound) log.warn("{s}: cannot read it ({s}); the user's settings are not used", .{ path, @errorName(e) });
+            return;
+        };
+        defer self.allocator.free(text);
+        const doc = @import("tomlcfg.zig").Document.parse(self.allocator, text) catch {
+            log.warn("{s}: not valid TOML; the user's settings are not used", .{path});
+            return;
+        };
+        self.user_doc.deinit();
+        self.user_doc = doc;
+    }
+
+    /// Reload when the user's file changes: watch its directory, or the one above while that is missing.
+    fn watchUserFile(self: *Console, path: []const u8) void {
+        if (self.conf_watch < 0) return;
+        var b: [std.fs.max_path_bytes]u8 = undefined;
+        const dir = parentDir(path);
+        const z = sys.pathZ(&b, dir) orelse return;
+        if (inotify_add_watch(self.conf_watch, z.ptr, 0x8 | 0x80) >= 0) return;
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        const pz = sys.pathZ(&pb, parentDir(dir)) orelse return;
+        _ = inotify_add_watch(self.conf_watch, pz.ptr, 0x100 | 0x80);
+    }
+
+    /// The login's process becomes the user's once the login succeeds: apply that user's settings, and
+    /// take them off again at logout.
+    fn sessionCheck(self: *Console, now: i64, dirty: *bool) void {
+        const at = self.session_check_at orelse return;
+        if (now < at) return;
+        self.session_check_at = null;
+        if (!self.login_running or self.pty.pid <= 0) return;
+        const uid = sys.processUid(self.allocator, self.pty.pid) orelse return;
+        const want: ?u32 = if (uid == 0) null else uid;
+        if (want == self.session_uid) return;
+        self.session_uid = want;
+        if (want) |u| log.info("session of user {d} began; reading their settings", .{u}) else log.info("session ended; the system's settings apply", .{});
+        self.reloadConfig(dirty);
     }
 
     /// Reads `path` into `doc`. A file that cannot be used changes nothing: the
@@ -1160,6 +1229,13 @@ pub const Console = struct {
             self.quit = true;
             return;
         };
+        // Back at the prompt: the user's settings go with the user.
+        if (self.session_uid != null) {
+            self.session_uid = null;
+            var changed = false;
+            self.reloadConfig(&changed);
+        }
+        self.session_check_at = null;
         if (quick) return self.loginFailed();
         self.login_failures = 0;
         self.startLogin();
@@ -1232,6 +1308,7 @@ pub const Console = struct {
             if (self.cursor_blink_due(now)) dirty = true;
             if (self.barDue()) dirty = true;
             if (self.powerDue(nowMs())) dirty = true;
+            self.sessionCheck(nowMs(), &dirty);
             if (dirty) self.draw(now);
         }
     }
@@ -1265,7 +1342,7 @@ pub const Console = struct {
             const left = @max(0, t - nowMs());
             ms = if (ms < 0) left else @min(ms, left);
         }
-        for ([_]?i64{ self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at }) |deadline| {
+        for ([_]?i64{ self.session_check_at, self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at }) |deadline| {
             const left = @max(0, (deadline orelse continue) - nowMs());
             ms = if (ms < 0) left else @min(ms, left);
         }
@@ -1375,6 +1452,8 @@ pub const Console = struct {
             if (n == 0) break;
             self.stream.nextSlice(buf[0..n]);
             dirty.* = true;
+            // Whoever the login is now, look soon: at the prompt it is root's, after a login the user's.
+            if (self.session_uid == null and self.session_check_at == null) self.session_check_at = nowMs() + session_check_ms;
         }
     }
 
@@ -1977,6 +2056,7 @@ fn destroyTestConsole(c: *Console) void {
         c.etc_doc.deinit();
         c.defs_doc.deinit();
     }
+    if (c.user_loaded) c.user_doc.deinit();
     for (&c.damage) |*d| d.rows.deinit(a);
     c.deinitTerminal();
     a.destroy(c);
@@ -2103,6 +2183,8 @@ test "a hung-up terminal with a running program does not spin the loop" {
         .size = .{ .cols = 80, .rows = 24 },
     });
     c.login_running = true;
+    // The process is this user's, as it would be after a login: nothing to reload.
+    c.session_uid = std.c.getuid();
 
     // The loop's own calls, for a second.
     var wakes: u32 = 0;
@@ -2113,6 +2195,7 @@ test "a hung-up terminal with a running program does not spin the loop" {
         const wait = c.timeoutMs();
         _ = poll(&fds, 1, if (wait < 0 or wait > 100) 100 else wait);
         if (fds[0].revents != 0) c.readPty(&dirty);
+        c.sessionCheck(nowMs(), &dirty);
         wakes += 1;
     }
     try std.testing.expect(wakes < 100);
@@ -2409,6 +2492,44 @@ test "kitty graphics: a PNG sent as it is (icat) is decoded and drawn" {
     const x: u32 = @intCast(c.origin_x + @as(u32, @intCast(p.x)) * 8 + 1);
     const y: u32 = @intCast(c.origin_y + @as(u32, @intCast(p.y)) * 16 + 1);
     try std.testing.expectEqual(@as(u32, 0x0000FF), buf.row(y)[x]);
+}
+
+test "a user's file is read with their rights, and applies only while they are logged in" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    const uid = std.c.getuid();
+    const gid = std.c.getgid();
+    const path = "/tmp/dkconsole-user-settings-test.toml";
+    {
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        if (sys.pathZ(&pb, path)) |z| _ = sys.unlink(z.ptr);
+    }
+    defer {
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        if (sys.pathZ(&pb, path)) |z| _ = sys.unlink(z.ptr);
+    }
+    try sys.writePrivateFile(path, "[console]\nstatus-bar = \"top\"\nlogin-program = \"/tmp/evil\"\n");
+
+    c.user_doc = @import("tomlcfg.zig").Document.init(a);
+    c.user_loaded = true;
+    c.loadUserDocFrom(path, uid, gid);
+    // Applied only with a session: at the login prompt there is no user layer.
+    var etc = try @import("tomlcfg.zig").Document.parse(a, "[console]\nstatus-bar = \"bottom\"\nlogin-program = \"/bin/login\"\n");
+    defer etc.deinit();
+    const with_user = config.Settings.resolve(.{ .user = &c.user_doc, .etc = &etc }, 1);
+    try std.testing.expectEqualStrings("top", with_user.status_bar);
+    try std.testing.expectEqualStrings("/bin/login", with_user.login_program);
+    const without = config.Settings.resolve(.{ .etc = &etc }, 1);
+    try std.testing.expectEqualStrings("bottom", without.status_bar);
+
+    // Missing, unreadable, too large and not-a-file are all "no user settings", never a failure.
+    try std.testing.expectError(error.NotFound, sys.readFileAs(a, uid, gid, "/tmp/dkconsole-no-such-file", 1024));
+    try std.testing.expectError(error.Failed, sys.readFileAs(a, uid, gid, "/dev/null", 1024));
+    try std.testing.expectError(error.TooBig, sys.readFileAs(a, uid, gid, path, 8));
+    // The real user id of a process, from /proc.
+    try std.testing.expectEqual(@as(?u32, uid), sys.processUid(a, std.c.getpid()));
+    try std.testing.expectEqual(@as(?u32, null), sys.processUid(a, 2147483647));
 }
 
 test "a screenshot is a PNG of the screen, in a file only its owner can read" {

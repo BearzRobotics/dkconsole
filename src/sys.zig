@@ -83,6 +83,62 @@ pub fn readFile(allocator: std.mem.Allocator, path: []const u8, max: usize) Read
     return out.toOwnedSlice(allocator);
 }
 
+extern fn setfsuid(uid: c_uint) c_int;
+extern fn setfsgid(gid: c_uint) c_int;
+
+/// Like `readFile`, but opened with the file-system identity of `uid` and `gid`, so a user's file
+/// is read with that user's rights and no more: root cannot be steered by a link to read what the
+/// user could not. Only regular files are read; a pipe or a device is `error.Failed`.
+pub fn readFileAs(allocator: std.mem.Allocator, uid: u32, gid: u32, path: []const u8, max: usize) ReadError![]u8 {
+    var b: [std.fs.max_path_bytes]u8 = undefined;
+    const z = pathZ(&b, path) orelse return error.Failed;
+    const old_gid = setfsgid(gid);
+    const old_uid = setfsuid(uid);
+    // O_NONBLOCK so that a FIFO cannot hold the console; the file type is checked below.
+    const fd = open(z.ptr, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    const open_errno = errno();
+    _ = setfsuid(@intCast(old_uid));
+    _ = setfsgid(@intCast(old_gid));
+    if (fd < 0) return switch (open_errno) {
+        2 => error.NotFound,
+        EACCES => error.AccessDenied,
+        else => error.Failed,
+    };
+    defer _ = close(fd);
+    var st: std.os.linux.Statx = undefined;
+    const rc = std.os.linux.statx(fd, "", std.os.linux.AT.EMPTY_PATH, .{ .TYPE = true }, &st);
+    if (std.os.linux.errno(rc) != .SUCCESS or (st.mode & 0o170000) != 0o100000) return error.Failed; // S_IFREG
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    var chunk: [4096]u8 = undefined;
+    while (true) {
+        const n = read(fd, &chunk, chunk.len);
+        if (n < 0) {
+            if (errno() == EINTR) continue;
+            return error.Failed;
+        }
+        if (n == 0) break;
+        if (out.items.len + @as(usize, @intCast(n)) > max) return error.TooBig;
+        try out.appendSlice(allocator, chunk[0..@intCast(n)]);
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+/// The real user id of process `pid`, from /proc; null when it is gone or unreadable.
+pub fn processUid(allocator: std.mem.Allocator, pid: c_int) ?u32 {
+    var pb: [48]u8 = undefined;
+    const path = std.fmt.bufPrint(&pb, "/proc/{d}/status", .{pid}) catch return null;
+    const text = readFile(allocator, path, 16 << 10) catch return null;
+    defer allocator.free(text);
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "Uid:")) continue;
+        var it = std.mem.tokenizeAny(u8, line[4..], " \t");
+        return std.fmt.parseInt(u32, it.next() orelse return null, 10) catch null;
+    }
+    return null;
+}
+
 pub const WriteError = error{ AccessDenied, Failed };
 
 pub fn writeAllFd(fd: c_int, data: []const u8) !void {

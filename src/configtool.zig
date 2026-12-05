@@ -145,6 +145,7 @@ fn sourceName(s: config.Source) []const u8 {
         .system_defaults => "config.example.toml",
         .etc => "/etc",
         .vt => "[vt]",
+        .user => "user",
     };
 }
 
