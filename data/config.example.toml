@@ -120,6 +120,10 @@ log-level = "info"
 # turns the protocol off. The console does not draw images yet.
 image-memory = 32
 
+# Print Screen (or Shift+F3) saves a PNG of the screen here as
+# dkconsole-ttyN-YYYYMMDD-HHMMSS.png, readable by root only. The directory must exist.
+screenshot-dir = "/var/tmp"
+
 # ---- Input -------------------------------------------------------------------
 # Key repeat on every keyboard: milliseconds before a held key repeats, and
 # repeats per second. 0 keeps the keyboard's own (the kernel's 250 ms and 33/s).

@@ -84,6 +84,8 @@ pub const keys = [_]Key{
     // Power and bell: blank after this many idle seconds (0: never), and flash on BEL.
     .{ .name = "blank-timeout", .kind = .int, .default = "0", .min = 0, .max = 86400 },
     .{ .name = "visual-bell", .kind = .boolean, .default = "false" },
+    // Where Print Screen (or Shift+F3) saves a PNG of the screen.
+    .{ .name = "screenshot-dir", .kind = .string, .default = "/var/tmp" },
     .{ .name = "image-memory", .kind = .int, .default = "32", .min = 0, .max = 4096 },
 };
 
@@ -125,6 +127,7 @@ pub fn check(key: *const Key, value: []const u8) ?[]const u8 {
             if (std.mem.eql(u8, key.name, "login-program") and value.len > 0 and value[0] != '/') return "must be an absolute path";
             if (std.mem.eql(u8, key.name, "term") and !terminfo.validName(value)) return "expected a terminal name such as xterm-256color or linux";
             if ((std.mem.eql(u8, key.name, "status-left") or std.mem.eql(u8, key.name, "status-right")) and value.len > 200) return "too long (200 bytes at most)";
+            if (std.mem.eql(u8, key.name, "screenshot-dir") and (value.len == 0 or value[0] != '/' or value.len > 200)) return "expected an absolute directory path";
             if (isColorKey(key.name) and value.len > 0 and parseColor(value) == null) return "expected a colour as #rrggbb";
             if (std.mem.eql(u8, key.name, "palette")) {
                 var n: usize = 0;
@@ -257,6 +260,7 @@ pub const Settings = struct {
     osc52: bool,
     fallback: []const u8,
     image_memory_mb: u32,
+    screenshot_dir: []const u8,
     key_repeat_delay: u32,
     key_repeat_rate: u32,
     mouse: bool,
@@ -312,6 +316,7 @@ pub const Settings = struct {
             .osc52 = shared.osc52,
             .fallback = L.get(layers, vt, "fallback"),
             .image_memory_mb = L.int(layers, vt, "image-memory"),
+            .screenshot_dir = L.get(layers, vt, "screenshot-dir"),
             .key_repeat_delay = L.int(layers, vt, "key-repeat-delay"),
             .key_repeat_rate = L.int(layers, vt, "key-repeat-rate"),
             .mouse = ini.parseBool(L.get(layers, vt, "mouse")) orelse true,
@@ -459,6 +464,13 @@ test "input and power settings" {
     try testing.expect(check(find("blank-timeout").?, "300") == null);
     try testing.expect(check(find("blank-timeout").?, "-1") != null);
     try testing.expect(check(find("mouse").?, "maybe") != null);
+}
+
+test "screenshot-dir must be an absolute path" {
+    try testing.expectEqualStrings("/var/tmp", Settings.resolve(.{}, 1).screenshot_dir);
+    try testing.expect(check(find("screenshot-dir").?, "/root/shots") == null);
+    try testing.expect(check(find("screenshot-dir").?, "shots") != null);
+    try testing.expect(check(find("screenshot-dir").?, "") != null);
 }
 
 test "layout and date settings" {

@@ -22,6 +22,13 @@
   still paste). The buffer is per console.
 - **Input:** `key-repeat-delay`, `key-repeat-rate` and `mouse`. **Power and bell:** `blank-timeout`
   (idle seconds before the screen goes black; any key wakes it; Shift+F2 blanks now) and `visual-bell`.
+- **Screenshots:** Print Screen or Shift+F3 saves a PNG of the screen to `screenshot-dir` (default
+  `/var/tmp`), mode 0600, and flashes the frame. Not written over an existing file.
+- **Pictures:** kitty graphics (`icat`, `kitten icat`) are drawn, PNG included, scaled and clipped to the
+  text area, and scroll with it. The PNG is decoded by the zigimg dkde and util-terminal share, in a
+  child process.
+- **Status bar:** the clock now redraws only the bar once a minute, not the whole screen (which showed
+  as a flicker on some displays).
 - **Key help:** Shift+F1 shows the console's keys in a box; any key closes it. `{help}` in the
   status bar templates adds a reminder.
 

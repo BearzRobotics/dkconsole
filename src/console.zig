@@ -21,6 +21,7 @@ const ttf = @import("ttf.zig");
 const render = @import("render.zig");
 const sys = @import("sys.zig");
 const imgdecode = @import("imgdecode.zig");
+const png_mod = @import("png.zig");
 const terminfo = @import("terminfo.zig");
 const keycompat = @import("keycompat.zig");
 const status = @import("status.zig");
@@ -118,6 +119,7 @@ const help_lines = [_][]const u8{
     "Ctrl+Alt+F1 to F12        switch to another tty",
     "Shift+F1                  this help (any key closes)",
     "Shift+F2                  blank the screen (any key wakes)",
+    "Print Screen / Shift+F3   save a screenshot (PNG)",
     "",
     "Settings: dkconsole config tui   (as root)",
 };
@@ -145,6 +147,8 @@ pub fn run(allocator: std.mem.Allocator, opts: Options) u8 {
 const Damage = struct {
     full: bool = true,
     rows: std.ArrayList(bool) = .empty,
+    /// Only the status bar changed (the clock): it is drawn on every frame, so no cell needs drawing again.
+    bar: bool = false,
 };
 
 const FontSet = struct {
@@ -312,6 +316,9 @@ pub const Console = struct {
     /// Pictures were drawn last time, so the rows under them must be drawn again when they go.
     images_shown: bool = false,
     image_gen: u64 = 0,
+    /// The file the last screenshot went to.
+    last_shot: [256]u8 = undefined,
+    last_shot_len: usize = 0,
     /// The screen is black for want of input (blank-timeout, or Shift+F2).
     blanked: bool = false,
     last_input_ms: i64 = 0,
@@ -743,7 +750,8 @@ pub const Console = struct {
         const minute = @divFloor(wallMs(), self.barTickMs());
         if (minute == self.bar_minute) return false;
         self.bar_minute = minute;
-        self.markAll();
+        // Both frame buffers need the new time; the cells under them are unchanged.
+        for (&self.damage) |*dm| dm.bar = true;
         return true;
     }
 
@@ -1422,13 +1430,14 @@ pub const Console = struct {
 
         if (self.flip_pending) return; // keep the damage; the flip event brings us back
         const dm = &self.damage[self.back];
-        const any = dm.full or std.mem.indexOfScalar(bool, dm.rows.items, true) != null;
+        const any = dm.full or dm.bar or std.mem.indexOfScalar(bool, dm.rows.items, true) != null;
         if (!any) return;
         const buf = &self.bufs[self.back].?;
 
         if (self.blanked) {
             render.Renderer.fill(buf, 0, 0, buf.width, buf.height, 0);
             dm.full = false;
+            dm.bar = false;
             @memset(dm.rows.items, false);
         } else if (dm.full) {
             self.renderer.drawMargins(buf, self.origin_y, self.rows, render.pack(self.state.colors.background));
@@ -1439,6 +1448,7 @@ pub const Console = struct {
             }
         }
         dm.full = false;
+        dm.bar = false;
         @memset(dm.rows.items, false);
         // Every time, not only on a full redraw: the pointer may have passed over it.
         if (!self.blanked) {
@@ -1557,6 +1567,12 @@ pub const Console = struct {
         }
         if (kbd.vtSwitch(&ev)) |n| {
             self.vtdev.activate(n);
+            return;
+        }
+        // Print Screen, or Shift+F3: a screenshot.
+        if (ev.action == .press and (code == 99 or (code == 61 and ev.shift and !ev.ctrl and !ev.alt)) and self.have_display) {
+            self.takeScreenshot();
+            dirty.* = true;
             return;
         }
         if (ev.action == .press and code == 60 and ev.shift and !ev.ctrl and !ev.alt) { // Shift+F2
@@ -1765,6 +1781,69 @@ pub const Console = struct {
             const sw = if (p.source_width == 0) img.width else p.source_width;
             const sh = if (p.source_height == 0) img.height else p.source_height;
             render.drawImage(buf, clip, dx, dy, p.width, p.height, bytes, format, img.width, img.height, p.source_x, p.source_y, sw, sh);
+        }
+    }
+
+    /// Everything on the screen but the pointer and the overlays: the margins, the cells, pictures, the
+    /// status bar and the scroll bar.
+    fn paintScene(self: *Console, buf: *const drm.Buffer) void {
+        self.renderer.drawMargins(buf, self.origin_y, self.rows, render.pack(self.state.colors.background));
+        const cursor = self.cursorToDraw();
+        for (0..self.state.rows) |y| self.renderer.drawRow(buf, self.origin_x, self.origin_y, &self.state, y, cursor);
+        self.drawImages(buf);
+        self.drawStatusBar(buf);
+        self.drawScrollbar(buf);
+    }
+
+    /// Saves the screen as a PNG in `screenshot-dir`, and flashes the frame to say so.
+    fn takeScreenshot(self: *Console) void {
+        const a = self.allocator;
+        const w = self.out.width();
+        const h = self.out.height();
+        if (w == 0 or h == 0) return;
+        const bytes = a.alignedAlloc(u8, .fromByteUnits(4096), @as(usize, w) * h * 4) catch return;
+        defer a.free(bytes);
+        const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = w * 4, .size = bytes.len, .width = w, .height = h, .pixels = bytes };
+        self.state.update(a, &self.term) catch return;
+        self.paintScene(&buf);
+        const rgb = a.alloc(u8, @as(usize, w) * h * 3) catch return;
+        defer a.free(rgb);
+        var o: usize = 0;
+        for (0..h) |y| for (buf.row(@intCast(y))) |px| {
+            rgb[o] = @truncate(px >> 16);
+            rgb[o + 1] = @truncate(px >> 8);
+            rgb[o + 2] = @truncate(px);
+            o += 3;
+        };
+        const png = png_mod.encodeRgb(a, w, h, rgb) catch |e| {
+            log.warn("screenshot: cannot encode ({s})", .{@errorName(e)});
+            return;
+        };
+        defer a.free(png);
+
+        var host: [65]u8 = undefined;
+        const t = status.now(&host, self.vt_num, .{});
+        var n: u32 = 1;
+        while (n < 100) : (n += 1) {
+            var name: [256]u8 = undefined;
+            const path = if (n == 1)
+                std.fmt.bufPrint(&name, "{s}/dkconsole-tty{d}-{d:0>4}{d:0>2}{d:0>2}-{d:0>2}{d:0>2}{d:0>2}.png", .{ self.settings.screenshot_dir, self.vt_num, t.year, t.month, t.day, t.hour, t.minute, t.second }) catch return
+            else
+                std.fmt.bufPrint(&name, "{s}/dkconsole-tty{d}-{d:0>4}{d:0>2}{d:0>2}-{d:0>2}{d:0>2}{d:0>2}-{d}.png", .{ self.settings.screenshot_dir, self.vt_num, t.year, t.month, t.day, t.hour, t.minute, t.second, n }) catch return;
+            if (sys.writePrivateFile(path, png)) {
+                log.info("screenshot saved: {s} ({d}x{d})", .{ path, w, h });
+                @memcpy(self.last_shot[0..path.len], path);
+                self.last_shot_len = path.len;
+                self.bell_until = nowMs() + 150; // a flash, so you know it happened
+                self.markAll();
+                return;
+            } else |e| switch (e) {
+                error.Exists => continue,
+                else => {
+                    log.warn("screenshot: cannot write in {s} ({s})", .{ self.settings.screenshot_dir, @errorName(e) });
+                    return;
+                },
+            }
         }
     }
 
@@ -2050,6 +2129,24 @@ fn setTestOutput(c: *Console, w: u16, h: u16) void {
     c.out.mm_height = 0;
 }
 
+test "a minute passing redraws the status bar, not the screen" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 1024, 768);
+    c.settings.status_bar = "top";
+    try c.buildLayout();
+    c.have_display = true;
+    defer c.have_display = false;
+    for (&c.damage) |*dm| dm.full = false;
+    try std.testing.expect(c.barDue()); // the first reading of the clock
+    for (&c.damage) |*dm| {
+        try std.testing.expect(dm.bar);
+        try std.testing.expect(!dm.full);
+        try std.testing.expect(std.mem.indexOfScalar(bool, dm.rows.items, true) == null);
+    }
+    try std.testing.expect(!c.barDue()); // the same minute: nothing more to do
+}
+
 test "the status bar takes one row and sits outside the terminal" {
     const c = try testConsole(std.testing.allocator);
     defer destroyTestConsole(c);
@@ -2312,6 +2409,34 @@ test "kitty graphics: a PNG sent as it is (icat) is decoded and drawn" {
     const x: u32 = @intCast(c.origin_x + @as(u32, @intCast(p.x)) * 8 + 1);
     const y: u32 = @intCast(c.origin_y + @as(u32, @intCast(p.y)) * 16 + 1);
     try std.testing.expectEqual(@as(u32, 0x0000FF), buf.row(y)[x]);
+}
+
+test "a screenshot is a PNG of the screen, in a file only its owner can read" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 640, 400);
+    try c.buildLayout();
+    c.stream.nextSlice("shot me");
+    c.settings.screenshot_dir = "/tmp";
+    c.takeScreenshot();
+    try std.testing.expect(c.last_shot_len > 0);
+    const path = c.last_shot[0..c.last_shot_len];
+    defer {
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        if (sys.pathZ(&pb, path)) |z| _ = sys.unlink(z.ptr);
+    }
+    const data = try sys.readFile(a, path, 8 << 20);
+    defer a.free(data);
+    try std.testing.expectEqualStrings("\x89PNG\r\n\x1a\n", data[0..8]);
+    try std.testing.expectEqual(@as(u32, 640), std.mem.readInt(u32, data[16..20], .big));
+    try std.testing.expectEqual(@as(u32, 400), std.mem.readInt(u32, data[20..24], .big));
+    try std.testing.expect(c.bell_until != null); // the flash
+    // A directory that is not there: nothing is saved, and nothing breaks.
+    c.last_shot_len = 0;
+    c.settings.screenshot_dir = "/nonexistent-dir";
+    c.takeScreenshot();
+    try std.testing.expectEqual(@as(usize, 0), c.last_shot_len);
 }
 
 test "blanking: idle time, Shift+F2, and the waking key is not typed" {
