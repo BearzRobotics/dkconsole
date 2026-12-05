@@ -41,9 +41,8 @@ login-program = ""
 # warning in the log. Read when a login starts, so a change reaches the next login.
 term = "xterm-256color"
 # COLORTERM for the login: "truecolor" or "24bit" tell programs they may send
-# 24-bit colours; "" leaves the variable unset. Note that login clears all of
-# its environment but TERM, so this reaches the shell only if login keeps it
-# (login -p) or the session sets it again, for example in /etc/profile.d.
+# 24-bit colours; "" leaves the variable unset. It reaches the shell through
+# login-preserve-env below.
 colorterm = "truecolor"
 # A line of text on the top or bottom row of the screen, outside the terminal's
 # rows (programs see one row fewer): off, top or bottom. It follows the terminal's
@@ -57,6 +56,11 @@ status-left = "{host}  tty{vt}"
 status-right = "{date}  {time}"
 # {time} on a 24-hour clock, or false for 12-hour with AM/PM.
 clock-24h = true
+# Run login with -p (BusyBox, shadow and util-linux all take it): login normally
+# clears the environment but TERM, so without this COLORTERM never reaches the
+# shell. The only variables dkconsole gives login are TERM and COLORTERM, so
+# nothing else is preserved. Set false for a login-program that rejects -p.
+login-preserve-env = true
 # The banner shown before each login. \n \l \s \r \m \v \o \d \t \u \U \S \S{VAR}
 # and \e are expanded; a missing file shows nothing. Empty turns the banner off.
 issue-file = "/etc/issue"

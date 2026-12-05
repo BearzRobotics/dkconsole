@@ -37,6 +37,8 @@ pub const keys = [_]Key{
     .{ .name = "mode", .kind = .string, .default = "" },
     .{ .name = "display", .kind = .string, .default = "" },
     .{ .name = "login-program", .kind = .string, .default = "" },
+    // Run login with -p, so that TERM and COLORTERM reach the shell; login clears the rest.
+    .{ .name = "login-preserve-env", .kind = .boolean, .default = "true" },
     // Environment of the login; read when a login starts, so a change reaches the next one.
     .{ .name = "term", .kind = .string, .default = "xterm-256color" },
     .{ .name = "colorterm", .kind = .string, .default = "truecolor", .choices = &.{ "truecolor", "24bit", "" } },
@@ -169,6 +171,7 @@ pub const Settings = struct {
     login_program: []const u8,
     term: []const u8,
     colorterm: []const u8,
+    login_preserve_env: bool,
     issue_file: []const u8,
     status_bar: []const u8,
     status_left: []const u8,
@@ -205,6 +208,7 @@ pub const Settings = struct {
             .term = L.get(layers, vt, "term"),
             .colorterm = L.get(layers, vt, "colorterm"),
             .issue_file = L.get(layers, vt, "issue-file"),
+            .login_preserve_env = ini.parseBool(L.get(layers, vt, "login-preserve-env")) orelse true,
             .status_bar = L.get(layers, vt, "status-bar"),
             .status_left = L.get(layers, vt, "status-left"),
             .status_right = L.get(layers, vt, "status-right"),
@@ -308,6 +312,14 @@ test "status bar settings" {
     const d = Settings.resolve(.{}, 1);
     try testing.expectEqualStrings("off", d.status_bar);
     try testing.expect(d.clock_24h);
+test "login-preserve-env defaults on and can be turned off for one VT" {
+    try testing.expect(Settings.resolve(.{}, 1).login_preserve_env);
+    var etc = try ini.Document.parse(testing.allocator, "[vt.2]\nlogin-preserve-env = false\n");
+    defer etc.deinit();
+    try testing.expect(Settings.resolve(.{ .etc = &etc }, 1).login_preserve_env);
+    try testing.expect(!Settings.resolve(.{ .etc = &etc }, 2).login_preserve_env);
+}
+
     var etc = try ini.Document.parse(testing.allocator, "[console]\nstatus-bar = \"top\"\nclock-24h = false\n[vt.2]\nstatus-bar = \"middle\"\n");
     defer etc.deinit();
     const s1 = Settings.resolve(.{ .etc = &etc }, 1);

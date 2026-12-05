@@ -929,7 +929,8 @@ pub const Console = struct {
         self.pty = Pty.spawn(a, .{
             .failure_errno = &failure,
             .path = path,
-            .argv = &.{"login"},
+            // -p keeps TERM and COLORTERM, the only variables this login has; login sets the rest.
+            .argv = if (self.settings.login_preserve_env) &.{ "login", "-p" } else &.{"login"},
             .env = env_buf[0..env_len],
             .size = self.ptySize(),
         }) catch |e| {

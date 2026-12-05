@@ -136,10 +136,9 @@ tests() {
     check "idle RSS ${rss:-?} kB is under 8192 kB" bash -c "[ '${rss:-99999}' -lt 8192 ]"
 
     echo "== TERM"
-    # login clears the environment except TERM (BusyBox, shadow and util-linux alike), so
-    # COLORTERM, though dkconsole sets it, does not reach the shell and cannot be checked here.
-    $TOOLS type 'echo "ENV TERM=$TERM" > /dev/ttyS0\n'
-    check "the login gets the default TERM" wait_serial "ENV TERM=xterm-256color" 30
+    # login clears the environment unless started with -p, which dkconsole does.
+    $TOOLS type 'echo "ENV TERM=$TERM COLORTERM=$COLORTERM" > /dev/ttyS0\n'
+    check "the login gets the default TERM and COLORTERM" wait_serial "ENV TERM=xterm-256color COLORTERM=truecolor" 30
 
     echo "== status bar, switched on and off while the console runs"
     rows0=$(grep -o 'columns x [0-9]* rows' serial.log | tail -1 | grep -o '[0-9]*' | tail -1)
@@ -204,8 +203,8 @@ tests() {
     settle 3; $TOOLS type 'root\n'
     check "the next session logs in"              wait_count 'root login on' 2 60
     settle 4
-    $TOOLS type 'echo "ENV2 TERM=$TERM" > /dev/ttyS0\n'
-    check "the new login gets TERM=linux" wait_serial "ENV2 TERM=linux" 30
+    $TOOLS type 'echo "ENV2 TERM=$TERM COLORTERM=[$COLORTERM]" > /dev/ttyS0\n'
+    check "the new login gets TERM=linux and no COLORTERM" wait_serial "ENV2 TERM=linux COLORTERM=\[\]" 30
     $TOOLS type 'cat -v > /dev/ttyS0\n'; settle 1
     $TOOLS mon "sendkey home" "sendkey f1"; $TOOLS type '\n'; $TOOLS mon "sendkey ctrl-d"
     check "TERM=linux gets the Linux console's Home and F1 codes" wait_serial '\^\[\[1~\^\[\[\[A' 30
