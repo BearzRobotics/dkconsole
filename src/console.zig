@@ -1448,6 +1448,13 @@ pub const Console = struct {
             self.vtdev.activate(n);
             return;
         }
+        // Ctrl+Shift+C and Ctrl+Shift+V, as in most terminal emulators.
+        if (ev.shift and ev.ctrl and !ev.alt and (code == 46 or code == 47)) {
+            if (ev.action == .press) {
+                if (code == 46) self.copySelection() else self.pasteText(self.primary.items);
+            }
+            return;
+        }
         if (ev.action != .release and ev.shift and !ev.ctrl and !ev.alt) {
             switch (code) {
                 104 => { // Shift+PageUp
@@ -1612,6 +1619,11 @@ pub const Console = struct {
             if (pressed) self.pasteText(self.primary.items);
             return;
         }
+        // Right click copies what is selected: drag with the left button, then click the right.
+        if (button == .right) {
+            if (pressed) self.copySelection();
+            return;
+        }
         if (button != .left) return;
         const screen = self.term.screens.active;
         if (pressed) {
@@ -1628,11 +1640,17 @@ pub const Console = struct {
             self.dropAnchor();
             if (!intact) return;
             // Selecting copies, within this console (SPEC.md 5.11).
-            const selection = screen.selection orelse return;
-            const text = screen.selectionString(self.allocator, .{ .sel = selection }) catch return;
-            defer self.allocator.free(text);
-            self.setPrimary(text);
+            self.copySelection();
         }
+    }
+
+    /// Puts the selected text in this console's paste buffer. Nothing selected: nothing changes.
+    fn copySelection(self: *Console) void {
+        const screen = self.term.screens.active;
+        const selection = screen.selection orelse return;
+        const text = screen.selectionString(self.allocator, .{ .sel = selection }) catch return;
+        defer self.allocator.free(text);
+        self.setPrimary(text);
     }
 };
 
@@ -1994,6 +2012,44 @@ test "a font too big for the screen is not used" {
     try c.buildLayout();
     try std.testing.expect(!c.renderer.main_face);
     try std.testing.expect(@as(u32, c.cols) * c.renderer.cell_w <= 64 or c.renderer.cell_w == 8);
+}
+
+test "right click and Ctrl+Shift+C copy the selection, Ctrl+Shift+V pastes it" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    var dirty = false;
+    // A keymap with just Shift and Ctrl (KT_SHIFT 7; KG_SHIFT 0, KG_CTRL 2) on their evdev codes.
+    c.keymap = kbd.Keymap.init(c.allocator);
+    defer c.keymap.deinit();
+    const table = try c.allocator.create([256]u16);
+    table.* = @splat(0);
+    table[42] = (7 << 8) | 0;
+    table[29] = (7 << 8) | 2;
+    c.keymap.tables[0] = table;
+    c.decoder = kbd.Decoder.init(&c.keymap);
+    c.stream.nextSlice("copy me\r\n");
+    c.pointer_x = 0;
+    c.pointer_y = 0;
+    c.handleButton(evdev.BTN_LEFT, true, &dirty);
+    c.pointer_x = 8 * 6;
+    c.pointerMoved(&dirty);
+    c.handleButton(evdev.BTN_LEFT, false, &dirty);
+    try std.testing.expectEqualStrings("copy me", c.primary.items);
+    // Something else replaces the buffer; a right click puts the selection back.
+    c.setPrimary("other");
+    c.handleButton(evdev.BTN_RIGHT, true, &dirty);
+    try std.testing.expectEqualStrings("copy me", c.primary.items);
+    c.setPrimary("other");
+    c.handleKey(29, 1, &dirty); // Ctrl
+    c.handleKey(42, 1, &dirty); // Shift
+    c.handleKey(46, 1, &dirty); // C
+    c.handleKey(46, 0, &dirty);
+    try std.testing.expectEqualStrings("copy me", c.primary.items);
+    // With nothing selected, copying leaves the buffer alone.
+    c.term.screens.active.clearSelection();
+    c.setPrimary("kept");
+    c.handleButton(evdev.BTN_RIGHT, true, &dirty);
+    try std.testing.expectEqualStrings("kept", c.primary.items);
 }
 
 test "programs set the paste buffer only when allowed to" {
