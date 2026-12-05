@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0-rc1 (release candidate)
 
 - **Built-in font is Spleen** (BSD-2-Clause) at 16, 24, 32 and 64 pixels, replacing Terminus. The
   64-pixel size is chosen on very dense screens (a 14-inch 4K laptop gets it). `terminus-16`, `-24`

@@ -163,7 +163,7 @@ See the spec's open questions: image protocols, launching a Wayland session from
 
 ## Status
 
-0.3.1 (see `CHANGELOG.md`). The QEMU test passes all 35 checks on a Ubuntu 7.0 kernel with a
+0.4.0-rc1 (see `CHANGELOG.md`), a release candidate. The QEMU test passes all 46 checks on a Ubuntu 7.0 kernel with a
 simpledrm display (`scripts/qemu-console-test/run`). It has not been run on real hardware yet;
 start with `docs/HARDWARE-TESTING.md`.
 
