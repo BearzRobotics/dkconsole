@@ -83,6 +83,28 @@ const hangup_wait_ms = 100;
 const min_cols = 20;
 const min_rows = 5;
 
+const help_lines = [_][]const u8{
+    "dkconsole keys",
+    "",
+    "Shift+PageUp / PageDown   scroll back and forward",
+    "Shift+Home / End          oldest line / newest line",
+    "Drag with the left button select, and copy on release",
+    "Right click, Ctrl+Shift+C copy the selection",
+    "Ctrl+Shift+V, Shift+Ins   paste (middle click too)",
+    "Ctrl+Alt+F1 to F12        switch to another tty",
+    "Shift+F1                  this help (any key closes)",
+    "",
+    "Settings: dkconsole config tui   (as root)",
+};
+
+/// Shift, Ctrl, Alt, AltGr and Meta, which do not close the help box on their own.
+fn isModifierKey(code: u16) bool {
+    return switch (code) {
+        29, 42, 54, 56, 97, 100, 125, 126 => true,
+        else => false,
+    };
+}
+
 /// The most a program may put in the paste buffer.
 const max_osc52_bytes = 1 << 20;
 
@@ -260,6 +282,8 @@ pub const Console = struct {
     /// Input the program has not taken yet.
     outbox: termcore.pty.Outbox = .{},
     login_running: bool = false,
+    /// The key-help box (Shift+F1) is on screen.
+    help_open: bool = false,
     last_cursor: ?struct { x: u16, y: u16 } = null,
     cursor_on: bool = true,
     next_blink: i64 = 0,
@@ -1349,6 +1373,7 @@ pub const Console = struct {
         // Every time, not only on a full redraw: the pointer may have passed over it.
         self.drawStatusBar(buf);
         self.drawScrollbar(buf);
+        if (self.help_open) self.drawHelp(buf);
         if (self.pointer_visible) render.drawPointer(buf, @intCast(@max(0, self.pointer_x)), @intCast(@max(0, self.pointer_y)));
 
         if (self.dev.?.flip(&self.out, buf)) {
@@ -1446,6 +1471,15 @@ pub const Console = struct {
         }
         if (kbd.vtSwitch(&ev)) |n| {
             self.vtdev.activate(n);
+            return;
+        }
+        // The help box takes the next key that is not a modifier, and keeps it from the shell.
+        if (self.help_open) {
+            if (ev.action == .press and !isModifierKey(code)) self.setHelp(false, dirty);
+            return;
+        }
+        if (ev.action == .press and code == 59 and ev.shift and !ev.ctrl and !ev.alt) { // Shift+F1
+            self.setHelp(true, dirty);
             return;
         }
         // Ctrl+Shift+C and Ctrl+Shift+V, as in most terminal emulators.
@@ -1589,8 +1623,26 @@ pub const Console = struct {
         screen.select(vt.Selection.init(anchor, pin, self.decoder.altHeld())) catch return;
     }
 
+    fn setHelp(self: *Console, open: bool, dirty: *bool) void {
+        self.help_open = open;
+        self.markAll(); // closing needs the cells back, and opening is drawn over a clean frame
+        dirty.* = true;
+    }
+
+    fn drawHelp(self: *Console, buf: *const drm.Buffer) void {
+        const w: u32 = @min(self.cols, 64);
+        const h: u32 = @intCast(help_lines.len + 2);
+        if (w < 24 or self.rows < h) return; // no room: a tiny screen shows nothing rather than a cut-off box
+        const bg = render.mix(render.pack(self.state.colors.background), render.pack(self.state.colors.foreground), 40);
+        self.renderer.drawPanel(buf, self.origin_x, self.origin_y, (self.cols - w) / 2, (self.rows - h) / 2, w, &help_lines, render.pack(self.state.colors.foreground), bg);
+    }
+
     fn handleButton(self: *Console, code: u16, pressed: bool, dirty: *bool) void {
         dirty.* = true;
+        if (self.help_open) {
+            if (pressed) self.setHelp(false, dirty);
+            return;
+        }
         const button: vt.input.MouseButton = switch (code) {
             evdev.BTN_LEFT => .left,
             evdev.BTN_RIGHT => .right,
@@ -2014,19 +2066,55 @@ test "a font too big for the screen is not used" {
     try std.testing.expect(@as(u32, c.cols) * c.renderer.cell_w <= 64 or c.renderer.cell_w == 8);
 }
 
-test "right click and Ctrl+Shift+C copy the selection, Ctrl+Shift+V pastes it" {
-    const c = try testConsole(std.testing.allocator);
-    defer destroyTestConsole(c);
-    var dirty = false;
-    // A keymap with just Shift and Ctrl (KT_SHIFT 7; KG_SHIFT 0, KG_CTRL 2) on their evdev codes.
+/// A keymap with just Shift and Ctrl (KT_SHIFT 7; KG_SHIFT 0, KG_CTRL 2) on their evdev codes.
+fn useShiftCtrlKeymap(c: *Console) !void {
     c.keymap = kbd.Keymap.init(c.allocator);
-    defer c.keymap.deinit();
     const table = try c.allocator.create([256]u16);
     table.* = @splat(0);
     table[42] = (7 << 8) | 0;
     table[29] = (7 << 8) | 2;
     c.keymap.tables[0] = table;
     c.decoder = kbd.Decoder.init(&c.keymap);
+}
+
+test "Shift+F1 opens the key help, and the next key closes it without typing" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    try useShiftCtrlKeymap(c);
+    defer c.keymap.deinit();
+    setTestOutput(c, 1024, 768);
+    try c.buildLayout();
+    var dirty = false;
+    c.handleKey(59, 1, &dirty); // F1 alone does nothing here
+    try std.testing.expect(!c.help_open);
+    c.handleKey(59, 0, &dirty);
+    c.handleKey(42, 1, &dirty);
+    c.handleKey(59, 1, &dirty);
+    try std.testing.expect(c.help_open);
+    c.handleKey(59, 0, &dirty);
+    c.handleKey(42, 0, &dirty);
+    c.handleKey(42, 1, &dirty); // a modifier alone leaves it open
+    try std.testing.expect(c.help_open);
+    c.handleKey(42, 0, &dirty);
+    c.handleKey(30, 1, &dirty);
+    try std.testing.expect(!c.help_open);
+    c.handleKey(30, 0, &dirty);
+    // A click closes it too.
+    c.handleKey(42, 1, &dirty);
+    c.handleKey(59, 1, &dirty);
+    c.handleKey(59, 0, &dirty);
+    c.handleKey(42, 0, &dirty);
+    try std.testing.expect(c.help_open);
+    c.handleButton(evdev.BTN_LEFT, true, &dirty);
+    try std.testing.expect(!c.help_open);
+}
+
+test "right click and Ctrl+Shift+C copy the selection, Ctrl+Shift+V pastes it" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    var dirty = false;
+    try useShiftCtrlKeymap(c);
+    defer c.keymap.deinit();
     c.stream.nextSlice("copy me\r\n");
     c.pointer_x = 0;
     c.pointer_y = 0;

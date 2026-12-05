@@ -94,7 +94,8 @@ act like a VT100.
 Drag with the left button to select; the text is copied when you let go. Ctrl+Shift+C or a right
 click copies the selection again, and Ctrl+Shift+V, Shift+Insert or a middle click pastes. Each
 console has its own buffer, so nothing carries over to another tty. Hold Shift to select while a
-program is using the mouse.
+program is using the mouse. Shift+F1 shows a box listing the console's keys (any key closes it);
+`{help}` in `status-left` or `status-right` adds a reminder of it to the status bar.
 
 ## Status bar
 

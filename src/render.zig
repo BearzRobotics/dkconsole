@@ -324,6 +324,18 @@ pub const Renderer = struct {
         }
     }
 
+    /// A box of text lines at cell (`col`, `row`) of the grid whose top-left pixel is (`origin_x`, `origin_y`),
+    /// `cols` cells wide with a cell of space on each side: `bg` for the box and `fg` for the text. A line
+    /// that does not fit is cut off.
+    pub fn drawPanel(self: *const Renderer, buf: *const drm.Buffer, origin_x: u32, origin_y: u32, col: u32, row: u32, cols: u32, lines: []const []const u8, fg: u32, bg: u32) void {
+        const x = origin_x + col * self.cell_w;
+        // One line of space above and below.
+        fill(buf, x, origin_y + row * self.cell_h, cols * self.cell_w, (@as(u32, @intCast(lines.len)) + 2) * self.cell_h, bg);
+        for (lines, 0..) |line, i| {
+            self.drawText(buf, origin_x, origin_y + (row + 1 + @as(u32, @intCast(i))) * self.cell_h, col + 1, cols -| 2, line, fg, bg);
+        }
+    }
+
     pub fn drawMargins(self: *const Renderer, buf: *const drm.Buffer, origin_y: u32, rows: u32, bg: u32) void {
         fill(buf, 0, 0, buf.width, origin_y, bg);
         const below = origin_y + rows * self.cell_h;

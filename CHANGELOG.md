@@ -20,6 +20,8 @@
 - **Copy and paste:** Ctrl+Shift+C copies the selection, Ctrl+Shift+V pastes, and a right click
   copies it after a left-button drag (a drag still copies on release; middle click and Shift+Insert
   still paste). The buffer is per console.
+- **Key help:** Shift+F1 shows the console's keys in a box; any key closes it. `{help}` in the
+  status bar templates adds a reminder.
 
 - `zig build` installs dinit services `dktty1` to `dktty9` and systemd units `dktty1.service`
   to `dktty9.service` (`-Ddinit-dir`, `-Dsystemd-dir`). None is enabled; the distribution picks the VTs.
