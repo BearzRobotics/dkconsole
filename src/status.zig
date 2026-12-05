@@ -114,7 +114,7 @@ fn expandTo(w: *std.Io.Writer, template: []const u8, f: Fields) !void {
         } else if (std.mem.eql(u8, name, "vt")) {
             try w.print("{d}", .{f.vt});
         } else if (std.mem.eql(u8, name, "help")) {
-            try w.writeAll("Shift+F1: help");
+            try w.writeAll("Shift+F1 or Ctrl+Alt+H: help");
         } else if (std.mem.eql(u8, name, "date")) {
             try writeDate(w, f);
         } else if (std.mem.eql(u8, name, "time")) {
@@ -159,7 +159,7 @@ test "fields fill in" {
 
 test "{help} reminds of the help key" {
     var buf: [64]u8 = undefined;
-    try testing.expectEqualStrings("Shift+F1: help  13:07", expand(&buf, "{help}  {time}", sample));
+    try testing.expectEqualStrings("Shift+F1 or Ctrl+Alt+H: help  13:07", expand(&buf, "{help}  {time}", sample));
 }
 
 test "12-hour clock" {

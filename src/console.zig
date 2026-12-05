@@ -124,7 +124,7 @@ const help_lines = [_][]const u8{
     "Right click, Ctrl+Shift+C copy the selection",
     "Ctrl+Shift+V, Shift+Ins   paste (middle click too)",
     "Ctrl+Alt+F1 to F12        switch to another tty",
-    "Shift+F1                  this help (any key closes)",
+    "Shift+F1, Ctrl+Alt+H      this help (any key closes)",
     "Shift+F2                  blank the screen (any key wakes)",
     "Print Screen / Shift+F3   save a screenshot (PNG)",
     "",
@@ -1508,8 +1508,8 @@ pub const Console = struct {
         if (cursor) |c| self.markRow(c.y);
         self.last_cursor = if (cursor) |c| .{ .x = c.x, .y = c.y } else null;
         self.markPointerRows();
-        // A picture is drawn over the cells, so while there are any (or were just now) everything is redrawn.
-        if (self.images_shown or self.hasPlaceholderImages()) self.markAll();
+        // Pictures made of placeholder cells are drawn from the cells themselves.
+        if (self.hasPlaceholderImages()) self.markAll();
         self.state.clean();
 
         if (self.flip_pending) return; // keep the damage; the flip event brings us back
@@ -1526,17 +1526,20 @@ pub const Console = struct {
         } else if (dm.full) {
             self.renderer.drawMargins(buf, self.origin_y, self.rows, render.pack(self.state.colors.background));
             for (0..self.state.rows) |y| self.renderer.drawRow(buf, self.origin_x, self.origin_y, &self.state, y, cursor);
+            self.drawImages(buf, null);
         } else {
+            // A row redrawn from its cells loses the picture under it: paint it again, in that row only.
             for (dm.rows.items, 0..) |d, y| {
-                if (d and y < self.state.rows) self.renderer.drawRow(buf, self.origin_x, self.origin_y, &self.state, y, cursor);
+                if (d and y < self.state.rows) {
+                    self.renderer.drawRow(buf, self.origin_x, self.origin_y, &self.state, y, cursor);
+                    if (self.images_shown) self.drawImages(buf, y);
+                }
             }
         }
         dm.full = false;
         dm.bar = false;
         @memset(dm.rows.items, false);
-        // Every time, not only on a full redraw: the pointer may have passed over it.
         if (!self.blanked) {
-            self.drawImages(buf);
             self.drawStatusBar(buf);
             self.drawScrollbar(buf);
             if (self.help_open) self.drawHelp(buf);
@@ -1670,7 +1673,8 @@ pub const Console = struct {
             if (ev.action == .press and !isModifierKey(code)) self.setHelp(false, dirty);
             return;
         }
-        if (ev.action == .press and code == 59 and ev.shift and !ev.ctrl and !ev.alt) { // Shift+F1
+        // Shift+F1, or Ctrl+Alt+H for keyboards where Fn is needed for F1.
+        if (ev.action == .press and ((code == 59 and ev.shift and !ev.ctrl and !ev.alt) or (code == 35 and ev.ctrl and ev.alt and !ev.shift))) {
             self.setHelp(true, dirty);
             return;
         }
@@ -1828,7 +1832,7 @@ pub const Console = struct {
 
     /// Pictures the terminal was asked to show (the kitty graphics protocol: `icat`, `kitten icat`),
     /// above the text, in the order of their z-index. The grid's pixel rectangle clips them.
-    fn drawImages(self: *Console, buf: *const drm.Buffer) void {
+    fn drawImages(self: *Console, buf: *const drm.Buffer, only_row: ?usize) void {
         var list: [max_images]vt.RenderState.ImagePlacement = undefined;
         var n: usize = 0;
         var it = self.state.imagePlacementIterator();
@@ -1846,7 +1850,11 @@ pub const Console = struct {
             }
         }.less);
         const storage = &self.term.screens.active.kitty_images;
-        const clip: render.Clip = .{ .x = self.origin_x, .y = self.origin_y, .w = @as(u32, self.cols) * self.renderer.cell_w, .h = @as(u32, self.rows) * self.renderer.cell_h };
+        // With a row given, only that row's pixels are painted: the rest of the picture stays as it is.
+        const clip: render.Clip = if (only_row) |r|
+            .{ .x = self.origin_x, .y = self.origin_y + @as(u32, @intCast(r)) * self.renderer.cell_h, .w = @as(u32, self.cols) * self.renderer.cell_w, .h = self.renderer.cell_h }
+        else
+            .{ .x = self.origin_x, .y = self.origin_y, .w = @as(u32, self.cols) * self.renderer.cell_w, .h = @as(u32, self.rows) * self.renderer.cell_h };
         for (list[0..n]) |p| {
             const img = storage.imageById(p.image_id) orelse continue;
             const bytes = switch (img.data) {
@@ -1874,7 +1882,7 @@ pub const Console = struct {
         self.renderer.drawMargins(buf, self.origin_y, self.rows, render.pack(self.state.colors.background));
         const cursor = self.cursorToDraw();
         for (0..self.state.rows) |y| self.renderer.drawRow(buf, self.origin_x, self.origin_y, &self.state, y, cursor);
-        self.drawImages(buf);
+        self.drawImages(buf, null);
         self.drawStatusBar(buf);
         self.drawScrollbar(buf);
     }
@@ -2461,7 +2469,7 @@ test "kitty graphics: the support query is answered and a placed picture is draw
     defer a.free(bytes);
     @memset(bytes, 0);
     const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = 640 * 4, .size = bytes.len, .width = 640, .height = 400, .pixels = bytes };
-    c.drawImages(&buf);
+    c.drawImages(&buf, null);
     try std.testing.expect(c.images_shown);
     const x: u32 = @intCast(c.origin_x + @as(u32, @intCast(p.x)) * 8 + 1);
     const y: u32 = @intCast(c.origin_y + @as(u32, @intCast(p.y)) * 16 + 1);
@@ -2493,7 +2501,7 @@ test "kitty graphics: a PNG sent as it is (icat) is decoded and drawn" {
     defer a.free(bytes);
     @memset(bytes, 0);
     const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = 640 * 4, .size = bytes.len, .width = 640, .height = 400, .pixels = bytes };
-    c.drawImages(&buf);
+    c.drawImages(&buf, null);
     const x: u32 = @intCast(c.origin_x + @as(u32, @intCast(p.x)) * 8 + 1);
     const y: u32 = @intCast(c.origin_y + @as(u32, @intCast(p.y)) * 16 + 1);
     try std.testing.expectEqual(@as(u32, 0x0000FF), buf.row(y)[x]);

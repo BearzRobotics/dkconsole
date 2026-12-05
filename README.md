@@ -105,7 +105,7 @@ more of them. `dkconsole config tui` without sudo edits the user's own file, and
 Drag with the left button to select; the text is copied when you let go. Ctrl+Shift+C or a right
 click copies the selection again, and Ctrl+Shift+V, Shift+Insert or a middle click pastes. Each
 console has its own buffer, so nothing carries over to another tty. Hold Shift to select while a
-program is using the mouse. Shift+F1 shows a box listing the console's keys (any key closes it);
+program is using the mouse. Shift+F1 (or Ctrl+Alt+H) shows a box listing the console's keys (any key closes it);
 `{help}` in `status-left` or `status-right` adds a reminder of it to the status bar.
 
 ## Screenshots and pictures

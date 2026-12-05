@@ -16,6 +16,7 @@ const ini = @import("tomlcfg.zig");
 const sys = @import("sys.zig");
 const psf = @import("psf.zig");
 const fontscan = @import("fontscan.zig");
+const drm = @import("drm.zig");
 
 pub const Input = union(enum) {
     up,
@@ -90,12 +91,15 @@ pub const App = struct {
     quit: bool = false,
     /// Set after a change was written: the title says so, until the menu closes.
     saved: bool = false,
+    /// Called to draw the screen while a slow step runs.
+    redraw: ?*const fn (*App) void = null,
     /// Mistakes found in the file when leaving; the menu waits for the answer.
     audit_open: bool = false,
     audit_buf: [2048]u8 = undefined,
     audit_len: usize = 0,
     /// The font chooser: every font found, narrowed by what is typed.
     picker_open: bool = false,
+    picker_kind: enum { font, mode, display } = .font,
     fonts: [][]u8 = &.{},
     pick_filter: [48]u8 = undefined,
     pick_filter_len: usize = 0,
@@ -140,20 +144,37 @@ pub const App = struct {
 
     // ---- the font chooser ------------------------------------------------------
 
-    fn openPicker(self: *App) void {
+    fn openPicker(self: *App, kind: @TypeOf(@as(App, undefined).picker_kind)) void {
         self.freeFonts();
+        self.picker_kind = kind;
         var list: std.ArrayList([]u8) = .empty;
-        // The first entry is the built-in font: an empty value.
+        // The first entry is the default: an empty value.
         list.append(self.allocator, self.allocator.dupe(u8, "") catch return) catch return;
-        for (psf.builtin_data) |b| list.append(self.allocator, self.allocator.dupe(u8, b.name) catch continue) catch {};
-        if (fontscan.scan(self.allocator)) |found| {
-            defer self.allocator.free(found);
-            for (found) |f| list.append(self.allocator, f) catch self.allocator.free(f);
-        } else |_| {}
+        if (kind == .font) {
+            for (psf.builtin_data) |b| list.append(self.allocator, self.allocator.dupe(u8, b.name) catch continue) catch {};
+            if (fontscan.scan(self.allocator)) |found| {
+                defer self.allocator.free(found);
+                for (found) |f| list.append(self.allocator, f) catch self.allocator.free(f);
+            } else |_| {}
+        } else self.listDisplays(kind == .mode, &list);
         self.fonts = list.toOwnedSlice(self.allocator) catch &.{};
         self.pick_filter_len = 0;
         self.pick_row = 0;
         self.picker_open = true;
+    }
+
+    /// The modes or connector names the display hardware reports (/dev/dri/card*).
+    fn listDisplays(self: *App, modes: bool, list: *std.ArrayList([]u8)) void {
+        var n: u32 = 0;
+        while (n < 8) : (n += 1) {
+            var pb: [32]u8 = undefined;
+            const card = std.fmt.bufPrintSentinel(&pb, "/dev/dri/card{d}", .{n}, 0) catch continue;
+            const fd = sys.open(card.ptr, sys.O_RDWR | sys.O_CLOEXEC);
+            if (fd < 0) continue;
+            defer _ = sys.close(fd);
+            var dev: drm.Device = .{ .fd = fd };
+            dev.listChoices(self.allocator, modes, list);
+        }
     }
 
     fn pickMatches(self: *const App, name: []const u8) bool {
@@ -294,6 +315,9 @@ pub const App = struct {
 
     fn apply(self: *App, value: ?[]const u8) void {
         const key = self.selected();
+        // Writing waits for the disk, which can take long on a busy machine: say so first.
+        self.say(false, "Saving {s} ...", .{key.name});
+        if (self.redraw) |f| f(self);
         var problem: configtool.Problem = .{};
         if (self.user and config.isLocked(&self.etc, key.name)) {
             self.say(true, "{s}: the administrator has locked this setting", .{key.name});
@@ -324,7 +348,9 @@ pub const App = struct {
     fn activate(self: *App) void {
         const key = self.selected();
         if (self.locked()) return self.say(true, "{s}: the administrator has locked this setting", .{key.name});
-        if (std.mem.eql(u8, key.name, "font")) return self.openPicker();
+        if (std.mem.eql(u8, key.name, "font")) return self.openPicker(.font);
+        if (std.mem.eql(u8, key.name, "mode")) return self.openPicker(.mode);
+        if (std.mem.eql(u8, key.name, "display")) return self.openPicker(.display);
         const now = self.current(key).text;
         if (key.kind == .boolean) {
             self.apply(if (std.mem.eql(u8, now, "true")) "false" else "true");
@@ -432,7 +458,11 @@ pub const App = struct {
 
     fn renderPicker(self: *const App, w: *std.Io.Writer, width: usize, height: usize) !void {
         try w.writeAll("\x1b[7m");
-        try padded(w, " Choose a font   (PSF and monospace TrueType found on this system)", width);
+        try padded(w, switch (self.picker_kind) {
+            .font => " Choose a font   (PSF and monospace TrueType found on this system)",
+            .mode => " Choose a display mode   (what the connected display reports)",
+            .display => " Choose a display   (the connected ones)",
+        }, width);
         try w.print("\x1b[0m\r\n Search: {s}_\r\n\r\n", .{self.pick_filter[0..self.pick_filter_len]});
         const list_h = height - 6;
         const count = self.pickCount();
@@ -447,15 +477,15 @@ pub const App = struct {
             const sel = i == self.pick_row;
             if (sel) try w.writeAll("\x1b[7m");
             try w.writeAll(if (sel) "> " else "  ");
-            const label = if (name.len == 0) "(the built-in font)" else name;
+            const label = if (name.len == 0) (if (self.picker_kind == .font) "(the built-in font)" else "(the default)") else name;
             try padded(w, label[0..@min(label.len, width - 3)], width - 2);
             if (sel) try w.writeAll("\x1b[0m");
             try w.writeAll("\r\n");
         }
         if (count == 0) try w.writeAll("  nothing matches\r\n");
-        try w.print("\x1b[{d};1H\x1b[2m {d} of {d} fonts\x1b[0m", .{ height - 1, count, self.fonts.len });
+        try w.print("\x1b[{d};1H\x1b[2m {d} of {d}\x1b[0m", .{ height - 1, count, self.fonts.len });
         try w.print("\x1b[{d};1H\x1b[7m", .{height});
-        try padded(w, " type: search   Up/Down: move   Enter: use this font   Esc: cancel", width);
+        try padded(w, " type: search   Up/Down: move   Enter: use this   Esc: cancel", width);
         try w.writeAll("\x1b[0m");
     }
 
@@ -468,7 +498,7 @@ pub const App = struct {
         if (self.picker_open) return self.renderPicker(w, width, height);
         // Title.
         try w.writeAll("\x1b[7m");
-        var title: [96]u8 = undefined;
+        var title: [512]u8 = undefined;
         const whose = if (self.user) "your" else "the system's";
         const t = if (self.vt == 0)
             std.fmt.bufPrint(&title, " dkconsole: {s} settings   {s}", .{ whose, self.path() }) catch ""
@@ -573,6 +603,14 @@ fn size() struct { cols: usize, rows: usize } {
     return .{ .cols = 80, .rows = 24 };
 }
 
+fn drawNow(app: *App) void {
+    var out: [16384]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&out);
+    const sz = size();
+    app.render(&w, sz.cols, sz.rows) catch {};
+    sys.writeAllFd(1, w.buffered()) catch {};
+}
+
 pub fn run(allocator: std.mem.Allocator, vt: u32, user_flag: bool) u8 {
     // Without root only the user's own file can be changed.
     const user = user_flag or sys.geteuid() != 0;
@@ -603,6 +641,7 @@ pub fn run(allocator: std.mem.Allocator, vt: u32, user_flag: bool) u8 {
 
     var app = App.init(allocator, vt, user);
     defer app.deinit();
+    app.redraw = &drawNow;
     var out: [16384]u8 = undefined;
     var inbuf: [64]u8 = undefined;
     while (!app.quit) {
@@ -743,13 +782,13 @@ test "the font chooser narrows by what is typed, and leaving checks the file" {
 test "typing a value is edited in place, and Escape drops it" {
     var app: App = .{ .allocator = testing.allocator, .vt = 0, .etc = ini.Document.init(testing.allocator), .defaults = ini.Document.init(testing.allocator) };
     defer app.deinit();
-    app.group = 0; // Display: mode, a free-text setting
+    app.group = 5; // Terminal: term, a free-text setting
     app.row = 0;
     app.handle(.enter);
     try testing.expect(app.editing);
     for ("1920x1080") |c| app.handle(.{ .char = c });
     app.handle(.backspace);
-    try testing.expectEqualStrings("1920x108", app.buf[0..app.len]);
+    try testing.expectEqualStrings("xterm-256color1920x108", app.buf[0..app.len]);
     app.handle(.esc);
     try testing.expect(!app.editing);
     try testing.expect(!app.quit);

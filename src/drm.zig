@@ -416,6 +416,36 @@ pub const Device = struct {
     }
 
     /// One line per connector and mode, for the log and `dkconsole report`.
+    /// The connected displays' names (`modes` false) or the modes they offer, as WxH@R, without
+    /// repeats. Reading needs no master, so it works while a console is using the card.
+    pub fn listChoices(self: *Device, allocator: std.mem.Allocator, modes: bool, out: *std.ArrayList([]u8)) void {
+        const res = self.readResources(allocator) catch return;
+        defer res.deinit(allocator);
+        for (res.connectors[0..res.connector_count]) |cid| {
+            const conn = self.readConnector(allocator, cid) orelse continue;
+            defer conn.deinit(allocator);
+            if (conn.info.connection != DRM_MODE_CONNECTED) continue;
+            if (!modes) {
+                var nb: [32]u8 = undefined;
+                const name = connectorName(&nb, conn.info.connector_type, conn.info.connector_type_id);
+                addUnique(allocator, out, name);
+                continue;
+            }
+            for (conn.modes[0..conn.mode_count]) |m| {
+                if (m.flags & DRM_MODE_FLAG_INTERLACE != 0) continue;
+                var mb: [32]u8 = undefined;
+                const text = std.fmt.bufPrint(&mb, "{d}x{d}@{d}", .{ m.hdisplay, m.vdisplay, m.vrefresh }) catch continue;
+                addUnique(allocator, out, text);
+            }
+        }
+    }
+
+    fn addUnique(allocator: std.mem.Allocator, out: *std.ArrayList([]u8), text: []const u8) void {
+        for (out.items) |t| if (std.mem.eql(u8, t, text)) return;
+        const copy = allocator.dupe(u8, text) catch return;
+        out.append(allocator, copy) catch allocator.free(copy);
+    }
+
     pub fn describe(self: *Device, allocator: std.mem.Allocator, w: *std.Io.Writer) !void {
         var db: [96]u8 = undefined;
         try w.print("driver {s}\n", .{self.driver(&db)});

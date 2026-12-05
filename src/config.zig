@@ -49,7 +49,7 @@ pub const keys = [_]Key{
     .{ .name = "issue-file", .kind = .string, .default = "/etc/issue" },
     // A line of text at the top or bottom of the screen, outside the terminal's rows.
     .{ .name = "status-bar", .kind = .string, .default = "off", .choices = &.{ "off", "top", "bottom" } },
-    .{ .name = "status-left", .kind = .string, .default = "{host}  tty{vt}" },
+    .{ .name = "status-left", .kind = .string, .default = "{host}  tty{vt}  {help}" },
     .{ .name = "status-right", .kind = .string, .default = "{date}  {time}" },
     .{ .name = "clock-24h", .kind = .boolean, .default = "true" },
     .{ .name = "clock-seconds", .kind = .boolean, .default = "false" },
