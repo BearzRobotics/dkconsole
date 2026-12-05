@@ -10,6 +10,7 @@ const ini = @import("tomlcfg.zig");
 const config = @import("config.zig");
 const psf = @import("psf.zig");
 const fontscan = @import("fontscan.zig");
+const terminfo = @import("terminfo.zig");
 const ttf = @import("ttf.zig");
 const sys = @import("sys.zig");
 
@@ -169,7 +170,9 @@ fn unknownKey(name: []const u8) u8 {
 /// load, as SPEC.md 5.11 requires.
 fn deepCheck(allocator: std.mem.Allocator, key: *const config.Key, value: []const u8) ?[]const u8 {
     if (config.check(key, value)) |why| return why;
-    if (std.mem.eql(u8, key.name, "font")) {
+    if (std.mem.eql(u8, key.name, "term")) {
+        if (!terminfo.exists(value)) return "no terminfo entry with that name on this system";
+    } else if (std.mem.eql(u8, key.name, "font")) {
         if (value.len > 0 and !fontLoads(allocator, value)) return "font file not found, or not a PSF or TrueType font";
     } else if (std.mem.eql(u8, key.name, "fallback-fonts")) {
         var it = std.mem.tokenizeAny(u8, value, ", ");

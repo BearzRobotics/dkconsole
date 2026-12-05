@@ -299,6 +299,28 @@ pub const Renderer = struct {
     }
 
     /// Everything outside the grid: the margins above and below it.
+    /// One line of text outside the grid, on pixel row `py`: `left` from the
+    /// first of `cols` cells (starting at `origin_x`), `right` ending at the
+    /// last, and the whole width of the screen in `bg`. Text that does not fit
+    /// is cut off, `left` first.
+    pub fn drawBar(self: *const Renderer, buf: *const drm.Buffer, origin_x: u32, py: u32, cols: u32, left: []const u8, right: []const u8, fg: u32, bg: u32) void {
+        fill(buf, 0, py, buf.width, self.cell_h, bg);
+        const right_cells = @min(cols, cellCount(right));
+        const right_at = cols - right_cells;
+        self.drawText(buf, origin_x, py, 0, if (right_cells == 0) cols else right_at -| 1, left, fg, bg);
+        self.drawText(buf, origin_x, py, right_at, right_cells, right, fg, bg);
+    }
+
+    /// `text` in single cells from column `first`, at most `room` of them.
+    fn drawText(self: *const Renderer, buf: *const drm.Buffer, origin_x: u32, py: u32, first: u32, room: u32, text: []const u8, fg: u32, bg: u32) void {
+        var i: usize = 0;
+        var n: u32 = 0;
+        while (i < text.len and n < room) : (n += 1) {
+            const cp = nextCodepoint(text, &i);
+            self.drawCell(buf, origin_x + (first + n) * self.cell_w, py, cp, 1, fg, bg, .{});
+        }
+    }
+
     pub fn drawMargins(self: *const Renderer, buf: *const drm.Buffer, origin_y: u32, rows: u32, bg: u32) void {
         fill(buf, 0, 0, buf.width, origin_y, bg);
         const below = origin_y + rows * self.cell_h;
@@ -329,6 +351,32 @@ const pointer_rows = [pointer_h]u16{
 };
 
 /// Draw the pointer with its tip at (x, y).
+/// The next code point of `text` at `i.*`, moving `i` past it; a byte that
+/// is not valid UTF-8 comes out as `?`.
+fn nextCodepoint(text: []const u8, i: *usize) u21 {
+    const len = std.unicode.utf8ByteSequenceLength(text[i.*]) catch {
+        i.* += 1;
+        return '?';
+    };
+    if (i.* + len > text.len) {
+        i.* = text.len;
+        return '?';
+    }
+    const cp = std.unicode.utf8Decode(text[i.*..][0..len]) catch {
+        i.* += 1;
+        return '?';
+    };
+    i.* += len;
+    return cp;
+}
+
+fn cellCount(text: []const u8) u32 {
+    var i: usize = 0;
+    var n: u32 = 0;
+    while (i < text.len) : (n += 1) _ = nextCodepoint(text, &i);
+    return n;
+}
+
 pub fn drawPointer(buf: *const drm.Buffer, x: u32, y: u32) void {
     for (pointer_rows, 0..) |bits, j| {
         const yy = y + @as(u32, @intCast(j));

@@ -20,6 +20,9 @@ const psf = @import("psf.zig");
 const ttf = @import("ttf.zig");
 const render = @import("render.zig");
 const sys = @import("sys.zig");
+const terminfo = @import("terminfo.zig");
+const keycompat = @import("keycompat.zig");
+const status = @import("status.zig");
 const vtmod = @import("vt.zig");
 
 const log = std.log.scoped(.console);
@@ -34,6 +37,19 @@ fn nowSeconds() i64 {
     var ts: Timespec = undefined;
     _ = clock_gettime(1, &ts); // CLOCK_MONOTONIC
     return ts.sec;
+}
+
+/// `fmt` printed into `buf` as a null-terminated environment string, or null if it does not fit.
+fn envLine(buf: []u8, comptime fmt: []const u8, args: anytype) ?[:0]const u8 {
+    const text = std.fmt.bufPrint(buf, fmt ++ "\x00", args) catch return null;
+    return text[0 .. text.len - 1 :0];
+}
+
+/// Wall-clock milliseconds since the epoch (what the bar's clock follows).
+fn wallMs() i64 {
+    var ts: Timespec = undefined;
+    _ = clock_gettime(0, &ts);
+    return ts.sec * 1000 + @divTrunc(ts.nsec, 1_000_000);
 }
 
 fn nowMs() i64 {
@@ -220,6 +236,12 @@ pub const Console = struct {
     rows: u16 = 24,
     origin_x: u32 = 0,
     origin_y: u32 = 0,
+    /// Pixel row of the status bar, when there is one: it is outside the `rows` of the terminal.
+    bar_y: ?u32 = null,
+    /// The wall-clock minute the bar was last redrawn for.
+    bar_minute: i64 = -1,
+    /// Which TERM's key codes the login expects.
+    key_profile: keycompat.Profile = .xterm,
     scheme: termcore.schemes.Scheme = undefined,
 
     // terminal
@@ -544,16 +566,50 @@ pub const Console = struct {
         };
 
         const cols = self.out.width() / self.renderer.cell_w;
-        const rows = self.out.height() / self.renderer.cell_h;
+        const total_rows: u32 = @max(1, @min(self.out.height() / self.renderer.cell_h, 1000));
+        // The status bar takes one row from the terminal; a screen too small to spare one has none.
+        const bar_rows: u32 = if (self.barMode() != .off and total_rows > min_rows) 1 else 0;
         self.cols = @intCast(@max(2, @min(cols, 1000)));
-        self.rows = @intCast(@max(1, @min(rows, 1000)));
+        self.rows = @intCast(total_rows - bar_rows);
         self.origin_x = (self.out.width() - @as(u32, self.cols) * self.renderer.cell_w) / 2;
-        self.origin_y = (self.out.height() - @as(u32, self.rows) * self.renderer.cell_h) / 2;
+        const base_y = (self.out.height() - (total_rows * self.renderer.cell_h)) / 2;
+        const top = self.barMode() == .top;
+        self.origin_y = base_y + if (bar_rows == 1 and top) self.renderer.cell_h else 0;
+        self.bar_y = if (bar_rows == 0) null else if (top) base_y else base_y + @as(u32, self.rows) * self.renderer.cell_h;
         log.info("layout: {s} font, cell {d}x{d}, {d} columns x {d} rows, margin {d},{d}", .{
             if (main_face) "TrueType" else "PSF", self.renderer.cell_w, self.renderer.cell_h,
             self.cols,                            self.rows,            self.origin_x,
             self.origin_y,
         });
+    }
+
+    const BarMode = enum { off, top, bottom };
+
+    fn barMode(self: *const Console) BarMode {
+        return std.meta.stringToEnum(BarMode, self.settings.status_bar) orelse .off;
+    }
+
+    /// Draws the status bar into `buf`.
+    fn drawStatusBar(self: *Console, buf: *const drm.Buffer) void {
+        const y = self.bar_y orelse return;
+        var host: [65]u8 = undefined;
+        const fields = status.now(&host, self.vt_num, self.settings.clock_24h);
+        var left_buf: [256]u8 = undefined;
+        var right_buf: [256]u8 = undefined;
+        const left = status.expand(&left_buf, self.settings.status_left, fields);
+        const right = status.expand(&right_buf, self.settings.status_right, fields);
+        // The terminal's colours, swapped: the bar reads as a title line.
+        self.renderer.drawBar(buf, self.origin_x, y, self.cols, left, right, render.pack(self.state.colors.background), render.pack(self.state.colors.foreground));
+    }
+
+    /// The minute changed since the bar was drawn: draw it again.
+    fn barDue(self: *Console) bool {
+        if (!self.have_display or self.bar_y == null) return false;
+        const minute = @divFloor(wallMs(), 60_000);
+        if (minute == self.bar_minute) return false;
+        self.bar_minute = minute;
+        self.markAll();
+        return true;
     }
 
     /// Input devices, the keymap and frame buffers: what only the visible VT
@@ -855,11 +911,26 @@ pub const Console = struct {
             return self.loginFailed();
         };
         var failure: c_int = 0;
+        // TERM names the terminfo entry programs read our capabilities from; one this
+        // system lacks falls back to a name it has. COLORTERM is left out when empty.
+        const term = terminfo.choose(self.settings.term);
+        if (!std.mem.eql(u8, term, self.settings.term)) log.warn("term {s} has no terminfo entry here; using {s}", .{ self.settings.term, term });
+        self.key_profile = keycompat.profileFor(term);
+        var term_buf: [80]u8 = undefined;
+        var colorterm_buf: [40]u8 = undefined;
+        var env_buf: [2][:0]const u8 = undefined;
+        var env_len: usize = 0;
+        env_buf[env_len] = envLine(&term_buf, "TERM={s}", .{term}) orelse "TERM=xterm-256color";
+        env_len += 1;
+        if (self.settings.colorterm.len > 0) {
+            env_buf[env_len] = envLine(&colorterm_buf, "COLORTERM={s}", .{self.settings.colorterm}) orelse "COLORTERM=truecolor";
+            env_len += 1;
+        }
         self.pty = Pty.spawn(a, .{
             .failure_errno = &failure,
             .path = path,
             .argv = &.{"login"},
-            .env = &.{ "TERM=xterm-256color", "COLORTERM=truecolor" },
+            .env = env_buf[0..env_len],
             .size = self.ptySize(),
         }) catch |e| {
             log.warn("cannot start {s}: {s} (errno {d})", .{ path, @errorName(e), failure });
@@ -1000,6 +1071,7 @@ pub const Console = struct {
             if (self.quit) break;
             if (self.expireRenderHold(nowMs())) dirty = true;
             if (self.cursor_blink_due(now)) dirty = true;
+            if (self.barDue()) dirty = true;
             if (dirty) self.draw(now);
         }
     }
@@ -1019,6 +1091,11 @@ pub const Console = struct {
         var ms: i64 = -1;
         if (self.have_display and self.settings.cursor_blink) {
             ms = if (ms < 0) 500 else @min(ms, 500);
+        }
+        // The status bar shows the time to the minute: wake when it changes, and only while it is on screen.
+        if (self.have_display and self.bar_y != null) {
+            const left = 60_000 - @mod(wallMs(), 60_000);
+            ms = if (ms < 0) left else @min(ms, left);
         }
         for ([_]?i64{ self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at }) |deadline| {
             const left = @max(0, (deadline orelse continue) - nowMs());
@@ -1072,6 +1149,8 @@ pub const Console = struct {
         defer a.free(old_font);
         const old_fallbacks = a.dupe(u8, self.settings.fallback_fonts) catch return;
         defer a.free(old_fallbacks);
+        const old_bar = a.dupe(u8, self.settings.status_bar) catch return;
+        defer a.free(old_bar);
         const old_size = self.settings.font_size;
         const old_scale = self.settings.scale;
         const old_mode = self.settings.mode;
@@ -1082,7 +1161,8 @@ pub const Console = struct {
         // Fonts and colours change on the next frame; `fallback` is read at start-up.
         const font_changed = !std.mem.eql(u8, old_font, self.settings.font) or
             !std.mem.eql(u8, old_fallbacks, self.settings.fallback_fonts) or
-            old_size != self.settings.font_size or old_scale != self.settings.scale;
+            old_size != self.settings.font_size or old_scale != self.settings.scale or
+            !std.mem.eql(u8, old_bar, self.settings.status_bar);
         if (font_changed) {
             if (self.have_display) {
                 self.buildLayout() catch |e| {
@@ -1177,6 +1257,8 @@ pub const Console = struct {
         }
         dm.full = false;
         @memset(dm.rows.items, false);
+        // Every time, not only on a full redraw: the pointer may have passed over it.
+        self.drawStatusBar(buf);
         if (self.pointer_visible) render.drawPointer(buf, @intCast(@max(0, self.pointer_x)), @intCast(@max(0, self.pointer_y)));
 
         if (self.dev.?.flip(&self.out, buf)) {
@@ -1314,7 +1396,7 @@ pub const Console = struct {
         var w: std.Io.Writer = .fixed(&buf);
         const opts = vt.input.KeyEncodeOptions.fromTerminal(&self.term);
         vt.input.encodeKey(&w, event, opts) catch return;
-        const out = w.buffered();
+        const out = keycompat.translate(self.key_profile, w.buffered());
         if (out.len > 0) self.send(&.{out});
         dirty.* = true;
     }
@@ -1618,6 +1700,34 @@ fn setTestOutput(c: *Console, w: u16, h: u16) void {
     c.out.mode.hdisplay = w;
     c.out.mode.vdisplay = h;
     c.out.mm_height = 0;
+}
+
+test "the status bar takes one row and sits outside the terminal" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 1920, 1080);
+    try c.buildLayout();
+    const rows = c.rows;
+    const origin = c.origin_y;
+    try std.testing.expect(c.bar_y == null);
+
+    c.settings.status_bar = "top";
+    try c.buildLayout();
+    try std.testing.expectEqual(rows - 1, c.rows);
+    try std.testing.expectEqual(c.bar_y.? + c.renderer.cell_h, c.origin_y);
+    try std.testing.expectEqual(origin, c.bar_y.?);
+
+    c.settings.status_bar = "bottom";
+    try c.buildLayout();
+    try std.testing.expectEqual(rows - 1, c.rows);
+    try std.testing.expectEqual(origin, c.origin_y);
+    try std.testing.expectEqual(c.origin_y + @as(u32, c.rows) * c.renderer.cell_h, c.bar_y.?);
+
+    // A screen with no row to spare has no bar.
+    c.settings.status_bar = "top";
+    setTestOutput(c, 640, 5 * 16);
+    try c.buildLayout();
+    try std.testing.expect(c.bar_y == null);
 }
 
 // The testing allocator reports leaks and double frees: what the console does

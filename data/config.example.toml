@@ -32,6 +32,31 @@ display = ""
 # The program that asks for the user name and password. Empty: the first of
 # /bin/login, /usr/bin/login, /sbin/login, /usr/sbin/login that exists.
 login-program = ""
+# TERM for the login: the terminfo entry programs read this console's capabilities
+# from. The emulator behaves like xterm (256 colours, truecolor, mouse, bracketed
+# paste), so xterm-256color is right. `xterm` also works, with fewer colours.
+# `linux` is the kernel console's entry: it hides truecolor, and programs then
+# assume the kernel console's own key codes and 16 colours. A name that has no
+# entry on this system falls back to xterm-256color, xterm, then linux, with a
+# warning in the log. Read when a login starts, so a change reaches the next login.
+term = "xterm-256color"
+# COLORTERM for the login: "truecolor" or "24bit" tell programs they may send
+# 24-bit colours; "" leaves the variable unset. Note that login clears all of
+# its environment but TERM, so this reaches the shell only if login keeps it
+# (login -p) or the session sets it again, for example in /etc/profile.d.
+colorterm = "truecolor"
+# A line of text on the top or bottom row of the screen, outside the terminal's
+# rows (programs see one row fewer): off, top or bottom. It follows the terminal's
+# colours, swapped, and is redrawn once a minute, only while its VT is on screen;
+# off, the console never wakes for it.
+status-bar = "off"
+# What the bar shows at its left and right ends. {host} is the host name, {vt}
+# the VT number, {date} is YYYY-MM-DD and {time} is HH:MM (see clock-24h). Anything
+# else is shown as written; each is cut off at 200 bytes.
+status-left = "{host}  tty{vt}"
+status-right = "{date}  {time}"
+# {time} on a 24-hour clock, or false for 12-hour with AM/PM.
+clock-24h = true
 # The banner shown before each login. \n \l \s \r \m \v \o \d \t \u \U \S \S{VAR}
 # and \e are expanded; a missing file shows nothing. Empty turns the banner off.
 issue-file = "/etc/issue"

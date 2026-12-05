@@ -8,6 +8,7 @@ const termcore = @import("termcore");
 const toml = @import("toml");
 const ini = @import("tomlcfg.zig");
 const drm = @import("drm.zig");
+const terminfo = @import("terminfo.zig");
 
 pub const group = "console";
 
@@ -36,7 +37,15 @@ pub const keys = [_]Key{
     .{ .name = "mode", .kind = .string, .default = "" },
     .{ .name = "display", .kind = .string, .default = "" },
     .{ .name = "login-program", .kind = .string, .default = "" },
+    // Environment of the login; read when a login starts, so a change reaches the next one.
+    .{ .name = "term", .kind = .string, .default = "xterm-256color" },
+    .{ .name = "colorterm", .kind = .string, .default = "truecolor", .choices = &.{ "truecolor", "24bit", "" } },
     .{ .name = "issue-file", .kind = .string, .default = "/etc/issue" },
+    // A line of text at the top or bottom of the screen, outside the terminal's rows.
+    .{ .name = "status-bar", .kind = .string, .default = "off", .choices = &.{ "off", "top", "bottom" } },
+    .{ .name = "status-left", .kind = .string, .default = "{host}  tty{vt}" },
+    .{ .name = "status-right", .kind = .string, .default = "{date}  {time}" },
+    .{ .name = "clock-24h", .kind = .boolean, .default = "true" },
     // `color-scheme`, `cursor-style`, `scrollback-lines` and `osc52` are the
     // terminal settings DKTerm shares; see `Settings.resolve`.
     .{ .name = "color-scheme", .alias = "colors", .kind = .string, .default = "campbell", .choices = &color_schemes },
@@ -87,6 +96,8 @@ pub fn check(key: *const Key, value: []const u8) ?[]const u8 {
             if (std.mem.eql(u8, key.name, "mode") and drm.ModeRequest.parse(value) == null) return "expected WIDTHxHEIGHT or WIDTHxHEIGHT@HZ";
             if (std.mem.eql(u8, key.name, "fallback") and (value.len == 0 or value[0] != '/')) return "must be a command starting with an absolute path";
             if (std.mem.eql(u8, key.name, "login-program") and value.len > 0 and value[0] != '/') return "must be an absolute path";
+            if (std.mem.eql(u8, key.name, "term") and !terminfo.validName(value)) return "expected a terminal name such as xterm-256color or linux";
+            if ((std.mem.eql(u8, key.name, "status-left") or std.mem.eql(u8, key.name, "status-right")) and value.len > 200) return "too long (200 bytes at most)";
             if (std.mem.eql(u8, key.name, "display") and std.mem.indexOfAny(u8, value, " /\t") != null) return "expected a connector name such as HDMI-A-1";
             if (std.mem.eql(u8, key.name, "issue-file") and value.len > 0 and value[0] != '/') return "must be an absolute path";
             return null;
@@ -156,7 +167,13 @@ pub const Settings = struct {
     mode_text: []const u8,
     display: []const u8,
     login_program: []const u8,
+    term: []const u8,
+    colorterm: []const u8,
     issue_file: []const u8,
+    status_bar: []const u8,
+    status_left: []const u8,
+    status_right: []const u8,
+    clock_24h: bool,
     color_scheme: []const u8,
     cursor: termcore.options.CursorStyle,
     scrollback_lines: u32,
@@ -185,7 +202,13 @@ pub const Settings = struct {
             .mode_text = L.get(layers, vt, "mode"),
             .display = L.get(layers, vt, "display"),
             .login_program = L.get(layers, vt, "login-program"),
+            .term = L.get(layers, vt, "term"),
+            .colorterm = L.get(layers, vt, "colorterm"),
             .issue_file = L.get(layers, vt, "issue-file"),
+            .status_bar = L.get(layers, vt, "status-bar"),
+            .status_left = L.get(layers, vt, "status-left"),
+            .status_right = L.get(layers, vt, "status-right"),
+            .clock_24h = ini.parseBool(L.get(layers, vt, "clock-24h")) orelse true,
             // A name `check` has passed, so it is the one `shared` read.
             .color_scheme = L.get(layers, vt, "color-scheme"),
             .cursor = shared.cursor,
@@ -265,6 +288,33 @@ test "check explains refusals" {
     try testing.expect(check(find("colors").?, "campbell") == null);
     try testing.expect(check(find("colors").?, "x") != null);
     try testing.expect(check(find("cursor-blink").?, "true") == null);
+}
+
+test "term and colorterm: defaults, a bad name, and unsetting colorterm" {
+    const d = Settings.resolve(.{}, 1);
+    try testing.expectEqualStrings("xterm-256color", d.term);
+    try testing.expectEqualStrings("truecolor", d.colorterm);
+    var etc = try ini.Document.parse(testing.allocator, "[console]\nterm = \"linux\"\ncolorterm = \"\"\n[vt.2]\nterm = \"../x\"\n");
+    defer etc.deinit();
+    const s1 = Settings.resolve(.{ .etc = &etc }, 1);
+    try testing.expectEqualStrings("linux", s1.term);
+    try testing.expectEqualStrings("", s1.colorterm);
+    // A name that is not a terminfo name is skipped, not passed to the login.
+    try testing.expectEqualStrings("linux", Settings.resolve(.{ .etc = &etc }, 2).term);
+    try testing.expect(check(find("colorterm").?, "yes") != null);
+}
+
+test "status bar settings" {
+    const d = Settings.resolve(.{}, 1);
+    try testing.expectEqualStrings("off", d.status_bar);
+    try testing.expect(d.clock_24h);
+    var etc = try ini.Document.parse(testing.allocator, "[console]\nstatus-bar = \"top\"\nclock-24h = false\n[vt.2]\nstatus-bar = \"middle\"\n");
+    defer etc.deinit();
+    const s1 = Settings.resolve(.{ .etc = &etc }, 1);
+    try testing.expectEqualStrings("top", s1.status_bar);
+    try testing.expect(!s1.clock_24h);
+    // A choice that does not exist is skipped, so VT 2 gets the [console] value.
+    try testing.expectEqualStrings("top", Settings.resolve(.{ .etc = &etc }, 2).status_bar);
 }
 
 test "fallback expands the vt number" {

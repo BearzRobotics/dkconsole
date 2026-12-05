@@ -6,6 +6,7 @@
   tools.py type TEXT           type TEXT on the guest keyboard (\\n is Enter)
   tools.py png IN.ppm OUT.png  convert a screendump
   tools.py lit FILE            print how many pixels differ from the top-left pixel
+  tools.py band FILE Y0 Y1     percent of pixels in rows Y0..Y1-1 that differ from the background
   tools.py same A B            exit 0 if two screendumps are identical
 """
 import gzip, os, socket, stat, struct, sys, time, zlib
@@ -99,6 +100,29 @@ def lit(path):
     return sum(1 for i in range(0, len(px), 3) if px[i:i + 3] != bg)
 
 
+def band(path, y0, y1):
+    """Percent of the pixels in rows y0..y1-1 that differ from the terminal's
+    background: a status bar is drawn in the foreground colour, so a bar makes
+    this large and a bare row makes it small."""Percent of the pixels in rows y0..y1-1 that differ from the bottom-right
+    pixel, which is the terminal's background: a status bar is drawn in the
+    foreground colour, so a bar makes this large and a bare row makes it small."""
+    w, h, px = ppm(path)
+    # A negative y0 counts from the bottom, and a y1 of 0 or less is the bottom edge.
+    if y0 < 0:
+        y0 += h
+    if y1 <= 0:
+        y1 += h
+    # The terminal's background: the right-hand pixel of the middle row, never under a bar.
+    mid = (h // 2) * w * 3 + (w - 1) * 3
+    bg = px[mid:mid + 3]
+    total = lit_n = 0
+    for y in range(y0, min(y1, h)):
+        row = px[y * w * 3:(y + 1) * w * 3]
+        total += w
+        lit_n += sum(1 for i in range(0, len(row), 3) if row[i:i + 3] != bg)
+    return 100 * lit_n // max(1, total)
+
+
 def main():
     cmd, args = sys.argv[1], sys.argv[2:]
     if cmd == "cpio":
@@ -115,6 +139,8 @@ def main():
         png(*args)
     elif cmd == "lit":
         print(lit(args[0]))
+    elif cmd == "band":
+        print(band(args[0], int(args[1]), int(args[2])))
     elif cmd == "same":
         sys.exit(0 if open(args[0], "rb").read() == open(args[1], "rb").read() else 1)
     else:

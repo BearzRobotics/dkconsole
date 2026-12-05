@@ -65,6 +65,37 @@ defaults.
 DKTerm. `colors`, the earlier name of `color-scheme`, still works. `osc52` is `false` unless you
 set it, so only what you select with the mouse can be pasted.
 
+## TERM and COLORTERM
+
+The login gets `TERM=xterm-256color` and `COLORTERM=truecolor`, which describe the emulator
+(xterm-compatible: 256 colours, truecolor, mouse, bracketed paste). Keep them unless a program
+needs otherwise. `term` and `colorterm` change them, for every VT or one (`[vt.N]`), and apply to
+the next login. What each choice does:
+
+| `term` | Colours | Keys | Use it for |
+|--------|---------|------|------------|
+| `xterm-256color` (default), `xterm`, `xterm-color`, anything else | what the entry says | xterm's, unchanged | nearly everything |
+| `linux` | 16 | F1 to F5 and Home/End sent as the kernel console sends them (`ESC [ [ A` to `E`, `ESC [ 1 ~`, `ESC [ 4 ~`) | old programs and scripts that test for `linux` |
+| `screen*`, `tmux*` | what the entry says | Home/End as `ESC [ 1 ~` and `ESC [ 4 ~`; the rest xterm's | matching a multiplexer's own entry |
+
+`colorterm` is `truecolor`, `24bit`, or empty to leave `COLORTERM` unset. **`COLORTERM` does not
+reach the shell on its own:** dkconsole puts it in the environment of `login`, and `login` (BusyBox,
+shadow and util-linux, checked on FenrirOS) clears everything but `TERM` before it starts the shell.
+To have truecolor programs see it, set it where the session reads it: a file in `/etc/profile.d`
+(`export COLORTERM=truecolor`), `pam_env`, or a `login-program` wrapper that runs `login -p`. Limits: only these key differences are
+translated, and only for plain keys; a name is checked against the installed terminfo
+(`config set term` refuses one with no entry, and a login whose `term` has none falls back to
+`xterm-256color`, then `xterm`, then `linux`, with a warning in the log); the emulator is the same
+whatever `TERM` says, so `TERM=vt100` or `dumb` makes programs ask for less, not the console
+act like a VT100.
+
+## Status bar
+
+`status-bar = "top"` or `"bottom"` reserves one row for a line of text: host and VT on the left,
+date and time on the right by default (`status-left`, `status-right`, `clock-24h`). The terminal
+and the login's window size are one row smaller, so programs never write under it. It costs
+one wake-up a minute while its VT is on screen, and nothing otherwise. The default is off.
+
 ## Diagnostics
 
 ```

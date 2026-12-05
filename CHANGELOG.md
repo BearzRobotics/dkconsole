@@ -5,6 +5,11 @@
 - **Built-in font is Spleen** (BSD-2-Clause) at 16, 24, 32 and 64 pixels, replacing Terminus. The
   64-pixel size is chosen on very dense screens (a 14-inch 4K laptop gets it). `terminus-16`, `-24`
   and `-32` still select the built-in font of that height.
+- **`term` and `colorterm`** set the login's `TERM` and `COLORTERM` (defaults unchanged). The key
+  codes follow `TERM` for `linux`, `screen*` and `tmux*`; a `TERM` with no terminfo entry falls back,
+  with a warning. See "TERM and COLORTERM" in the README.
+- **Status bar:** `status-bar`, `status-left`, `status-right` and `clock-24h`: a row with host, VT,
+  date and time, off by default.
 
 - `zig build` installs dinit services `dktty1` to `dktty9` and systemd units `dktty1.service`
   to `dktty9.service` (`-Ddinit-dir`, `-Dsystemd-dir`). None is enabled; the distribution picks the VTs.

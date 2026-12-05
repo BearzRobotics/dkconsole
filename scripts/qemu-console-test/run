@@ -135,6 +135,31 @@ tests() {
     rss=$(grep -o 'VmRSS:[[:space:]]*[0-9]*' serial.log | tail -1 | grep -o '[0-9]*$')
     check "idle RSS ${rss:-?} kB is under 8192 kB" bash -c "[ '${rss:-99999}' -lt 8192 ]"
 
+    echo "== TERM"
+    # login clears the environment except TERM (BusyBox, shadow and util-linux alike), so
+    # COLORTERM, though dkconsole sets it, does not reach the shell and cannot be checked here.
+    $TOOLS type 'echo "ENV TERM=$TERM" > /dev/ttyS0\n'
+    check "the login gets the default TERM" wait_serial "ENV TERM=xterm-256color" 30
+
+    echo "== status bar, switched on and off while the console runs"
+    rows0=$(grep -o 'columns x [0-9]* rows' serial.log | tail -1 | grep -o '[0-9]*' | tail -1)
+    n0=$(count "columns x $rows0 rows")
+    $TOOLS type 'dkconsole config set status-bar top\n'
+    check "the terminal gives up one row for the bar" wait_count "columns x $((rows0 - 1)) rows" 1 30
+    settle 3; shot b1_top
+    check "the top row is the bar"                    bash -c "[ \$($TOOLS band $CACHE/b1_top.ppm 0 16) -gt 50 ]"
+    check "and the bottom row is not"                 bash -c "[ \$($TOOLS band $CACHE/b1_top.ppm -16 0) -lt 20 ]"
+    $TOOLS type 'stty size > /dev/ttyS0\n'
+    check "the shell sees one row fewer"              wait_serial "^$((rows0 - 1)) [0-9]*" 30
+    $TOOLS type 'dkconsole config set status-bar bottom\n'
+    settle 4; shot b2_bottom
+    check "the bottom row is the bar"                 bash -c "[ \$($TOOLS band $CACHE/b2_bottom.ppm -16 0) -gt 50 ]"
+    check "and the top row is not"                    bash -c "[ \$($TOOLS band $CACHE/b2_bottom.ppm 0 16) -lt 20 ]"
+    $TOOLS type 'dkconsole config set status-bar off\n'
+    check "turning it off gives the row back"         wait_count "columns x $rows0 rows" $((n0 + 1)) 30
+    settle 3; shot b3_off
+    check "and the bar is gone"                       bash -c "[ \$($TOOLS band $CACHE/b3_off.ppm -16 0) -lt 20 ]"
+
     if [ -f "$CACHE/initrd/etc/dkconsole/test.ttf" ]; then
         echo "== TrueType font, changed while the console runs"
         shot t0_psf
@@ -170,13 +195,21 @@ tests() {
     check "and the console still draws"           bash -c "! $TOOLS same '$CACHE/m2_before.ppm' '$CACHE/m2_after.ppm'"
     $TOOLS type 'dkconsole config set display ""; sleep 2\n'; settle 4
 
-    echo "== logout and a new login"
+    echo "== logout and a new login, with TERM=linux"
+    $TOOLS type "f=/etc/dkconsole/config.toml; echo '[vt.1]' >> \$f; echo 'term = \"linux\"' >> \$f; echo 'colorterm = \"\"' >> \$f\n"
+    settle 2
     $TOOLS type 'exit\n'
     check "logout was seen"                       wait_count 'tty1.*login ended; starting it again' 1 30
     check "a second login was started"            wait_count 'tty1.*login started' 2 30
     settle 3; $TOOLS type 'root\n'
     check "the next session logs in"              wait_count 'root login on' 2 60
     settle 4
+    $TOOLS type 'echo "ENV2 TERM=$TERM" > /dev/ttyS0\n'
+    check "the new login gets TERM=linux" wait_serial "ENV2 TERM=linux" 30
+    $TOOLS type 'cat -v > /dev/ttyS0\n'; settle 1
+    $TOOLS mon "sendkey home" "sendkey f1"; $TOOLS type '\n'; $TOOLS mon "sendkey ctrl-d"
+    check "TERM=linux gets the Linux console's Home and F1 codes" wait_serial '\^\[\[1~\^\[\[\[A' 30
+    settle 2
 
     echo "== VT switching"
     shot v1_tty1
