@@ -377,6 +377,35 @@ fn cellCount(text: []const u8) u32 {
     return n;
 }
 
+/// Where the thumb of a scroll bar goes in a track `track_h` pixels tall, for a
+/// history of `total` rows of which `len` are shown from row `offset`. Null when
+/// everything fits, so there is nothing to scroll.
+pub const Thumb = struct { y: u32, h: u32 };
+
+pub fn thumbFor(total: usize, offset: usize, len: usize, track_h: u32) ?Thumb {
+    if (total <= len or len == 0 or track_h == 0) return null;
+    // At least 8 pixels (or the whole track) so a long history leaves something to see.
+    const want: u64 = @as(u64, track_h) * len / total;
+    const h: u32 = @intCast(@min(@as(u64, track_h), @max(want, @min(track_h, 8))));
+    const max_offset = total - len;
+    const at: u64 = @as(u64, track_h - h) * @min(offset, max_offset) / max_offset;
+    return .{ .y = @intCast(at), .h = h };
+}
+
+/// The row of the history the top of the screen should show when the pointer is
+/// at `y` pixels down a track `track_h` tall, the middle of the thumb under it.
+pub fn rowAt(total: usize, len: usize, y: u32, track_h: u32) usize {
+    if (total <= len or track_h == 0) return 0;
+    const max_offset: u64 = total - len;
+    return @intCast(@min(max_offset, @as(u64, y) * max_offset / track_h));
+}
+
+/// A scroll bar: a faint track with a brighter thumb on it.
+pub fn drawScrollbar(buf: *const drm.Buffer, x: u32, y: u32, w: u32, h: u32, thumb: Thumb, track_color: u32, thumb_color: u32) void {
+    Renderer.fill(buf, x, y, w, h, track_color);
+    Renderer.fill(buf, x, y + thumb.y, w, thumb.h, thumb_color);
+}
+
 pub fn drawPointer(buf: *const drm.Buffer, x: u32, y: u32) void {
     for (pointer_rows, 0..) |bits, j| {
         const yy = y + @as(u32, @intCast(j));
@@ -401,6 +430,32 @@ pub fn drawPointer(buf: *const drm.Buffer, x: u32, y: u32) void {
 // ---- tests ---------------------------------------------------------------------
 
 const testing = std.testing;
+
+test "scroll bar thumb" {
+    // Nothing to scroll.
+    try testing.expect(thumbFor(24, 0, 24, 400) == null);
+    try testing.expect(thumbFor(10, 0, 24, 400) == null);
+    // 24 rows of 2424: a thumb 1% of the track, but never under 8 pixels.
+    const top = thumbFor(2424, 0, 24, 400).?;
+    try testing.expectEqual(@as(u32, 0), top.y);
+    try testing.expectEqual(@as(u32, 8), top.h);
+    // At the bottom the thumb ends at the end of the track.
+    const bottom = thumbFor(2424, 2400, 24, 400).?;
+    try testing.expectEqual(@as(u32, 400), bottom.y + bottom.h);
+    // Half the history shown: half the track, at the start.
+    const half = thumbFor(48, 0, 24, 400).?;
+    try testing.expectEqual(@as(u32, 200), half.h);
+    // An offset past the end is the end.
+    try testing.expectEqual(bottom.y, thumbFor(2424, 9999, 24, 400).?.y);
+}
+
+test "pointer position to history row" {
+    try testing.expectEqual(@as(usize, 0), rowAt(2424, 24, 0, 400));
+    try testing.expectEqual(@as(usize, 1200), rowAt(2424, 24, 200, 400));
+    try testing.expectEqual(@as(usize, 2400), rowAt(2424, 24, 400, 400));
+    try testing.expectEqual(@as(usize, 2400), rowAt(2424, 24, 9999, 400));
+    try testing.expectEqual(@as(usize, 0), rowAt(10, 24, 100, 400));
+}
 const termcore = @import("termcore");
 
 /// A buffer in ordinary memory, for drawing without a display.

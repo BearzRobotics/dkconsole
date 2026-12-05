@@ -72,6 +72,11 @@ cursor-style = "block"
 # Lines kept for Shift+PageUp; 0 keeps none. History is dropped a block at a
 # time, so the number kept can be a few hundred more or less.
 scrollback-lines = 2000
+# A strip at the right edge of the screen showing where it is in the scrollback:
+# off, auto (only while you are scrolled back; the default) or always. Click or drag
+# on it to jump. Shift+PageUp and PageDown, the mouse wheel and Shift+Home/End
+# scroll with it off as well. It covers the last half cell of the last column.
+scrollbar = "auto"
 # Blinking cursors blink only on the VT you are looking at. Off wakes the
 # machine less.
 cursor-blink = false

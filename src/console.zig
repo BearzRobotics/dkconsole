@@ -240,6 +240,10 @@ pub const Console = struct {
     bar_y: ?u32 = null,
     /// The wall-clock minute the bar was last redrawn for.
     bar_minute: i64 = -1,
+    /// The scroll bar was drawn the last time; when this changes the rows under it are redrawn.
+    sb_visible: bool = false,
+    /// The left button is held on the scroll bar: the pointer drags the viewport.
+    sb_dragging: bool = false,
     /// Which TERM's key codes the login expects.
     key_profile: keycompat.Profile = .xterm,
     scheme: termcore.schemes.Scheme = undefined,
@@ -600,6 +604,50 @@ pub const Console = struct {
         const right = status.expand(&right_buf, self.settings.status_right, fields);
         // The terminal's colours, swapped: the bar reads as a title line.
         self.renderer.drawBar(buf, self.origin_x, y, self.cols, left, right, render.pack(self.state.colors.background), render.pack(self.state.colors.foreground));
+    }
+
+    const ScrollbarMode = enum { off, auto, always };
+
+    /// The scroll bar's position in the history, or null while it is not shown: off, the
+    /// history fits the screen, or (auto) the screen is already at the bottom.
+    fn scrollbarState(self: *Console) ?@TypeOf(self.term.screens.active.pages.scrollbar()) {
+        const mode = std.meta.stringToEnum(ScrollbarMode, self.settings.scrollbar) orelse .auto;
+        if (mode == .off or !self.have_display) return null;
+        const sb = self.term.screens.active.pages.scrollbar();
+        if (sb.total <= sb.len) return null;
+        if (mode == .auto and sb.offset + sb.len >= sb.total) return null;
+        return sb;
+    }
+
+    /// Width of the strip, and so of the place where a click counts as on it.
+    fn scrollbarWidth(self: *const Console) u32 {
+        return @max(4, self.renderer.cell_w / 2);
+    }
+
+    fn drawScrollbar(self: *Console, buf: *const drm.Buffer) void {
+        const sb = self.scrollbarState() orelse return;
+        const h = @as(u32, self.rows) * self.renderer.cell_h;
+        const thumb = render.thumbFor(sb.total, sb.offset, sb.len, h) orelse return;
+        const w = self.scrollbarWidth();
+        const bg = render.pack(self.state.colors.background);
+        const fg = render.pack(self.state.colors.foreground);
+        render.drawScrollbar(buf, buf.width -| w, self.origin_y, w, h, thumb, render.mix(bg, fg, 70), render.mix(bg, fg, 210));
+    }
+
+    /// Whether (x, y) is on the scroll bar, which takes a wider strip to click on than it shows.
+    fn onScrollbar(self: *Console, x: i32, y: i32) bool {
+        if (self.scrollbarState() == null) return false;
+        const grid_top: i32 = @intCast(self.origin_y);
+        const grid_h: i32 = @intCast(@as(u32, self.rows) * self.renderer.cell_h);
+        return x >= @as(i32, @intCast(self.out.width())) - @as(i32, @intCast(self.scrollbarWidth() * 2)) and y >= grid_top and y < grid_top + grid_h;
+    }
+
+    /// Show the part of the history the pointer's height on the scroll bar stands for.
+    fn dragScrollbar(self: *Console) void {
+        const sb = self.scrollbarState() orelse return;
+        const h = @as(u32, self.rows) * self.renderer.cell_h;
+        const y: u32 = @intCast(@max(0, self.pointer_y - @as(i32, @intCast(self.origin_y))));
+        self.term.scrollViewport(.{ .row = render.rowAt(sb.total, sb.len, y, h) });
     }
 
     /// The minute changed since the bar was drawn: draw it again.
@@ -1227,6 +1275,12 @@ pub const Console = struct {
         _ = now;
         if (!self.have_display or self.hold_until != null) return;
         self.state.update(self.allocator, &self.term) catch return;
+        // The strip covers cells: when it appears or goes, redraw them.
+        const sb_now = self.scrollbarState() != null;
+        if (sb_now != self.sb_visible) {
+            self.sb_visible = sb_now;
+            self.markAll();
+        }
 
         // What the renderer says changed, plus the cursor's old and new rows.
         if (self.state.dirty != .false) {
@@ -1260,6 +1314,7 @@ pub const Console = struct {
         @memset(dm.rows.items, false);
         // Every time, not only on a full redraw: the pointer may have passed over it.
         self.drawStatusBar(buf);
+        self.drawScrollbar(buf);
         if (self.pointer_visible) render.drawPointer(buf, @intCast(@max(0, self.pointer_x)), @intCast(@max(0, self.pointer_y)));
 
         if (self.dev.?.flip(&self.out, buf)) {
@@ -1371,6 +1426,16 @@ pub const Console = struct {
                     dirty.* = true;
                     return;
                 },
+                102 => { // Shift+Home: the oldest line kept
+                    self.term.scrollViewport(.top);
+                    dirty.* = true;
+                    return;
+                },
+                107 => { // Shift+End: back to the newest
+                    self.term.scrollViewport(.bottom);
+                    dirty.* = true;
+                    return;
+                },
                 110 => { // Shift+Insert
                     if (ev.action == .press) self.pasteText(self.primary.items);
                     return;
@@ -1468,6 +1533,7 @@ pub const Console = struct {
 
     fn pointerMoved(self: *Console, dirty: *bool) void {
         dirty.* = true;
+        if (self.sb_dragging) return self.dragScrollbar();
         const shift = self.decoder.shiftHeld();
         if (self.term.flags.mouse_event != .none and !shift) {
             if (self.term.flags.mouse_event == .any or (self.term.flags.mouse_event == .button and self.selecting))
@@ -1490,6 +1556,18 @@ pub const Console = struct {
             evdev.BTN_MIDDLE => .middle,
             else => return,
         };
+        // The scroll bar takes the left button before a program's mouse reporting or a selection does.
+        if (button == .left) {
+            if (!pressed and self.sb_dragging) {
+                self.sb_dragging = false;
+                return;
+            }
+            if (pressed and self.onScrollbar(self.pointer_x, self.pointer_y)) {
+                self.sb_dragging = true;
+                self.dragScrollbar();
+                return;
+            }
+        }
         const shift = self.decoder.shiftHeld();
         if (self.term.flags.mouse_event != .none and !shift) {
             self.selecting = pressed;
@@ -1729,6 +1807,48 @@ test "the status bar takes one row and sits outside the terminal" {
     setTestOutput(c, 640, 5 * 16);
     try c.buildLayout();
     try std.testing.expect(c.bar_y == null);
+}
+
+test "the scroll bar shows while scrolled back, and dragging it moves the viewport" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 1024, 768);
+    c.have_display = true;
+    try c.buildLayout();
+    c.resizeTerminal();
+    try printLines(c, 200);
+    // At the bottom (the default mode, auto): nothing to show.
+    try std.testing.expect(c.scrollbarState() == null);
+    c.term.scrollViewport(.{ .delta = -50 });
+    const sb = c.scrollbarState().?;
+    try std.testing.expect(sb.total > sb.len and sb.offset + sb.len < sb.total);
+
+    // Off hides it; always shows it even at the bottom.
+    c.settings.scrollbar = "off";
+    try std.testing.expect(c.scrollbarState() == null);
+    c.settings.scrollbar = "always";
+    c.term.scrollViewport(.bottom);
+    try std.testing.expect(c.scrollbarState() != null);
+    c.settings.scrollbar = "auto";
+    c.term.scrollViewport(.{ .delta = -50 });
+
+    // A press on the strip at the top of the track goes to the top of the history.
+    c.pointer_x = @intCast(c.out.width() - 2);
+    c.pointer_y = @intCast(c.origin_y);
+    try std.testing.expect(c.onScrollbar(c.pointer_x, c.pointer_y));
+    var dirty = false;
+    c.handleButton(evdev.BTN_LEFT, true, &dirty);
+    try std.testing.expect(c.sb_dragging);
+    try std.testing.expectEqual(@as(usize, 0), c.term.screens.active.pages.scrollbar().offset);
+    // Dragging to the bottom of the track goes to the newest lines.
+    c.pointer_y = @intCast(c.origin_y + @as(u32, c.rows) * c.renderer.cell_h - 1);
+    c.pointerMoved(&dirty);
+    const end = c.term.screens.active.pages.scrollbar();
+    try std.testing.expect(end.offset + end.len >= end.total -| 1);
+    c.handleButton(evdev.BTN_LEFT, false, &dirty);
+    try std.testing.expect(!c.sb_dragging);
+    // Away from the strip a press is not the scroll bar's.
+    try std.testing.expect(!c.onScrollbar(10, @intCast(c.origin_y)));
 }
 
 // The testing allocator reports leaks and double frees: what the console does

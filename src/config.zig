@@ -53,6 +53,8 @@ pub const keys = [_]Key{
     .{ .name = "color-scheme", .alias = "colors", .kind = .string, .default = "campbell", .choices = &color_schemes },
     .{ .name = "cursor-style", .kind = .string, .default = "block", .choices = &.{ "block", "bar", "underline" } },
     .{ .name = "scrollback-lines", .kind = .int, .default = "2000", .min = 0, .max = 100000 },
+    // A strip at the right edge showing where the screen is in the scrollback.
+    .{ .name = "scrollbar", .kind = .string, .default = "auto", .choices = &.{ "off", "auto", "always" } },
     .{ .name = "cursor-blink", .kind = .boolean, .default = "false" },
     .{ .name = "fallback", .kind = .string, .default = "/sbin/agetty --noclear tty%N linux" },
     // Off at a login console: any output, a displayed file included, could
@@ -169,9 +171,9 @@ pub const Settings = struct {
     mode_text: []const u8,
     display: []const u8,
     login_program: []const u8,
+    login_preserve_env: bool,
     term: []const u8,
     colorterm: []const u8,
-    login_preserve_env: bool,
     issue_file: []const u8,
     status_bar: []const u8,
     status_left: []const u8,
@@ -180,6 +182,7 @@ pub const Settings = struct {
     color_scheme: []const u8,
     cursor: termcore.options.CursorStyle,
     scrollback_lines: u32,
+    scrollbar: []const u8,
     cursor_blink: bool,
     osc52: bool,
     fallback: []const u8,
@@ -205,10 +208,10 @@ pub const Settings = struct {
             .mode_text = L.get(layers, vt, "mode"),
             .display = L.get(layers, vt, "display"),
             .login_program = L.get(layers, vt, "login-program"),
+            .login_preserve_env = ini.parseBool(L.get(layers, vt, "login-preserve-env")) orelse true,
             .term = L.get(layers, vt, "term"),
             .colorterm = L.get(layers, vt, "colorterm"),
             .issue_file = L.get(layers, vt, "issue-file"),
-            .login_preserve_env = ini.parseBool(L.get(layers, vt, "login-preserve-env")) orelse true,
             .status_bar = L.get(layers, vt, "status-bar"),
             .status_left = L.get(layers, vt, "status-left"),
             .status_right = L.get(layers, vt, "status-right"),
@@ -217,6 +220,7 @@ pub const Settings = struct {
             .color_scheme = L.get(layers, vt, "color-scheme"),
             .cursor = shared.cursor,
             .scrollback_lines = shared.scrollback_lines,
+            .scrollbar = L.get(layers, vt, "scrollbar"),
             .cursor_blink = ini.parseBool(L.get(layers, vt, "cursor-blink")) orelse false,
             .osc52 = shared.osc52,
             .fallback = L.get(layers, vt, "fallback"),
@@ -308,10 +312,6 @@ test "term and colorterm: defaults, a bad name, and unsetting colorterm" {
     try testing.expect(check(find("colorterm").?, "yes") != null);
 }
 
-test "status bar settings" {
-    const d = Settings.resolve(.{}, 1);
-    try testing.expectEqualStrings("off", d.status_bar);
-    try testing.expect(d.clock_24h);
 test "login-preserve-env defaults on and can be turned off for one VT" {
     try testing.expect(Settings.resolve(.{}, 1).login_preserve_env);
     var etc = try ini.Document.parse(testing.allocator, "[vt.2]\nlogin-preserve-env = false\n");
@@ -320,6 +320,18 @@ test "login-preserve-env defaults on and can be turned off for one VT" {
     try testing.expect(!Settings.resolve(.{ .etc = &etc }, 2).login_preserve_env);
 }
 
+test "scrollbar setting" {
+    try testing.expectEqualStrings("auto", Settings.resolve(.{}, 1).scrollbar);
+    var etc = try ini.Document.parse(testing.allocator, "[console]\nscrollbar = \"always\"\n[vt.3]\nscrollbar = \"sometimes\"\n");
+    defer etc.deinit();
+    try testing.expectEqualStrings("always", Settings.resolve(.{ .etc = &etc }, 1).scrollbar);
+    try testing.expectEqualStrings("always", Settings.resolve(.{ .etc = &etc }, 3).scrollbar);
+}
+
+test "status bar settings" {
+    const d = Settings.resolve(.{}, 1);
+    try testing.expectEqualStrings("off", d.status_bar);
+    try testing.expect(d.clock_24h);
     var etc = try ini.Document.parse(testing.allocator, "[console]\nstatus-bar = \"top\"\nclock-24h = false\n[vt.2]\nstatus-bar = \"middle\"\n");
     defer etc.deinit();
     const s1 = Settings.resolve(.{ .etc = &etc }, 1);
