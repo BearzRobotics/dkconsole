@@ -69,6 +69,12 @@ pub const App = struct {
     allocator: std.mem.Allocator,
     /// 0 edits the [console] table; a VT number edits that VT's own overrides.
     vt: u32,
+    /// Edit the user's own file (~/.config/dkconsole/config.toml), and show only what a user may set.
+    user: bool = false,
+    path_buf: [std.fs.max_path_bytes]u8 = undefined,
+    path_len: usize = 0,
+    /// The user's own settings, when `user`.
+    mine: ?ini.Document = null,
     etc: ini.Document,
     defaults: ini.Document,
     group: usize = 0,
@@ -81,8 +87,18 @@ pub const App = struct {
     message_bad: bool = false,
     quit: bool = false,
 
-    pub fn init(allocator: std.mem.Allocator, vt: u32) App {
-        var app: App = .{ .allocator = allocator, .vt = vt, .etc = ini.Document.init(allocator), .defaults = ini.Document.init(allocator) };
+    pub fn init(allocator: std.mem.Allocator, vt: u32, user: bool) App {
+        var app: App = .{ .allocator = allocator, .vt = vt, .user = user, .etc = ini.Document.init(allocator), .defaults = ini.Document.init(allocator) };
+        if (user) {
+            const p = configtool.userPath(&app.path_buf) orelse "";
+            app.path_len = p.len;
+            app.mine = ini.Document.init(allocator);
+        } else {
+            const p = configtool.etcPath();
+            app.path_len = @min(p.len, app.path_buf.len);
+            @memcpy(app.path_buf[0..app.path_len], p[0..app.path_len]);
+        }
+        app.group = app.firstGroup();
         app.reload();
         return app;
     }
@@ -90,6 +106,29 @@ pub const App = struct {
     pub fn deinit(self: *App) void {
         self.etc.deinit();
         self.defaults.deinit();
+        if (self.mine) |*m| m.deinit();
+    }
+
+    fn path(self: *const App) []const u8 {
+        return self.path_buf[0..self.path_len];
+    }
+
+    /// The settings this menu shows: all of them, or those a user may set.
+    fn isShown(self: *const App, info: *const help.Info) bool {
+        return !self.user or config.userMay(info.name);
+    }
+
+    fn groupSize(self: *const App, g: usize) usize {
+        var n: usize = 0;
+        for (&help.table) |*i| if (std.mem.eql(u8, i.group, help.groups[g]) and self.isShown(i)) {
+            n += 1;
+        };
+        return n;
+    }
+
+    fn firstGroup(self: *const App) usize {
+        for (0..help.groups.len) |g| if (self.groupSize(g) > 0) return g;
+        return 0;
     }
 
     /// Reads both files again. A file that cannot be read shows as empty, with
@@ -101,6 +140,13 @@ pub const App = struct {
             self.say(true, "{s}: {s}", .{ configtool.etcPath(), problem.text() });
             break :blk ini.Document.init(self.allocator);
         };
+        if (self.mine) |*m| {
+            m.deinit();
+            self.mine = configtool.loadDoc(self.allocator, self.path(), &problem) catch blk: {
+                self.say(true, "{s}: {s}", .{ self.path(), problem.text() });
+                break :blk ini.Document.init(self.allocator);
+            };
+        }
         var dbuf: [std.fs.max_path_bytes]u8 = undefined;
         self.defaults.deinit();
         self.defaults = configtool.loadDoc(self.allocator, configtool.defaultsPath(&dbuf), &problem) catch ini.Document.init(self.allocator);
@@ -114,21 +160,17 @@ pub const App = struct {
     }
 
     fn layers(self: *const App) config.Layers {
-        return .{ .etc = &self.etc, .defaults = &self.defaults };
+        return .{ .user = if (self.mine) |*m| m else null, .etc = &self.etc, .defaults = &self.defaults };
     }
 
     /// The settings of the group on show, in menu order.
     fn rowCount(self: *const App) usize {
-        var n: usize = 0;
-        for (&help.table) |*i| if (std.mem.eql(u8, i.group, help.groups[self.group])) {
-            n += 1;
-        };
-        return n;
+        return self.groupSize(self.group);
     }
 
     pub fn rowInfo(self: *const App, index: usize) *const help.Info {
         var n: usize = 0;
-        for (&help.table) |*i| if (std.mem.eql(u8, i.group, help.groups[self.group])) {
+        for (&help.table) |*i| if (std.mem.eql(u8, i.group, help.groups[self.group]) and self.isShown(i)) {
             if (n == index) return i;
             n += 1;
         };
@@ -146,13 +188,22 @@ pub const App = struct {
     fn apply(self: *App, value: ?[]const u8) void {
         const key = self.selected();
         var problem: configtool.Problem = .{};
-        if (configtool.change(self.allocator, self.vt, key.name, value, &problem)) {
+        if (self.user and config.isLocked(&self.etc, key.name)) {
+            self.say(true, "{s}: the administrator has locked this setting", .{key.name});
+            return;
+        }
+        if (configtool.change(self.allocator, self.path(), self.user, self.vt, key.name, value, &problem)) {
             self.reload();
             if (value) |v| self.say(false, "{s} = {s}", .{ key.name, if (v.len == 0) "(empty)" else v }) else self.say(false, "{s} back to its default", .{key.name});
         } else self.say(true, "{s}: {s}", .{ key.name, problem.text() });
     }
 
+    fn locked(self: *const App) bool {
+        return self.user and config.isLocked(&self.etc, self.selected().name);
+    }
+
     fn startEditing(self: *App) void {
+        if (self.locked()) return self.say(true, "{s}: the administrator has locked this setting", .{self.selected().name});
         const v = self.current(self.selected()).text;
         self.len = @min(v.len, self.buf.len);
         @memcpy(self.buf[0..self.len], v[0..self.len]);
@@ -164,6 +215,7 @@ pub const App = struct {
     /// anything else is typed.
     fn activate(self: *App) void {
         const key = self.selected();
+        if (self.locked()) return self.say(true, "{s}: the administrator has locked this setting", .{key.name});
         const now = self.current(key).text;
         if (key.kind == .boolean) {
             self.apply(if (std.mem.eql(u8, now, "true")) "false" else "true");
@@ -229,7 +281,12 @@ pub const App = struct {
 
     fn moveGroup(self: *App, forward: bool) void {
         const n = help.groups.len;
-        self.group = if (forward) (self.group + 1) % n else (self.group + n - 1) % n;
+        // A user's menu has groups with nothing in them: step over those.
+        var tries: usize = 0;
+        while (tries < n) : (tries += 1) {
+            self.group = if (forward) (self.group + 1) % n else (self.group + n - 1) % n;
+            if (self.groupSize(self.group) > 0) break;
+        }
         self.row = 0;
         self.message_len = 0;
     }
@@ -242,14 +299,16 @@ pub const App = struct {
         // Title.
         try w.writeAll("\x1b[7m");
         var title: [96]u8 = undefined;
+        const whose = if (self.user) "your" else "the system's";
         const t = if (self.vt == 0)
-            std.fmt.bufPrint(&title, " dkconsole settings   {s}", .{configtool.etcPath()}) catch ""
+            std.fmt.bufPrint(&title, " dkconsole: {s} settings   {s}", .{ whose, self.path() }) catch ""
         else
-            std.fmt.bufPrint(&title, " dkconsole settings for tty{d}   {s}", .{ self.vt, configtool.etcPath() }) catch "";
+            std.fmt.bufPrint(&title, " dkconsole: {s} settings for tty{d}   {s}", .{ whose, self.vt, self.path() }) catch "";
         try padded(w, t, width);
         try w.writeAll("\x1b[0m\r\n");
         // Groups.
         for (help.groups, 0..) |g, i| {
+            if (self.groupSize(i) == 0) continue;
             if (i == self.group) try w.print("\x1b[7m {s} \x1b[0m", .{g}) else try w.print(" {s} ", .{g});
         }
         try w.writeAll("\r\n\r\n");
@@ -277,7 +336,9 @@ pub const App = struct {
             } else {
                 const shown_value = if (v.text.len == 0) "(empty)" else v.text;
                 try w.print("{s}", .{shown_value});
-                if (v.source == .etc or v.source == .vt) try w.writeAll("  *");
+                const mine = if (self.user) v.source == .user else (v.source == .etc or v.source == .vt);
+                if (mine) try w.writeAll("  *");
+                if (self.user and config.isLocked(&self.etc, info.name)) try w.writeAll("  (locked by the administrator)");
             }
             if (sel) try w.writeAll("\x1b[0m");
             try w.writeAll("\x1b[K\r\n");
@@ -341,7 +402,9 @@ fn size() struct { cols: usize, rows: usize } {
     return .{ .cols = 80, .rows = 24 };
 }
 
-pub fn run(allocator: std.mem.Allocator, vt: u32) u8 {
+pub fn run(allocator: std.mem.Allocator, vt: u32, user_flag: bool) u8 {
+    // Without root only the user's own file can be changed.
+    const user = user_flag or sys.geteuid() != 0;
     if (std.c.isatty(0) == 0 or std.c.isatty(1) == 0) {
         sys.print(2, "dkconsole: the menu needs a terminal; use `dkconsole config list/get/set` in scripts\n", .{});
         return 1;
@@ -367,7 +430,7 @@ pub fn run(allocator: std.mem.Allocator, vt: u32) u8 {
         _ = std.c.tcsetattr(0, .FLUSH, &saved);
     }
 
-    var app = App.init(allocator, vt);
+    var app = App.init(allocator, vt, user);
     defer app.deinit();
     var out: [16384]u8 = undefined;
     var inbuf: [64]u8 = undefined;
@@ -409,7 +472,7 @@ test "the menu moves between groups and rows, and draws them" {
     var buf: [16384]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
     try app.render(&w, 80, 24);
-    try testing.expect(std.mem.indexOf(u8, w.buffered(), "dkconsole settings") != null);
+    try testing.expect(std.mem.indexOf(u8, w.buffered(), "dkconsole: the system's settings") != null);
     try testing.expect(std.mem.indexOf(u8, w.buffered(), "mode") != null);
 
     app.handle(.down);
@@ -434,6 +497,41 @@ test "the menu moves between groups and rows, and draws them" {
     }
     app.handle(.{ .char = 'q' });
     try testing.expect(app.quit);
+}
+
+test "a user's menu shows only what a user may set, and marks what the administrator locked" {
+    const etc = try ini.Document.parse(testing.allocator, "[console]\nlocked = \"scrollbar\"\n");
+    var app: App = .{ .allocator = testing.allocator, .vt = 0, .user = true, .etc = etc, .defaults = ini.Document.init(testing.allocator), .mine = ini.Document.init(testing.allocator) };
+    defer app.deinit(); // frees what the document in `app` holds
+    app.group = app.firstGroup();
+    // Every row on every group is something a user may set.
+    for (0..help.groups.len) |g| {
+        app.group = g;
+        for (0..app.rowCount()) |r| try testing.expect(config.userMay(app.rowInfo(r).name));
+    }
+    // No setting for the administrator is reachable, and the empty groups are stepped over.
+    app.group = app.firstGroup();
+    for (0..help.groups.len * 2) |_| {
+        try testing.expect(app.rowCount() > 0);
+        app.handle(.right);
+    }
+    // A locked setting cannot be changed, and the menu says why.
+    app.group = 0;
+    for (0..help.groups.len) |g| {
+        app.group = g;
+        for (0..app.rowCount()) |r| if (std.mem.eql(u8, app.rowInfo(r).name, "scrollbar")) {
+            app.row = r;
+            app.handle(.enter);
+            try testing.expect(!app.editing);
+            try testing.expect(app.message_bad);
+            var buf: [16384]u8 = undefined;
+            var w: std.Io.Writer = .fixed(&buf);
+            try app.render(&w, 100, 24);
+            try testing.expect(std.mem.indexOf(u8, w.buffered(), "locked") != null);
+            return;
+        };
+    }
+    return error.ScrollbarNotListed;
 }
 
 test "typing a value is edited in place, and Escape drops it" {

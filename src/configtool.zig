@@ -27,6 +27,23 @@ pub fn defaultsPath(buf: []u8) []const u8 {
     return std.fmt.bufPrint(buf, "{s}/config.example.toml", .{dir}) catch "";
 }
 
+/// The calling user's own settings file, `~/.config/dkconsole/config.toml`.
+pub fn userPath(buf: []u8) ?[]const u8 {
+    var home: []const u8 = sys.env("HOME") orelse "";
+    if (home.len == 0 or home[0] != '/') {
+        const pw = std.c.getpwuid(std.c.getuid()) orelse return null;
+        home = std.mem.span(pw.dir orelse return null);
+    }
+    return std.fmt.bufPrint(buf, "{s}/.config/dkconsole/config.toml", .{home}) catch null;
+}
+
+/// Why a user may not set `name` in their own file, or null when they may.
+pub fn userRefusal(etc: *const ini.Document, name: []const u8) ?[]const u8 {
+    if (!config.userMay(name)) return "users may not set this one; it is for the administrator";
+    if (config.isLocked(etc, name)) return "the administrator has locked this setting";
+    return null;
+}
+
 /// Why a settings file could not be used, ready to print.
 pub const Problem = struct {
     buf: [256]u8 = undefined,
@@ -64,12 +81,15 @@ pub fn loadDoc(allocator: std.mem.Allocator, path: []const u8, problem: *Problem
 }
 
 const usage =
-    \\usage: dkconsole config list [--vt N]
-    \\       dkconsole config get [--vt N] KEY
-    \\       dkconsole config set [--vt N] KEY VALUE
-    \\       dkconsole config reset [--vt N] KEY
+    \\usage: dkconsole config list [--user] [--vt N]
+    \\       dkconsole config get [--user] [--vt N] KEY
+    \\       dkconsole config set [--user] [--vt N] KEY VALUE
+    \\       dkconsole config reset [--user] [--vt N] KEY
     \\       dkconsole config fonts
-    \\       dkconsole config tui [--vt N]
+    \\       dkconsole config tui [--user] [--vt N]
+    \\
+    \\--user works on your own settings, ~/.config/dkconsole/config.toml, which apply while you are
+    \\logged in on a console; without it the system's /etc/dkconsole/config.toml is used.
     \\
 ;
 
@@ -81,19 +101,30 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) u8 {
     const cmd = args[0];
     var rest = args[1..];
     var vt: u32 = 0;
-    if (rest.len >= 2 and std.mem.eql(u8, rest[0], "--vt")) {
-        vt = std.fmt.parseInt(u32, rest[1], 10) catch {
-            sys.print(err_fd, "dkconsole: --vt needs a number\n", .{});
-            return 2;
-        };
-        if (vt == 0 or vt > 63) {
-            sys.print(err_fd, "dkconsole: --vt must be 1 to 63\n", .{});
-            return 2;
-        }
-        rest = rest[2..];
+    var user = false;
+    while (rest.len > 0) {
+        if (std.mem.eql(u8, rest[0], "--user")) {
+            user = true;
+            rest = rest[1..];
+        } else if (rest.len >= 2 and std.mem.eql(u8, rest[0], "--vt")) {
+            vt = std.fmt.parseInt(u32, rest[1], 10) catch {
+                sys.print(err_fd, "dkconsole: --vt needs a number\n", .{});
+                return 2;
+            };
+            if (vt == 0 or vt > 63) {
+                sys.print(err_fd, "dkconsole: --vt must be 1 to 63\n", .{});
+                return 2;
+            }
+            rest = rest[2..];
+        } else break;
     }
 
-    if (std.mem.eql(u8, cmd, "tui") and rest.len == 0) return tui.run(allocator, vt);
+    if (std.mem.eql(u8, cmd, "tui") and rest.len == 0) return tui.run(allocator, vt, user);
+    var upbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const scope_path: []const u8 = if (user) (userPath(&upbuf) orelse {
+        sys.print(err_fd, "dkconsole: cannot tell where your home directory is\n", .{});
+        return 1;
+    }) else etcPath();
     const changes = std.mem.eql(u8, cmd, "set") or std.mem.eql(u8, cmd, "reset");
     // From reading to writing, so that two changes do not undo each other.
     var lock: ?c_int = null;
@@ -101,15 +132,20 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) u8 {
         _ = sys.close(fd);
     };
     if (changes) {
-        const path = etcPath();
-        if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| {
-            if (i > 0 and sys.geteuid() == 0) sys.makeDir(path[0..i]);
+        if (std.mem.lastIndexOfScalar(u8, scope_path, '/')) |i| {
+            if (user) {
+                // ~/.config and ~/.config/dkconsole, made by the user for themself.
+                if (std.mem.lastIndexOfScalar(u8, scope_path[0..i], '/')) |j| sys.makeDir(scope_path[0..j]);
+                sys.makeDir(scope_path[0..i]);
+            } else if (i > 0 and sys.geteuid() == 0) sys.makeDir(scope_path[0..i]);
         }
-        lock = sys.lockDirectoryOf(path);
+        lock = sys.lockDirectoryOf(scope_path);
     }
     var broken = false;
     var etc = loadOrReport(allocator, etcPath(), &broken);
     defer etc.deinit();
+    var mine = if (user) loadOrReport(allocator, scope_path, &broken) else ini.Document.init(allocator);
+    defer mine.deinit();
     if (broken and changes) {
         sys.print(err_fd, "dkconsole: nothing was changed; repair the file first\n", .{});
         return 1;
@@ -118,13 +154,21 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) u8 {
     var defs_broken = false;
     var defs = loadOrReport(allocator, defaultsPath(&dbuf), &defs_broken);
     defer defs.deinit();
-    const layers: config.Layers = .{ .etc = &etc, .defaults = &defs };
+    const layers: config.Layers = .{ .user = if (user) &mine else null, .etc = &etc, .defaults = &defs };
+    const target: *ini.Document = if (user) &mine else &etc;
+
+    if (user and changes and rest.len >= 1) {
+        if (config.find(rest[0])) |_| if (userRefusal(&etc, rest[0])) |why| {
+            sys.print(err_fd, "dkconsole: {s}: {s}\n", .{ rest[0], why });
+            return 1;
+        };
+    }
 
     // With an unreadable file these show what is left, and fail.
-    if (std.mem.eql(u8, cmd, "list") and rest.len == 0) return @max(list(layers, vt), @intFromBool(broken));
+    if (std.mem.eql(u8, cmd, "list") and rest.len == 0) return @max(list(layers, vt, user), @intFromBool(broken));
     if (std.mem.eql(u8, cmd, "get") and rest.len == 1) return @max(get(layers, vt, rest[0]), @intFromBool(broken));
-    if (std.mem.eql(u8, cmd, "set") and rest.len == 2) return set(allocator, &etc, vt, rest[0], rest[1]);
-    if (std.mem.eql(u8, cmd, "reset") and rest.len == 1) return reset(allocator, &etc, vt, rest[0]);
+    if (std.mem.eql(u8, cmd, "set") and rest.len == 2) return set(allocator, target, scope_path, vt, rest[0], rest[1]);
+    if (std.mem.eql(u8, cmd, "reset") and rest.len == 1) return reset(allocator, target, scope_path, vt, rest[0]);
     if (std.mem.eql(u8, cmd, "fonts") and rest.len == 0) return fonts(allocator);
     sys.print(err_fd, "{s}", .{usage});
     return 2;
@@ -149,8 +193,9 @@ fn sourceName(s: config.Source) []const u8 {
     };
 }
 
-fn list(layers: config.Layers, vt: u32) u8 {
+fn list(layers: config.Layers, vt: u32, only_user: bool) u8 {
     for (&config.keys) |*k| {
+        if (only_user and !config.userMay(k.name)) continue;
         const v = config.lookup(layers, vt, k);
         sys.print(out_fd, "{s} = {s}    ({s})\n", .{ k.name, v.text, sourceName(v.source) });
     }
@@ -204,14 +249,14 @@ fn groupFor(buf: []u8, vt: u32) []const u8 {
     return std.fmt.bufPrint(buf, "vt:{d}", .{vt}) catch config.group;
 }
 
-fn save(allocator: std.mem.Allocator, doc: *ini.Document) u8 {
+fn save(allocator: std.mem.Allocator, doc: *ini.Document, path: []const u8) u8 {
     var problem: Problem = .{};
-    if (saveDoc(allocator, doc, &problem)) return 0;
+    if (saveDoc(allocator, doc, path, &problem)) return 0;
     sys.print(err_fd, "dkconsole: {s}\n", .{problem.text()});
     return 1;
 }
 
-fn saveDoc(allocator: std.mem.Allocator, doc: *ini.Document, problem: *Problem) bool {
+fn saveDoc(allocator: std.mem.Allocator, doc: *ini.Document, path: []const u8, problem: *Problem) bool {
     const text = doc.toOwnedString(allocator) catch |e| {
         switch (e) {
             error.OutOfMemory => problem.set("out of memory", .{}),
@@ -221,11 +266,9 @@ fn saveDoc(allocator: std.mem.Allocator, doc: *ini.Document, problem: *Problem) 
         return false;
     };
     defer allocator.free(text);
-    const path = etcPath();
-    if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| sys.makeDir(path[0..i]);
     sys.writeFileAtomic(path, text) catch |e| {
         if (e == error.AccessDenied or sys.geteuid() != 0) {
-            problem.set("changing the console settings needs root (cannot write {s}); run it with sudo", .{path});
+            problem.set("cannot write {s}: the system's settings need root (use sudo), your own need --user", .{path});
         } else problem.set("cannot write {s}", .{path});
         return false;
     };
@@ -236,7 +279,7 @@ fn saveDoc(allocator: std.mem.Allocator, doc: *ini.Document, problem: *Problem) 
 /// to `value`, or removes it when `value` is null. Reads the file afresh under
 /// the lock, so it never undoes a change made meanwhile. False, with the
 /// reason in `problem`, when nothing was changed.
-pub fn change(allocator: std.mem.Allocator, vt: u32, name: []const u8, value: ?[]const u8, problem: *Problem) bool {
+pub fn change(allocator: std.mem.Allocator, path: []const u8, user: bool, vt: u32, name: []const u8, value: ?[]const u8, problem: *Problem) bool {
     const k = config.find(name) orelse {
         problem.set("unknown key '{s}'", .{name});
         return false;
@@ -245,9 +288,19 @@ pub fn change(allocator: std.mem.Allocator, vt: u32, name: []const u8, value: ?[
         problem.set("'{s}' refused: {s}", .{ v, why });
         return false;
     };
-    const path = etcPath();
+    if (user) {
+        var etc_doc = loadDoc(allocator, etcPath(), problem) catch return false;
+        defer etc_doc.deinit();
+        if (userRefusal(&etc_doc, name)) |why| {
+            problem.set("{s}", .{why});
+            return false;
+        }
+    }
     if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| {
-        if (i > 0 and sys.geteuid() == 0) sys.makeDir(path[0..i]);
+        if (user) {
+            if (std.mem.lastIndexOfScalar(u8, path[0..i], '/')) |j| sys.makeDir(path[0..j]);
+            sys.makeDir(path[0..i]);
+        } else if (i > 0 and sys.geteuid() == 0) sys.makeDir(path[0..i]);
     }
     const lock = sys.lockDirectoryOf(path);
     defer if (lock) |fd| {
@@ -264,7 +317,7 @@ pub fn change(allocator: std.mem.Allocator, vt: u32, name: []const u8, value: ?[
     else
         unassign(&etc, groupFor(&gbuf, vt), k);
     if (!changed) return true;
-    return saveDoc(allocator, &etc, problem);
+    return saveDoc(allocator, &etc, path, problem);
 }
 
 /// Sets `key` under its present name, in place of its older one. False when
@@ -286,7 +339,7 @@ fn unassign(doc: *ini.Document, group: []const u8, key: *const config.Key) bool 
     return removed or old_removed;
 }
 
-fn set(allocator: std.mem.Allocator, etc: *ini.Document, vt: u32, name: []const u8, value: []const u8) u8 {
+fn set(allocator: std.mem.Allocator, etc: *ini.Document, path: []const u8, vt: u32, name: []const u8, value: []const u8) u8 {
     const k = config.find(name) orelse return unknownKey(name);
     if (deepCheck(allocator, k, value)) |why| {
         sys.print(err_fd, "dkconsole: {s}: '{s}' refused: {s}\n", .{ name, value, why });
@@ -295,20 +348,20 @@ fn set(allocator: std.mem.Allocator, etc: *ini.Document, vt: u32, name: []const 
     var gbuf: [24]u8 = undefined;
     const changed = assign(etc, groupFor(&gbuf, vt), k, value) catch |e| {
         switch (e) {
-            error.InvalidDocument => sys.print(err_fd, "dkconsole: {s}: [{s}] is not a table of settings there; nothing was changed\n", .{ etcPath(), groupFor(&gbuf, vt) }),
+            error.InvalidDocument => sys.print(err_fd, "dkconsole: {s}: [{s}] is not a table of settings there; nothing was changed\n", .{ path, groupFor(&gbuf, vt) }),
             else => sys.print(err_fd, "dkconsole: out of memory\n", .{}),
         }
         return 1;
     };
     if (!changed) return 0; // already in effect: write nothing
-    return save(allocator, etc);
+    return save(allocator, etc, path);
 }
 
-fn reset(allocator: std.mem.Allocator, etc: *ini.Document, vt: u32, name: []const u8) u8 {
+fn reset(allocator: std.mem.Allocator, etc: *ini.Document, path: []const u8, vt: u32, name: []const u8) u8 {
     const k = config.find(name) orelse return unknownKey(name);
     var gbuf: [24]u8 = undefined;
     if (!unassign(etc, groupFor(&gbuf, vt), k)) return 0;
-    return save(allocator, etc);
+    return save(allocator, etc, path);
 }
 
 fn fonts(allocator: std.mem.Allocator) u8 {
@@ -328,8 +381,8 @@ fn fonts(allocator: std.mem.Allocator) u8 {
 test "change sets, replaces and removes a value, and says why it refuses" {
     const a = std.testing.allocator;
     var problem: Problem = .{};
-    try std.testing.expect(!change(a, 0, "nonsense", "1", &problem));
-    try std.testing.expect(!change(a, 0, "scale", "9", &problem));
+    try std.testing.expect(!change(a, "/nonexistent/x.toml", false, 0, "nonsense", "1", &problem));
+    try std.testing.expect(!change(a, "/nonexistent/x.toml", false, 0, "scale", "9", &problem));
     try std.testing.expect(std.mem.indexOf(u8, problem.text(), "refused") != null);
 }
 

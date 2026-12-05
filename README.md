@@ -89,6 +89,17 @@ translated, and only for plain keys; a name is checked against the installed ter
 whatever `TERM` says, so `TERM=vt100` or `dumb` makes programs ask for less, not the console
 act like a VT100.
 
+## System and user settings
+
+`/etc/dkconsole/config.toml` is the system's default. Each user may also keep
+`~/.config/dkconsole/config.toml`, which applies while they are logged in on a console and goes
+away at logout, so one user can have the status bar on and another off. A user may set only how the
+console looks and feels (status bar and clock, colors, cursor, scroll bar, padding, font size, visual
+bell, blank timeout, key repeat, mouse, scrollback); anything that runs a program, reads a file or
+reaches the hardware as root stays with the administrator, who can also `locked = "status-bar, ..."`
+more of them. `dkconsole config tui` without sudo edits the user's own file, and
+`dkconsole config set --user KEY VALUE` does the same from the command line.
+
 ## Copy and paste
 
 Drag with the left button to select; the text is copied when you let go. Ctrl+Shift+C or a right

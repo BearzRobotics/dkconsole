@@ -29,6 +29,10 @@
   child process.
 - **Status bar:** the clock now redraws only the bar once a minute, not the whole screen (which showed
   as a flicker on some displays).
+- **Per-user settings:** `~/.config/dkconsole/config.toml` overrides the system's while that user is
+  logged in, for the look-and-feel settings only, read with the user's rights; `locked` lets the
+  administrator take more away. `config set/reset/list/get/tui --user`, and the menu does it for a
+  non-root user.
 - **Key help:** Shift+F1 shows the console's keys in a box; any key closes it. `{help}` in the
   status bar templates adds a reminder.
 

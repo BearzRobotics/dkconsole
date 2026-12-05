@@ -141,3 +141,15 @@ mouse = true
 blank-timeout = 0
 # Flash a frame around the screen when a program rings the bell (BEL).
 visual-bell = false
+
+# ---- Users -------------------------------------------------------------------
+# Every user may keep their own settings in ~/.config/dkconsole/config.toml (same
+# keys, a [console] table and [vt.N] tables); they apply while that user is logged
+# in on a console and are taken off at logout. This file stays the default. A user
+# may set only how the console looks and feels (the status bar and clock, colors,
+# cursor, scrollbar, padding, font-size, scale, visual-bell, blank-timeout, key
+# repeat, mouse, scrollback-lines); never a program to run, a file to read, a mode
+# or the screenshot directory. `locked` takes settings away from users as well:
+#   locked = "status-bar, blank-timeout"
+# `dkconsole config tui` run without sudo edits the user's own file.
+locked = ""
