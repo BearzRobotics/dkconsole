@@ -103,9 +103,7 @@ def lit(path):
 def band(path, y0, y1):
     """Percent of the pixels in rows y0..y1-1 that differ from the terminal's
     background: a status bar is drawn in the foreground colour, so a bar makes
-    this large and a bare row makes it small."""Percent of the pixels in rows y0..y1-1 that differ from the bottom-right
-    pixel, which is the terminal's background: a status bar is drawn in the
-    foreground colour, so a bar makes this large and a bare row makes it small."""
+    this large and a bare row makes it small."""
     w, h, px = ppm(path)
     # A negative y0 counts from the bottom, and a y1 of 0 or less is the bottom edge.
     if y0 < 0:
