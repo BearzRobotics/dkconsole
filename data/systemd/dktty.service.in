@@ -1,0 +1,41 @@
+# systemd unit: dkconsole on virtual terminal @VT@, in place of getty@tty@VT@. `zig build` installs
+# this as dktty1.service to dktty9.service (one file per VT, from data/systemd/dktty.service.in),
+# in the systemd unit directory (-Dsystemd-dir). None of them is enabled: a distribution chooses
+# which VTs get dkconsole. To use it on tty@VT@:
+#
+#   systemctl disable getty@tty@VT@.service
+#   systemctl enable dktty@VT@.service
+#
+# Conflicts= stops getty@tty@VT@ when this starts. logind still starts getty (autovt@) on a VT you
+# switch to that nothing runs on; enable dktty<N> for every VT you want dkconsole on, or mask
+# autovt@tty<N>.service for the ones it should leave alone.
+#
+# dkconsole hands the VT to agetty by itself when it cannot start (see `fallback` in
+# /etc/dkconsole/config.toml), so a broken console never leaves a VT without a login prompt.
+# It takes its VT directly and needs no logind seat.
+[Unit]
+Description=dkconsole on tty@VT@
+After=systemd-user-sessions.service plymouth-quit-wait.service systemd-udev-settle.service getty@tty@VT@.service
+Conflicts=getty@tty@VT@.service
+Before=getty.target
+ConditionPathExists=/dev/tty0
+# Three unclean exits in a minute make the console choose agetty itself; do not let systemd
+# stop restarting first.
+StartLimitIntervalSec=0
+
+[Service]
+Type=idle
+ExecStart=/usr/bin/dkconsole --vt @VT@
+Restart=always
+RestartSec=1
+# Utmp entries are written by login, not by the console.
+UtmpIdentifier=tty@VT@
+UtmpMode=login
+IgnoreSIGPIPE=no
+# SIGTERM makes it restore text mode on the VT before exiting; SIGHUP is for the login on the pty.
+SendSIGHUP=yes
+# The login session outlives the console's own process during a restart.
+KillMode=process
+
+[Install]
+WantedBy=getty.target

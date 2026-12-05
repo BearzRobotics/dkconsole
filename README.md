@@ -17,9 +17,23 @@ zig build test
 
 ## Running
 
-`dkconsole --vt N` runs one console on VT N; init-system examples are in `data/`
-(`dinit.d/dkconsole@`, `systemd/dkconsole@.service`, `sysvinit/inittab-dkconsole`).
-Keep an independent rescue getty on another VT.
+`dkconsole --vt N` runs one console on VT N. `zig build` installs the service files too, under the
+install prefix: dinit services `etc/dinit.d/dktty1` to `dktty9` and the systemd unit
+`lib/systemd/system/dktty1.service` to `dktty9.service`. `-Ddinit-dir=` and `-Dsystemd-dir=` change those paths, for
+a package that wants `/etc/dinit.d` with prefix `/usr`. For SysV init see
+`data/sysvinit/inittab-dkconsole`.
+
+Nothing is enabled by default. A distribution chooses which VTs get dkconsole, and leaves
+agetty on the rest:
+
+```
+dinitctl stop tty5; dinitctl start dktty5       # dinit: dkconsole instead of agetty on VT 5
+dinitctl enable dktty5                          # ...and at every boot (disable tty5 first)
+systemctl disable getty@tty1; systemctl enable dktty1    # systemd
+```
+
+Never run `dkttyN` and `ttyN` (or `getty@ttyN`) on the same VT. The dinit files come from
+`data/dinit.d/dktty.in` and the systemd units from `data/systemd/dktty.service.in`. Keep an independent rescue getty on another VT.
 
 ## Configuration
 

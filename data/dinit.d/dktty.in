@@ -1,0 +1,17 @@
+# dinit service: dkconsole on virtual terminal @VT@, in place of agetty. `zig build` installs
+# this as dktty1 to dktty9 (one file per VT, from data/dinit.d/dktty.in), in the dinit service
+# directory (-Ddinit-dir). None of them is enabled: a distribution chooses which VTs to give to
+# dkconsole, by enabling dktty<N> (dinitctl enable dktty@VT@) or by listing it in boot.d.
+#
+# Do not run this and agetty (tty@VT@) on the same VT: stop or disable tty@VT@ first.
+# dkconsole hands the VT to /sbin/agetty by itself when it cannot start (see `fallback` in
+# config.example.toml), so a broken console never leaves a VT without a login.
+type            = process
+command         = /usr/bin/dkconsole --vt @VT@
+restart         = true
+smooth-recovery = true
+# SIGTERM makes dkconsole give the VT back to text mode before it exits.
+termsignal      = TERM
+
+# loginready waits for udevd (/dev/dri, /dev/input) and syslogd, as the agetty services do.
+depends-on: loginready

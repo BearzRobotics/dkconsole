@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `zig build` installs dinit services `dktty1` to `dktty9` and systemd units `dktty1.service`
+  to `dktty9.service` (`-Ddinit-dir`, `-Dsystemd-dir`). None is enabled; the distribution picks the VTs.
+- The old dinit example `dkconsole@` could not be loaded: dinit looks for the file named for the
+  part before the `@`. It is replaced by `dktty1` to `dktty9`, which depend on `loginready` like the
+  agetty services.
+- systemd unit: no start limit (the console has its own), `Before=getty.target`, waits for udev.
+
 ## 0.3.1
 
 DKConsole is now under **GPL-2.0-or-later**. Releases up to 0.3.0 were published under the MIT

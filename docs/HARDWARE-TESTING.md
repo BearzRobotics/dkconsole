@@ -41,9 +41,9 @@ Press Ctrl+Alt+F5. You should see the banner (`/etc/issue`) and a `login:` promp
 logs to standard error, so the terminal you started it from shows what it is doing. Stop it with
 Ctrl+C (SIGINT); it restores the VT's text mode when it exits.
 
-Once that works, run it under your init system on a spare VT: `data/dinit.d/`,
-`data/systemd/dkconsole@.service` or `data/sysvinit/inittab-dkconsole`. Try
-`systemctl start dkconsole@5` before you `enable` anything, and leave tty1 on its old getty until
+Once that works, run it under your init system on a spare VT: the `dktty1` to `dktty9` dinit services (`data/dinit.d/dktty.in`),
+`data/systemd/dktty.service.in` or `data/sysvinit/inittab-dkconsole`. Try
+`systemctl start dktty5` before you `enable` anything, and leave tty1 on its old getty until
 you trust it.
 
 ## What to check
@@ -89,7 +89,7 @@ the kernel command line and device names but not serial numbers or the host name
 Also useful, if you have them:
 
 - The full log. The console writes one copy to standard error (which your init system keeps:
-  `journalctl -u 'dkconsole@*'` under systemd, the dinit log under dinit) and one to
+  `journalctl -u 'dktty*'` under systemd, the dinit log under dinit) and one to
   `/run/dkconsole/ttyN.log` (the previous run is `ttyN.log.1`). Each line is
   `dkconsole[ttyN] [seconds since boot] level(scope): message`; the time is the same clock as
   `dmesg`, so you can line them up.
@@ -130,10 +130,10 @@ After the third failure within a minute, a VT goes to agetty and stays there unt
 is cleared or you reboot. Stopping the service is not a failure. `dkconsole report` shows the
 records too.
 
-To put the VT back as it was, stop the service (`systemctl stop dkconsole@5`) and start your
+To put the VT back as it was, stop the service (`systemctl stop dktty5`) and start your
 usual getty. Switching away with Ctrl+Alt+F-key works whenever the console holds the VT, also
 when it cannot draw on it. If a VT ever shows a blank screen where that does nothing, the console
-process is gone or stuck: over SSH, `systemctl restart dkconsole@5` (every start restores the VT
+process is gone or stuck: over SSH, `systemctl restart dktty5` (every start restores the VT
 first), and please report it.
 
 ## Settings that matter on real hardware

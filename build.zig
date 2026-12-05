@@ -36,6 +36,25 @@ pub fn build(b: *std.Build) void {
     b.installFile("data/config.example.toml", "share/dkconsole/config.example.toml");
 
     const tests = b.step("test", "Run the tests");
+    // Service files, so a package does not have to write its own: dinit services dktty1 to dktty9
+    // and systemd units dktty1.service to dktty9.service, each set made from one source file.
+    // None is enabled; the distribution picks the VTs. Paths are relative to the install prefix: a
+    // package that wants /etc/dinit.d with prefix /usr passes -Ddinit-dir=../etc/dinit.d.
+    const dinit_dir = b.option([]const u8, "dinit-dir", "Where to install the dinit services (default: etc/dinit.d)") orelse "etc/dinit.d";
+    const systemd_dir = b.option([]const u8, "systemd-dir", "Where to install the systemd unit (default: lib/systemd/system)") orelse "lib/systemd/system";
+    const dktty_in = @embedFile("data/dinit.d/dktty.in");
+    const dktty_service_in = @embedFile("data/systemd/dktty.service.in");
+    const dinit_files = b.addWriteFiles();
+    var vt: u8 = 1;
+    while (vt <= 9) : (vt += 1) {
+        const name = b.fmt("dktty{d}", .{vt});
+        const text = std.mem.replaceOwned(u8, b.allocator, dktty_in, "@VT@", b.fmt("{d}", .{vt})) catch @panic("OOM");
+        b.getInstallStep().dependOn(&b.addInstallFile(dinit_files.add(name, text), b.fmt("{s}/{s}", .{ dinit_dir, name })).step);
+        const unit = b.fmt("dktty{d}.service", .{vt});
+        const unit_text = std.mem.replaceOwned(u8, b.allocator, dktty_service_in, "@VT@", b.fmt("{d}", .{vt})) catch @panic("OOM");
+        b.getInstallStep().dependOn(&b.addInstallFile(dinit_files.add(unit, unit_text), b.fmt("{s}/{s}", .{ systemd_dir, unit })).step);
+    }
+
     tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod })).step);
     // A module runs only its own tests.
     tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = truetype })).step);
