@@ -383,6 +383,8 @@ pub const Console = struct {
     help_open: bool = false,
     /// Pictures were drawn last time, so the rows under them must be drawn again when they go.
     images_shown: bool = false,
+    /// The pointer was over a margin, which only a full redraw repaints.
+    pointer_in_margin: bool = false,
     image_gen: u64 = 0,
     /// The file the last screenshot went to.
     last_shot: [256]u8 = undefined,
@@ -1653,10 +1655,20 @@ pub const Console = struct {
         }
         if (!self.pointer_visible) {
             self.pointer_shown_rows = null;
+            if (self.pointer_in_margin) self.markAll();
+            self.pointer_in_margin = false;
             return;
         }
         const cell_h = self.renderer.cell_h;
         const top = @as(u32, @intCast(@max(0, self.pointer_y)));
+        // The pointer is drawn into the frame and taken out by drawing what is under it again. Rows do that
+        // for the cells; the margins above and below the grid (padding, a screen not a whole number of
+        // rows high) are only painted by a full redraw, so one that touched them needs one to go.
+        const grid_top = self.origin_y;
+        const grid_bottom = self.origin_y + @as(u32, self.rows) * cell_h;
+        const in_margin = top < grid_top or @min(top + render.pointer_h, self.out.height()) > grid_bottom;
+        if (in_margin or self.pointer_in_margin) self.markAll();
+        self.pointer_in_margin = in_margin;
         const first = (top -| self.origin_y) / cell_h;
         const last = @min(@as(u32, self.rows) - 1, (top + render.pointer_h -| self.origin_y) / cell_h);
         self.pointer_shown_rows = .{ @min(first, last), last };
@@ -2432,6 +2444,32 @@ test "the status bar takes one row and sits outside the terminal" {
     setTestOutput(c, 640, 5 * 16);
     try c.buildLayout();
     try std.testing.expect(c.bar_y == null);
+}
+
+test "a pointer over the margin below the grid is taken out by a full redraw" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 640, 390); // 24 rows of 16 and 6 spare pixels
+    try c.buildLayout();
+    c.damage[0].full = false;
+    c.damage[1].full = false;
+    c.pointer_visible = true;
+    c.pointer_x = 10;
+    c.pointer_y = 100; // over the grid: rows only
+    c.markPointerRows();
+    try std.testing.expect(!c.damage[0].full);
+    c.pointer_y = 386; // over the margin
+    c.markPointerRows();
+    try std.testing.expect(c.damage[0].full and c.damage[1].full);
+    // On its way out of the margin the last frame with the pointer there is cleaned too.
+    c.damage[0].full = false;
+    c.damage[1].full = false;
+    c.pointer_y = 100;
+    c.markPointerRows();
+    try std.testing.expect(c.damage[0].full);
+    c.damage[0].full = false;
+    c.markPointerRows();
+    try std.testing.expect(!c.damage[0].full);
 }
 
 test "the status bar keeps a cell clear at both ends" {
