@@ -122,6 +122,9 @@ fn screenshotDir(buf: []u8, configured: []const u8, home: ?[]const u8, has_pictu
     return configured;
 }
 
+/// The shortest time between two screenshots.
+const screenshot_gap_ms = 1000;
+
 /// A user's settings file is read up to this size.
 const user_config_max = 64 * 1024;
 /// How long after the login prints something to look at who it belongs to.
@@ -383,6 +386,7 @@ pub const Console = struct {
     image_gen: u64 = 0,
     /// The file the last screenshot went to.
     last_shot: [256]u8 = undefined,
+    last_shot_at: i64 = 0,
     last_shot_len: usize = 0,
     /// The screen is black for want of input (blank-timeout, or Shift+F2).
     blanked: bool = false,
@@ -1958,6 +1962,16 @@ pub const Console = struct {
 
     /// Saves the screen as a PNG in `screenshot-dir`, and flashes the frame to say so.
     fn takeScreenshot(self: *Console) void {
+        // One a second at most, so a held or tapped key cannot fill the disk.
+        const now = nowMs();
+        if (self.last_shot_at != 0 and now - self.last_shot_at < screenshot_gap_ms) return;
+        // With nobody logged in the picture would be root's and anyone at the keyboard could make it:
+        // only where the administrator said to put them.
+        if (self.session_uid == null and (self.settings.screenshot_dir.len == 0 or self.settings.screenshot_dir[0] == '~')) {
+            log.info("screenshot: not taken, nobody is logged in and screenshot-dir is not set", .{});
+            return;
+        }
+        self.last_shot_at = now;
         // With a user logged in the picture is theirs: saved in their directory, with their rights.
         var home_buf: [std.fs.max_path_bytes]u8 = undefined;
         var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -2776,9 +2790,47 @@ test "a screenshot is a PNG of the screen, in a file only its owner can read" {
     try std.testing.expect(c.bell_until != null); // the flash
     // A directory that is not there: nothing is saved, and nothing breaks.
     c.last_shot_len = 0;
+    c.last_shot_at = 0;
     c.settings.screenshot_dir = "/nonexistent-dir";
     c.takeScreenshot();
     try std.testing.expectEqual(@as(usize, 0), c.last_shot_len);
+}
+
+test "screenshots: not with nobody logged in unless a directory is set, and one a second at most" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 640, 400);
+    try c.buildLayout();
+    c.state.update(a, &c.term) catch {};
+    // The default setting, and no session: nothing is saved.
+    c.settings.screenshot_dir = "";
+    c.takeScreenshot();
+    try std.testing.expectEqual(@as(usize, 0), c.last_shot_len);
+    c.settings.screenshot_dir = "~/shots";
+    c.takeScreenshot();
+    try std.testing.expectEqual(@as(usize, 0), c.last_shot_len);
+
+    // A directory the administrator named: saved, and a second press at once is ignored.
+    c.settings.screenshot_dir = "/tmp";
+    c.takeScreenshot();
+    try std.testing.expect(c.last_shot_len > 0);
+    var first: [256]u8 = undefined;
+    const n = c.last_shot_len;
+    @memcpy(first[0..n], c.last_shot[0..n]);
+    defer {
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        if (sys.pathZ(&pb, first[0..n])) |z| _ = sys.unlink(z.ptr);
+    }
+    c.last_shot_len = 0;
+    c.takeScreenshot();
+    try std.testing.expectEqual(@as(usize, 0), c.last_shot_len);
+    // A second later it works again.
+    c.last_shot_at -= screenshot_gap_ms;
+    c.takeScreenshot();
+    try std.testing.expect(c.last_shot_len > 0);
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    if (sys.pathZ(&pb, c.last_shot[0..c.last_shot_len])) |z| _ = sys.unlink(z.ptr);
 }
 
 test "blanking: idle time, Shift+F2, and the waking key is not typed" {

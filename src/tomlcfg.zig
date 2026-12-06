@@ -74,6 +74,24 @@ pub const Document = struct {
         return cur;
     }
 
+    /// The names of the tables at the top of the document (`console`, `vt`, ...), as written.
+    pub fn rootNames(self: *const Document) []const []const u8 {
+        const d = self.doc orelse return &.{};
+        return d.root.entries.keys();
+    }
+
+    /// The names of the settings written in `group`.
+    pub fn keyNames(self: *const Document, group: []const u8) []const []const u8 {
+        const t = self.table(group) orelse return &.{};
+        return t.entries.keys();
+    }
+
+    /// The numbers written as `[vt.N]`, as the text after the dot.
+    pub fn vtNames(self: *const Document) []const []const u8 {
+        const t = self.table("vt") orelse return &.{};
+        return t.entries.keys();
+    }
+
     pub fn hasGroup(self: *const Document, group: []const u8) bool {
         return self.table(group) != null;
     }
@@ -237,4 +255,14 @@ test "text that is not UTF-8 cannot be written, and says why" {
     defer d.deinit();
     try testing.expect(try d.set("console", "issue-file", "/etc/issue\xff"));
     try testing.expectError(error.InvalidValue, d.toOwnedString(testing.allocator));
+}
+
+test "the names of tables and settings can be listed" {
+    var d = try Document.parse(std.testing.allocator, "[console]\nscale = 2\nstaus-bar = \"top\"\n[vt.3]\nscale = 1\n[consol]\na = 1\n");
+    defer d.deinit();
+    try std.testing.expectEqual(@as(usize, 3), d.rootNames().len);
+    try std.testing.expectEqualStrings("console", d.rootNames()[0]);
+    try std.testing.expectEqualStrings("staus-bar", d.keyNames("console")[1]);
+    try std.testing.expectEqualStrings("3", d.vtNames()[0]);
+    try std.testing.expectEqual(@as(usize, 0), d.keyNames("nothing").len);
 }

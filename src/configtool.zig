@@ -267,6 +267,31 @@ pub fn audit(allocator: std.mem.Allocator, path: []const u8, user: bool, w: *std
     var etc_doc: ini.Document = loadDoc(allocator, etcPath(), &problem) catch ini.Document.init(allocator);
     defer etc_doc.deinit();
     var n: usize = 0;
+    // Names that are not settings: a misspelled one is kept in the file and does nothing.
+    for (doc.rootNames()) |name| {
+        if (std.mem.eql(u8, name, "console") or std.mem.eql(u8, name, "vt")) continue;
+        w.print("[{s}]: not a table of settings; they go in [console] or [vt.N]\n", .{name}) catch {};
+        n += 1;
+    }
+    for (doc.vtNames()) |name| {
+        const num = std.fmt.parseInt(u32, name, 10) catch 0;
+        if (num >= 1 and num <= 63) continue;
+        w.print("[vt.{s}]: not a console number (1 to 63)\n", .{name}) catch {};
+        n += 1;
+    }
+    var gbuf0: [24]u8 = undefined;
+    var vt0: u32 = 0;
+    while (vt0 <= 63) : (vt0 += 1) {
+        const g = groupFor(&gbuf0, vt0);
+        for (doc.keyNames(g)) |name| {
+            if (config.find(name) != null) continue;
+            if (nearestSetting(name)) |near|
+                w.print("[{s}] {s}: not a setting (did you mean {s}?)\n", .{ g, name, near }) catch {}
+            else
+                w.print("[{s}] {s}: not a setting\n", .{ g, name }) catch {};
+            n += 1;
+        }
+    }
     var gbuf: [24]u8 = undefined;
     var vt: u32 = 0;
     while (vt <= 63) : (vt += 1) {
@@ -290,6 +315,36 @@ pub fn audit(allocator: std.mem.Allocator, path: []const u8, user: bool, w: *std
         }
     }
     return n;
+}
+
+/// The setting whose name is closest to `name`, if one is a couple of typing mistakes away.
+fn nearestSetting(name: []const u8) ?[]const u8 {
+    var best: ?[]const u8 = null;
+    var best_d: usize = 3;
+    for (&config.keys) |*k| {
+        const d = editDistance(name, k.name);
+        if (d < best_d) {
+            best_d = d;
+            best = k.name;
+        }
+    }
+    return best;
+}
+
+fn editDistance(a: []const u8, b: []const u8) usize {
+    if (a.len > 40 or b.len > 40) return 99;
+    var prev: [41]usize = undefined;
+    var cur: [41]usize = undefined;
+    for (0..b.len + 1) |j| prev[j] = j;
+    for (a, 0..) |ca, i| {
+        cur[0] = i + 1;
+        for (b, 0..) |cb, j| {
+            const sub_cost: usize = if (ca == cb) 0 else 1;
+            cur[j + 1] = @min(@min(prev[j + 1] + 1, cur[j] + 1), prev[j] + sub_cost);
+        }
+        @memcpy(prev[0 .. b.len + 1], cur[0 .. b.len + 1]);
+    }
+    return prev[b.len];
 }
 
 fn check(allocator: std.mem.Allocator, path: []const u8, user: bool) u8 {
@@ -485,6 +540,24 @@ test "the audit finds a bad value and a file that is not TOML, and passes a good
     try std.testing.expectEqual(@as(usize, 0), audit(a, "/nonexistent/none.toml", false, &w2));
     var w3: std.Io.Writer = .fixed(&buf);
     try std.testing.expectEqual(@as(usize, 1), audit(a, "/proc/version", false, &w3));
+}
+
+test "the audit names misspelled settings and tables, and suggests the setting meant" {
+    const a = std.testing.allocator;
+    const path = "/tmp/dkconsole-audit-names-test.toml";
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const z = sys.pathZ(&pb, path).?;
+    _ = sys.unlink(z.ptr);
+    defer _ = sys.unlink(z.ptr);
+    try sys.writePrivateFile(path, "[console]\nstaus-bar = \"top\"\nzzzzzzzz = 1\nscale = 2\n[consol]\nscale = 3\n[vt.99]\nscale = 1\n");
+    var buf: [2048]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try std.testing.expectEqual(@as(usize, 4), audit(a, path, false, &w));
+    const text = w.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, text, "staus-bar: not a setting (did you mean status-bar?)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "zzzzzzzz: not a setting\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "[consol]: not a table of settings") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "[vt.99]: not a console number") != null);
 }
 
 test "only a missing settings file counts as an empty one" {

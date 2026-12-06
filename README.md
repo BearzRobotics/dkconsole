@@ -116,7 +116,8 @@ program is using the mouse. Shift+F1 (or Ctrl+Alt+H) shows a box listing the con
 Print Screen (or Shift+F3) saves a PNG of the screen, with the status bar and any pictures, to
 `screenshot-dir` as `dkconsole-ttyN-YYYYMMDD-HHMMSS.png`, readable by its owner only. By default the
 picture goes to the logged-in user's `~/Pictures` (or their home if there is none), written with that
-user's rights and owned by them; with nobody logged in it goes to `/var/tmp`.
+user's rights and owned by them. With nobody logged in (the login prompt, or a root login) nothing is
+saved unless `screenshot-dir` names a directory. At most one is saved a second.
 Programs that use the kitty graphics protocol, such as `icat`, can show pictures: they are drawn
 above the text, scaled to fit, and scroll with it. Only the first frame of an animation is shown.
 A picture is decoded by a helper that has no rights and no open files, is limited to 40 megapixels (an 8K
