@@ -37,6 +37,8 @@ pub fn build(b: *std.Build) void {
     if (target.result.abi.isMusl()) exe.linkage = .static;
     b.installArtifact(exe);
     b.installFile("data/config.example.toml", "share/dkconsole/config.example.toml");
+    b.installFile("man/dkconsole.1", "share/man/man1/dkconsole.1");
+    b.installFile("man/dkconsole.toml.5", "share/man/man5/dkconsole.toml.5");
 
     // Service files, so a package does not have to write its own: dinit services dktty1 to dktty9
     // and systemd units dktty1.service to dktty9.service, each set made from one source file.

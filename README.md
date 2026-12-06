@@ -37,6 +37,9 @@ Never run `dkttyN` and `ttyN` (or `getty@ttyN`) on the same VT. The dinit files 
 
 ## Configuration
 
+Manual pages: `man dkconsole` (commands, keys, pictures) and `man 5 dkconsole.toml` (every setting).
+They are in `man/` and installed under `share/man`.
+
 TOML, read with toml-zig: `/etc/dkconsole/config.toml` (`$DKCONSOLE_CONFIG` overrides the path),
 with `[console]` for every VT and `[vt.N]` to override keys for one. The shipped defaults and the
 meaning of every key are in `data/config.example.toml` (installed to

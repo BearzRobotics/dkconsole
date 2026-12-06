@@ -1,0 +1,173 @@
+.TH DKCONSOLE 1 "" "dkconsole" "User Commands"
+.SH NAME
+dkconsole \- login console for the Linux virtual terminals, a replacement for agetty
+.SH SYNOPSIS
+.B dkconsole \-\-vt
+.I N
+.br
+.B dkconsole config
+.I COMMAND
+.RI [ OPTIONS ]
+.br
+.B dkconsole report
+.br
+.B dkconsole recovery status
+.br
+.B dkconsole recovery reset \-\-vt
+.I N
+.br
+.B dkconsole
+.RB [ \-\-help | \-\-version ]
+.SH DESCRIPTION
+.B dkconsole
+draws a text console on a Linux virtual terminal (VT) straight to the display (DRM/KMS), reads the
+keyboard and mouse from the input devices (evdev), starts the login program on a pseudo\-terminal
+and runs a terminal emulator between them. It needs no X server, no Wayland and no multiplexer.
+It supports 24\-bit colour, the mouse, bracketed paste, a scrollback with a scroll bar, copy and paste,
+Unicode with a built\-in font (Spleen) or PSF and TrueType fonts, pictures through the kitty graphics protocol, a
+status bar, screenshots, and settings per VT and per user.
+.PP
+The init system starts one
+.B dkconsole \-\-vt N
+for each VT that should have a login (services dktty1 to dktty9 are installed, none enabled).
+.B dkconsole
+then owns that VT: it takes the display when the VT comes to the front and gives it back when
+the user switches away (Ctrl+Alt+F1 to F12 as always). It runs the login program (by default the first of
+/bin/login, /usr/bin/login, /sbin/login, /usr/sbin/login) and restarts it when the session ends.
+If the console cannot start (no display) or crashes three times within a minute, the VT is given to the
+.B fallback
+program (by default agetty) so the machine can always be logged into.
+.SH COMMANDS
+.TP
+.BI \-\-vt " N"
+Run the console on VT
+.IR N " (1 to 63)."
+This is what the service files do; it is not meant to be typed.
+.TP
+.B config tui
+The settings menu. Without sudo it edits the user's own file; the key
+.B S
+runs it again for the system's settings.
+.TP
+.B config list
+Every setting, its value and which layer it comes from.
+.TP
+.BI "config get " KEY
+One setting.
+.TP
+.BI "config set " "KEY VALUE"
+Change a setting. The value is checked first and the file is saved whole or not at all.
+.TP
+.BI "config reset " KEY
+Remove the key from the file, so the default applies again.
+.TP
+.B config check
+Look for mistakes in the settings file (unknown or misspelt keys, wrong types, values out of range).
+.TP
+.B config fonts
+The fonts that can be used.
+.TP
+.B report
+What the console sees (display, connectors and modes, input devices, fonts), for a bug report. Needs no special rights.
+.TP
+.B recovery status
+Says why a console fell back to the plain getty, if it did.
+.TP
+.BI "recovery reset \-\-vt " N
+Starts using the console on that VT again after a fallback.
+.TP
+.BR \-\-version ", " version
+Print the version.
+.TP
+.BR \-\-help ", " help
+Print a short usage text.
+.SH OPTIONS FOR CONFIG
+.TP
+.B \-\-user
+Use the user's own settings,
+.IR ~/.config/dkconsole/config.toml ,
+which apply while that user is logged in on a console. Only look\-and\-feel settings are accepted.
+Without it the system's file,
+.IR /etc/dkconsole/config.toml ,
+is used (root).
+.TP
+.BI \-\-vt " N"
+Only for that console's settings (the
+.B [vt.N]
+table).
+.PP
+Saved settings reach running consoles at once. Every setting is described in
+.BR dkconsole.toml (5).
+.SH KEYS
+.TP
+.B Shift+F1 " or " Ctrl+Alt+H
+List the keys; any key closes the box.
+.TP
+.B Shift+PageUp, Shift+PageDown
+Scroll the history; Shift+Home and Shift+End go to its ends. The mouse wheel does the same.
+.TP
+.B Ctrl+Shift+C, right click
+Copy the selection (dragging with the left button selects and copies on release).
+.TP
+.B Ctrl+Shift+V, Shift+Insert, middle click
+Paste.
+.TP
+.B Print Screen " or " Shift+F3
+Save a screenshot as a PNG in
+.B screenshot\-dir
+(by default the logged\-in user's ~/Pictures), at most one a second.
+.TP
+.B Shift+F2
+Blank the screen at once (see
+.BR blank\-timeout ).
+.PP
+Hold Shift to select while a program is using the mouse.
+.SH PICTURES
+Programs that speak the kitty graphics protocol, such as
+.BR "kitten icat" ,
+show pictures drawn above the text, scaled to fit, scrolling with it. Only the first frame of an
+animation is shown. A picture is decoded by a helper process that has no rights and no open files, and is
+limited by
+.B image\-max\-megapixels
+(default 50), five seconds of CPU and a bounded amount of memory; after a slow one the next pictures are refused for a
+while. The total stored is limited by
+.BR image\-memory .
+.SH EXIT STATUS
+.B config
+and
+.B recovery
+commands return 0 on success, 1 when the requested thing failed (a rejected value, a file that cannot be written) and
+2 for wrong usage. A console started with
+.B \-\-vt
+returns 0 after being stopped and non\-zero when it could not run.
+.SH FILES
+.TP
+.I /etc/dkconsole/config.toml
+system settings
+.TP
+.I ~/.config/dkconsole/config.toml
+a user's settings
+.TP
+.I /usr/share/dkconsole/config.example.toml
+all settings, documented
+.TP
+.I /etc/issue
+the banner shown before each login (setting
+.BR issue\-file )
+.SH ENVIRONMENT
+The login program is started with
+.B TERM
+(setting
+.BR term ,
+default xterm\-256color) and
+.B COLORTERM
+(setting
+.BR colorterm )
+and nothing else of dkconsole's; the log goes to standard error, where the init system collects it
+.RB ( log\-level ).
+.SH SEE ALSO
+.BR dkconsole.toml (5),
+.BR agetty (8),
+.BR login (1)
+.SH AVAILABILITY
+https://github.com/BearzRobotics/dkconsole

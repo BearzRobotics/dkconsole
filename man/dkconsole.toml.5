@@ -1,0 +1,294 @@
+.TH DKCONSOLE.TOML 5 "" "dkconsole" "File formats"
+.SH NAME
+dkconsole.toml \- settings file of dkconsole, the Linux virtual\-terminal login console
+.SH SYNOPSIS
+.nf
+/etc/dkconsole/config.toml
+~/.config/dkconsole/config.toml
+/usr/share/dkconsole/config.example.toml
+.fi
+.SH DESCRIPTION
+dkconsole reads its settings from TOML files. A setting is looked up in layers, the last one
+that sets it winning:
+.IP 1. 3
+the value compiled in (the default shown below);
+.IP 2. 3
+the system file, table
+.BR [console] ;
+.IP 3. 3
+the system file, table
+.BR [vt.N] ,
+for the console on virtual terminal N only;
+.IP 4. 3
+for the look\-and\-feel settings the administrator has not
+.BR locked ,
+the logged\-in user's own file, which applies while that user is logged in on a console and is
+taken off at logout.
+.PP
+Only the keys that are set need to be in a file. Changes reach running consoles at once, except
+.BR fallback ,
+which is read when a console starts. A file with a mistake (an unknown key, a wrong type, a value out of range) is
+reported by
+.B dkconsole config check
+and does not stop the console: the last good settings stay in effect.
+.PP
+Users may set only how the console looks and feels (status bar and clock, colours, cursor, scrollbar,
+padding, font\-size, scale, visual\-bell, blank\-timeout, key repeat, mouse, scrollback\-lines, font,
+fallback\-fonts, mode, display, osc52, screenshot\-dir). Settings that choose a program to run or a file to show
+(login\-program, issue\-file, term, colorterm, fallback, locked, image\-memory, image\-max\-megapixels, log\-level,
+login\-preserve\-env) are the administrator's. The key
+.B locked
+takes further settings away from users, for example
+.BR "locked = ""status\-bar, blank\-timeout""" .
+.PP
+.B dkconsole config
+reads and writes these files with the values checked first; see
+.BR dkconsole (1).
+.SH EXAMPLE
+.nf
+[console]
+status\-bar = "top"
+font\-size = 24
+
+[vt.2]
+color\-scheme = "solarized\-dark"
+.fi
+.SH SETTINGS
+All settings go in the
+.B [console]
+table (or a
+.B [vt.N]
+table). Colours are written
+.BR #rrggbb .
+.TP
+.B font
+(default (empty))
+.br
+Path to a font file: a PSF font (PSF1 or PSF2, plain or gzipped as .psf.gz) or a monospace TrueType font (.ttf). Empty: the built\-in Spleen font. `spleen\-16`, `\-24`, `\-32` and `\-64` pick one built\-in size. List what is on this system with `dkconsole config fonts`.
+.TP
+.B fallback\-fonts
+(default (empty))
+.br
+Font files (PSF or TrueType), separated by commas or spaces, for characters the main font lacks.
+.TP
+.B font\-size
+(default 0)
+.br
+Height of a character cell in pixels. The built\-in font comes in 16, 24, 32 and 64; a TrueType font takes any size. 0 chooses from the screen's physical size, keeping at least 80x24 characters. A PSF font (the ones in /usr/share/consolefonts) has a fixed size of its own, so font\-size does not change it: choose another font file for another size (CyrSlav\-Terminus20x10 is 20 pixels high, for example).
+.TP
+.B scale
+(default 1)
+.br
+1, or 2 to double every pixel on very dense screens.
+.TP
+.B mode
+(default (empty))
+.br
+Display mode, WIDTHxHEIGHT or WIDTHxHEIGHT@HZ, for example "1920x1080". Empty, or a mode the display does not have: its preferred mode. Applies at once.
+.TP
+.B display
+(default (empty))
+.br
+The connector to use, by the kernel's name: HDMI\-A\-1, DP\-2, eDP\-1 and so on. `dkconsole report` lists the names. Empty: the first connected display.
+.TP
+.B login\-program
+(default (empty))
+.br
+The program that asks for the user name and password. Empty: the first of /bin/login, /usr/bin/login, /sbin/login, /usr/sbin/login that exists.
+.TP
+.B term
+(default xterm\-256color)
+.br
+TERM for the login: the terminfo entry programs read this console's capabilities from. The emulator behaves like xterm (256 colours, truecolor, mouse, bracketed paste), so xterm\-256color is right. `xterm` also works, with fewer colours. `linux` is the kernel console's entry: it hides truecolor, and programs then assume the kernel console's own key codes and 16 colours. A name that has no entry on this system falls back to xterm\-256color, xterm, then linux, with a warning in the log. Read when a login starts, so a change reaches the next login.
+.TP
+.B colorterm
+(default truecolor)
+.br
+COLORTERM for the login: "truecolor" or "24bit" tell programs they may send 24\-bit colours; "" leaves the variable unset. It reaches the shell through login\-preserve\-env below.
+.TP
+.B status\-bar
+(default off)
+.br
+A line of text on the top or bottom row of the screen, outside the terminal's rows (programs see one row fewer): off, top or bottom. It follows the terminal's colours, swapped, and is redrawn once a minute, only while its VT is on screen; off, the console never wakes for it.
+.TP
+.B status\-left
+(default {host}  tty{vt}  {help})
+.br
+What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} is YYYY\-MM\-DD and {time} is HH:MM (see clock\-24h), and {help} is a reminder of the help key, Shift+F1. Anything else is shown as written; each is cut off at 200 bytes.
+.TP
+.B status\-right
+(default {date}  {time})
+.br
+What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} is YYYY\-MM\-DD and {time} is HH:MM (see clock\-24h), and {help} is a reminder of the help key, Shift+F1. Anything else is shown as written; each is cut off at 200 bytes.
+.TP
+.B clock\-24h
+(default true)
+.br
+{time} on a 24\-hour clock, or false for 12\-hour with AM/PM.
+.TP
+.B clock\-seconds
+(default false)
+.br
+Show seconds in {time}. The bar then wakes once a second, not once a minute.
+.TP
+.B date\-format
+(default iso)
+.br
+How {date} is written: iso (2026\-12\-05), us (12/05/2026), eu (05/12/2026) or long (Sat 5 Dec 2026). The time zone is the system's (/etc/localtime or TZ).
+.TP
+.B status\-foreground
+(default (empty))
+.br
+The bar's colours, "#rrggbb"; empty: the terminal's colours, swapped.
+.TP
+.B status\-background
+(default (empty))
+.br
+The bar's colours, "#rrggbb"; empty: the terminal's colours, swapped.
+.TP
+.B login\-preserve\-env
+(default true)
+.br
+Run login with \-p (BusyBox, shadow and util\-linux all take it): login normally clears the environment but TERM, so without this COLORTERM never reaches the shell. The only variables dkconsole gives login are TERM and COLORTERM, so nothing else is preserved. Set false for a login\-program that rejects \-p.
+.TP
+.B foreground
+(default (empty))
+.br
+Colours replace the colour scheme's own; each is "#rrggbb", or empty for the scheme's. `palette` takes the 16 ANSI colours in order (black, red, green, yellow, blue, magenta, cyan, white, then the bright ones), separated by commas; fewer than 16 set the first ones.
+.TP
+.B background
+(default (empty))
+.br
+Colours replace the colour scheme's own; each is "#rrggbb", or empty for the scheme's. `palette` takes the 16 ANSI colours in order (black, red, green, yellow, blue, magenta, cyan, white, then the bright ones), separated by commas; fewer than 16 set the first ones.
+.TP
+.B cursor\-color
+(default (empty))
+.br
+Colours replace the colour scheme's own; each is "#rrggbb", or empty for the scheme's. `palette` takes the 16 ANSI colours in order (black, red, green, yellow, blue, magenta, cyan, white, then the bright ones), separated by commas; fewer than 16 set the first ones.
+.TP
+.B palette
+(default (empty))
+.br
+Colours replace the colour scheme's own; each is "#rrggbb", or empty for the scheme's. `palette` takes the 16 ANSI colours in order (black, red, green, yellow, blue, magenta, cyan, white, then the bright ones), separated by commas; fewer than 16 set the first ones.
+.TP
+.B bold\-bright
+(default true)
+.br
+Bold text in the colours 0 to 7 is drawn in 8 to 15, as the Linux console does.
+.TP
+.B padding
+(default 0)
+.br
+Space kept clear around the text, in pixels, and the largest grid to use, in characters (0: as large as fits; at least 20 columns and 5 rows otherwise). The grid is centred in what is left. Useful on a TV that crops the screen edges.
+.TP
+.B max\-columns
+(default 0)
+.br
+Space kept clear around the text, in pixels, and the largest grid to use, in characters (0: as large as fits; at least 20 columns and 5 rows otherwise). The grid is centred in what is left. Useful on a TV that crops the screen edges.
+.TP
+.B max\-rows
+(default 0)
+.br
+Space kept clear around the text, in pixels, and the largest grid to use, in characters (0: as large as fits; at least 20 columns and 5 rows otherwise). The grid is centred in what is left. Useful on a TV that crops the screen edges.
+.TP
+.B issue\-file
+(default /etc/issue)
+.br
+The banner shown before each login. \en \el \es \er \em \ev \eo \ed \et \eu \eU \eS \eS{VAR} and \ee are expanded; a missing file shows nothing. Empty turns the banner off.
+.TP
+.B color\-scheme
+(default campbell)
+.br
+campbell, one\-half\-dark, solarized\-dark or solarized\-light. The older name `colors` still works.
+.TP
+.B cursor\-style
+(default block)
+.br
+The cursor's shape unless a program chooses one: block, bar or underline.
+.TP
+.B scrollback\-lines
+(default 2000)
+.br
+Lines kept for Shift+PageUp; 0 keeps none. History is dropped a block at a time, so the number kept can be a few hundred more or less.
+.TP
+.B scrollbar
+(default auto)
+.br
+A strip at the right edge of the screen showing where it is in the scrollback: off, auto (only while you are scrolled back; the default) or always. Click or drag on it to jump. Shift+PageUp and PageDown, the mouse wheel and Shift+Home/End scroll with it off as well. It covers the last half cell of the last column.
+.TP
+.B cursor\-blink
+(default false)
+.br
+Blinking cursors blink only on the VT you are looking at. Off wakes the machine less.
+.TP
+.B osc52
+(default false)
+.br
+Let programs put text in the paste buffer (OSC 52), up to 1 MiB. Off, only what you select with the mouse is pasted: otherwise any output, even a file being displayed, chooses what your next paste types.
+.TP
+.B fallback
+(default /sbin/agetty \-\-noclear tty%N linux)
+.br
+What to run when the console cannot start (no display) or has crashed three times within a minute. %N is the VT number.
+.TP
+.B log\-level
+(default info)
+.br
+How much the console writes to standard error, where the init system collects it: error, warn, info or debug. info says what was set up (display, font, input devices, login) and every problem; debug adds each VT switch and each step behind it. Applies at once.
+.TP
+.B image\-memory
+(default 256)
+.br
+The most image data (kitty graphics) the terminal stores, in megabytes; 0 turns the protocol off. A picture is stored decoded (4 bytes a pixel), so a 12\-megapixel photo needs 48; one over the limit is refused with ENOMEM.
+.TP
+.B image\-max\-megapixels
+(default 50)
+.br
+The largest picture (kitty graphics) the terminal will decode, in millions of pixels; a bigger one is refused ("invalid data") from its header, before anything is allocated. 8K is 33, a phone's photo 12 to 50. While a picture decodes the console waits (a 50\-megapixel PNG takes a second or so), and after a slow one the next pictures are refused for a while. A decoded picture also needs 4 bytes a pixel of image\-memory (50 megapixels: 200). Applies at once.
+.TP
+.B screenshot\-dir
+(default (empty))
+.br
+Print Screen (or Shift+F3) saves a PNG of the screen here as dkconsole\-ttyN\-YYYYMMDD\-HHMMSS.png, readable by its owner only. The directory must exist. Empty: the logged\-in user's ~/Pictures (their home if there is none), written with their rights; nothing saved with nobody logged in (or as root) unless a path is set here. A path, or ~/something for a user's own directory. At most one screenshot a second.
+.TP
+.B key\-repeat\-delay
+(default 0)
+.br
+Key repeat on every keyboard: milliseconds before a held key repeats, and repeats per second. 0 keeps the keyboard's own (the kernel's 250 ms and 33/s). Once set, a value put back to 0 takes a restart of the console to undo.
+.TP
+.B key\-repeat\-rate
+(default 0)
+.br
+Key repeat on every keyboard: milliseconds before a held key repeats, and repeats per second. 0 keeps the keyboard's own (the kernel's 250 ms and 33/s). Once set, a value put back to 0 takes a restart of the console to undo.
+.TP
+.B mouse
+(default true)
+.br
+false ignores mice and touchpads: no pointer, no selecting, no wheel.
+.TP
+.B blank\-timeout
+(default 0)
+.br
+Seconds without input before the screen goes black (0: never). Any key or click wakes it and is not passed on; Shift+F2 blanks at once. The screen is drawn black; the display itself is not switched off.
+.TP
+.B visual\-bell
+(default false)
+.br
+Flash a frame around the screen when a program rings the bell (BEL).
+.TP
+.B locked
+(default (empty))
+.br
+Every user may keep their own settings in ~/.config/dkconsole/config.toml (same keys, a [console] table and [vt.N] tables); they apply while that user is logged in on a console and are taken off at logout. This file stays the default. A user may set only how the console looks and feels (the status bar and clock, colors, cursor, scrollbar, padding, font\-size, scale, visual\-bell, blank\-timeout, key repeat, mouse, scrollback\-lines, font, fallback\-fonts, mode, display, osc52, screenshot\-dir); never a program to run or a file to show. `locked` takes settings away from users as well: locked = "status\-bar, blank\-timeout" `dkconsole config tui` run without sudo edits the user's own file.
+.SH FILES
+.TP
+.I /etc/dkconsole/config.toml
+the system settings
+.TP
+.I ~/.config/dkconsole/config.toml
+a user's own settings
+.TP
+.I /usr/share/dkconsole/config.example.toml
+every setting with its default and a longer description
+.SH SEE ALSO
+.BR dkconsole (1)

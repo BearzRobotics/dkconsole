@@ -84,3 +84,20 @@ test "every setting has help and a known group, and every entry is a setting" {
     for (&table) |*i| try testing.expect(config.find(i.name) != null);
     try testing.expectEqual(config.keys.len, table.len);
 }
+
+test "the manual page describes every setting" {
+    const sys = @import("sys.zig");
+    const page = sys.readFile(testing.allocator, "man/dkconsole.toml.5", 1 << 20) catch return error.SkipZigTest;
+    defer testing.allocator.free(page);
+    for (&config.keys) |*k| {
+        // roff writes the hyphen of a name as \-: the page has ".B font\-size" on a line of its own
+        const name = try std.mem.replaceOwned(u8, testing.allocator, k.name, "-", "\\-");
+        defer testing.allocator.free(name);
+        const line = try std.fmt.allocPrint(testing.allocator, "\n.B {s}\n", .{name});
+        defer testing.allocator.free(line);
+        if (std.mem.indexOf(u8, page, line) == null) {
+            std.debug.print("man/dkconsole.toml.5 does not describe '{s}'\n", .{k.name});
+            return error.MissingInManPage;
+        }
+    }
+}
