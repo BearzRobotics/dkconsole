@@ -107,6 +107,20 @@ fn decodePng(gpa: std.mem.Allocator, data: []const u8) vt.sys.DecodeError!vt.sys
 
 extern "c" fn tcgetpgrp(fd: c_int) c_int;
 
+/// Where a screenshot goes. `configured` is the setting: a path, `~` or `~/...` (the user's home), or
+/// empty (the user's Pictures directory if there is one, else their home; with nobody logged in, /var/tmp).
+fn screenshotDir(buf: []u8, configured: []const u8, home: ?[]const u8, has_pictures: bool) ?[]const u8 {
+    if (configured.len == 0) {
+        const h = home orelse return "/var/tmp";
+        return std.fmt.bufPrint(buf, "{s}{s}", .{ h, if (has_pictures) "/Pictures" else "" }) catch null;
+    }
+    if (configured[0] == '~') {
+        const h = home orelse return "/var/tmp";
+        return std.fmt.bufPrint(buf, "{s}{s}", .{ h, configured[1..] }) catch null;
+    }
+    return configured;
+}
+
 /// A user's settings file is read up to this size.
 const user_config_max = 64 * 1024;
 /// How long after the login prints something to look at who it belongs to.
@@ -297,6 +311,8 @@ pub const Console = struct {
     /// once it is not root's. Null at the login prompt.
     user_doc: @import("tomlcfg.zig").Document = undefined,
     user_loaded: bool = false,
+    /// Whose settings `user_doc` holds; a reload keeps them when the file cannot be read or parsed.
+    user_doc_uid: ?u32 = null,
     session_uid: ?u32 = null,
     /// When to look at who the login's process belongs to: after it has printed something.
     session_check_at: ?i64 = null,
@@ -522,9 +538,13 @@ pub const Console = struct {
     /// Reads the logged-in user's own settings, if there is a user: `~/.config/dkconsole/config.toml`,
     /// opened with that user's rights (see `sys.readFileAs`).
     fn reloadUserDoc(self: *Console) void {
-        if (self.user_loaded) self.user_doc.deinit();
-        self.user_doc = @import("tomlcfg.zig").Document.init(self.allocator);
-        self.user_loaded = true;
+        // Someone else's settings (or nobody's) go; the same user's stay if their file is now broken.
+        if (!self.user_loaded or self.user_doc_uid != self.session_uid) {
+            if (self.user_loaded) self.user_doc.deinit();
+            self.user_doc = @import("tomlcfg.zig").Document.init(self.allocator);
+            self.user_loaded = true;
+            self.user_doc_uid = self.session_uid;
+        }
         const uid = self.session_uid orelse return;
         const pw = std.c.getpwuid(uid) orelse return;
         const home = std.mem.span(pw.dir orelse return);
@@ -536,12 +556,16 @@ pub const Console = struct {
 
     fn loadUserDocFrom(self: *Console, path: []const u8, uid: u32, gid: u32) void {
         const text = sys.readFileAs(self.allocator, uid, gid, path, user_config_max) catch |e| {
-            if (e != error.NotFound) log.warn("{s}: cannot read it ({s}); the user's settings are not used", .{ path, @errorName(e) });
+            if (e == error.NotFound) {
+                // The file is gone: so are the settings in it.
+                self.user_doc.deinit();
+                self.user_doc = @import("tomlcfg.zig").Document.init(self.allocator);
+            } else log.warn("{s}: cannot read it ({s}); the user's settings stay as they were", .{ path, @errorName(e) });
             return;
         };
         defer self.allocator.free(text);
         const doc = @import("tomlcfg.zig").Document.parse(self.allocator, text) catch {
-            log.warn("{s}: not valid TOML; the user's settings are not used", .{path});
+            log.warn("{s}: not valid TOML; the user's settings stay as they were", .{path});
             return;
         };
         self.user_doc.deinit();
@@ -688,6 +712,16 @@ pub const Console = struct {
         self.dev = null;
     }
 
+    /// A font file the user chose is read with that user's rights, not root's; the system's with root's.
+    fn addFontFile(self: *Console, set: *FontSet, path: []const u8, h: u32, from_user: bool) bool {
+        const uid = self.session_uid orelse return set.addFile(self.allocator, path, h);
+        if (!from_user) return set.addFile(self.allocator, path, h);
+        const pw = std.c.getpwuid(uid) orelse return false;
+        const saved = sys.enterFsUser(uid, pw.gid);
+        defer sys.leaveFsUser(saved);
+        return set.addFile(self.allocator, path, h);
+    }
+
     /// Fonts, then the grid that fits the screen.
     fn buildLayout(self: *Console) !void {
         return self.buildLayoutWith(self.settings.font);
@@ -697,19 +731,13 @@ pub const Console = struct {
         const a = self.allocator;
         var set: FontSet = .{};
         errdefer set.deinit(a);
-        // A font a user chose is read with that user's rights, not root's.
-        const as_user: ?sys.FsUser = if (self.session_uid) |u| blk: {
-            const pw = std.c.getpwuid(u) orelse break :blk null;
-            break :blk sys.enterFsUser(u, pw.gid);
-        } else null;
-        defer if (as_user) |s| sys.leaveFsUser(s);
 
         var h = self.settings.font_size * self.settings.scale;
         if (h == 0) h = drm.chooseFontHeight(self.out.width(), self.out.height(), self.out.mm_height) * self.settings.scale;
         var main_ok = false;
         // `config fonts` lists the built-in fonts by name: spleen-16, -24, -32 and -64.
         const builtin_height = psf.builtinHeight(font);
-        if (builtin_height == null and font.len > 0) main_ok = set.addFile(a, font, h);
+        if (builtin_height == null and font.len > 0) main_ok = self.addFontFile(&set, font, h, self.settings.font_from_user);
         // A TrueType cell is not half as wide as it is tall: shrink until 80 columns fit.
         const main_face = main_ok and set.faces.items.len > 0;
         if (main_face) {
@@ -721,7 +749,7 @@ pub const Console = struct {
         }
         if (!main_ok) try set.addBuiltin(a, builtin_height orelse if (self.settings.font_size == 0) h / self.settings.scale else self.settings.font_size);
         var it = std.mem.tokenizeAny(u8, self.settings.fallback_fonts, ", ");
-        while (it.next()) |path| _ = set.addFile(a, path, h);
+        while (it.next()) |path| _ = self.addFontFile(&set, path, h, self.settings.fallback_from_user);
         // The built-in fonts of the same size back up a font from disk.
         if (main_ok and set.fonts.items.len > 0) try set.addBuiltin(a, set.fonts.items[0].height);
         if (main_ok and set.fonts.items.len == 0) try set.addBuiltin(a, 16);
@@ -1929,6 +1957,30 @@ pub const Console = struct {
 
     /// Saves the screen as a PNG in `screenshot-dir`, and flashes the frame to say so.
     fn takeScreenshot(self: *Console) void {
+        // With a user logged in the picture is theirs: saved in their directory, with their rights.
+        var home_buf: [std.fs.max_path_bytes]u8 = undefined;
+        var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+        var home: ?[]const u8 = null;
+        var gid: u32 = 0;
+        if (self.session_uid) |u| if (std.c.getpwuid(u)) |pw| {
+            gid = pw.gid;
+            if (pw.dir) |d| {
+                const text = std.mem.span(d);
+                if (text.len > 0 and text.len < home_buf.len) {
+                    @memcpy(home_buf[0..text.len], text);
+                    home = home_buf[0..text.len];
+                }
+            }
+        };
+        var pictures_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const pictures = if (home) |h| (std.fmt.bufPrint(&pictures_buf, "{s}/Pictures", .{h}) catch null) else null;
+        const dir = screenshotDir(&dir_buf, self.settings.screenshot_dir, home, if (pictures) |p| sys.exists(p) else false) orelse return;
+        const as_user: ?sys.FsUser = if (home != null) sys.enterFsUser(self.session_uid.?, gid) else null;
+        defer if (as_user) |s| sys.leaveFsUser(s);
+        self.saveScreenshot(dir);
+    }
+
+    fn saveScreenshot(self: *Console, dir: []const u8) void {
         const a = self.allocator;
         const w = self.out.width();
         const h = self.out.height();
@@ -1959,9 +2011,9 @@ pub const Console = struct {
         while (n < 100) : (n += 1) {
             var name: [256]u8 = undefined;
             const path = if (n == 1)
-                std.fmt.bufPrint(&name, "{s}/dkconsole-tty{d}-{d:0>4}{d:0>2}{d:0>2}-{d:0>2}{d:0>2}{d:0>2}.png", .{ self.settings.screenshot_dir, self.vt_num, t.year, t.month, t.day, t.hour, t.minute, t.second }) catch return
+                std.fmt.bufPrint(&name, "{s}/dkconsole-tty{d}-{d:0>4}{d:0>2}{d:0>2}-{d:0>2}{d:0>2}{d:0>2}.png", .{ dir, self.vt_num, t.year, t.month, t.day, t.hour, t.minute, t.second }) catch return
             else
-                std.fmt.bufPrint(&name, "{s}/dkconsole-tty{d}-{d:0>4}{d:0>2}{d:0>2}-{d:0>2}{d:0>2}{d:0>2}-{d}.png", .{ self.settings.screenshot_dir, self.vt_num, t.year, t.month, t.day, t.hour, t.minute, t.second, n }) catch return;
+                std.fmt.bufPrint(&name, "{s}/dkconsole-tty{d}-{d:0>4}{d:0>2}{d:0>2}-{d:0>2}{d:0>2}{d:0>2}-{d}.png", .{ dir, self.vt_num, t.year, t.month, t.day, t.hour, t.minute, t.second, n }) catch return;
             if (sys.writePrivateFile(path, png)) {
                 log.info("screenshot saved: {s} ({d}x{d})", .{ path, w, h });
                 @memcpy(self.last_shot[0..path.len], path);
@@ -1972,7 +2024,7 @@ pub const Console = struct {
             } else |e| switch (e) {
                 error.Exists => continue,
                 else => {
-                    log.warn("screenshot: cannot write in {s} ({s})", .{ self.settings.screenshot_dir, @errorName(e) });
+                    log.warn("screenshot: cannot write in {s} ({s})", .{ dir, @errorName(e) });
                     return;
                 },
             }
@@ -2618,6 +2670,61 @@ test "a user's file is read with their rights, and applies only while they are l
     // The real user id of a process, from /proc.
     try std.testing.expectEqual(@as(?u32, uid), sys.processUid(a, std.c.getpid()));
     try std.testing.expectEqual(@as(?u32, null), sys.processUid(a, 2147483647));
+}
+
+test "a typo in the user's file keeps their last good settings; a deleted file clears them" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    const uid = std.c.getuid();
+    const gid = std.c.getgid();
+    const path = "/tmp/dkconsole-user-typo-test.toml";
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const z = sys.pathZ(&pb, path).?;
+    _ = sys.unlink(z.ptr);
+    defer _ = sys.unlink(z.ptr);
+    c.session_uid = uid;
+    c.user_doc = @import("tomlcfg.zig").Document.init(a);
+    c.user_loaded = true;
+    c.user_doc_uid = uid;
+
+    try sys.writePrivateFile(path, "[console]\nstatus-bar = \"top\"\n");
+    c.loadUserDocFrom(path, uid, gid);
+    try std.testing.expectEqualStrings("top", c.user_doc.get("console", "status-bar").?);
+    // Saved half way through an edit: the last good settings stay.
+    _ = sys.unlink(z.ptr);
+    try sys.writePrivateFile(path, "[console\nstatus-bar = ");
+    c.loadUserDocFrom(path, uid, gid);
+    try std.testing.expectEqualStrings("top", c.user_doc.get("console", "status-bar").?);
+    // The file is removed: the settings go with it.
+    _ = sys.unlink(z.ptr);
+    c.loadUserDocFrom(path, uid, gid);
+    try std.testing.expect(c.user_doc.get("console", "status-bar") == null);
+}
+
+test "the user's layer goes away at logout" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    c.session_uid = std.c.getuid();
+    c.user_doc = @import("tomlcfg.zig").Document.init(a);
+    c.user_loaded = true;
+    c.user_doc_uid = c.session_uid;
+    _ = try c.user_doc.set("console", "status-bar", "top");
+    c.loginExited();
+    try std.testing.expect(c.session_uid == null);
+    try std.testing.expect(c.user_doc.get("console", "status-bar") == null);
+    try std.testing.expect(!std.mem.eql(u8, c.settings.status_bar, "top"));
+}
+
+test "screenshots go to the user's home, Pictures, or where they chose, and to /var/tmp with nobody in" {
+    var b: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("/var/tmp", screenshotDir(&b, "", null, false).?);
+    try std.testing.expectEqualStrings("/home/ann", screenshotDir(&b, "", "/home/ann", false).?);
+    try std.testing.expectEqualStrings("/home/ann/Pictures", screenshotDir(&b, "", "/home/ann", true).?);
+    try std.testing.expectEqualStrings("/home/ann/shots", screenshotDir(&b, "~/shots", "/home/ann", true).?);
+    try std.testing.expectEqualStrings("/var/tmp", screenshotDir(&b, "~/shots", null, false).?);
+    try std.testing.expectEqualStrings("/srv/shots", screenshotDir(&b, "/srv/shots", "/home/ann", true).?);
 }
 
 test "a screenshot is a PNG of the screen, in a file only its owner can read" {

@@ -60,13 +60,18 @@ pub const ReadError = error{ NotFound, AccessDenied, TooBig, Failed, OutOfMemory
 pub fn readFile(allocator: std.mem.Allocator, path: []const u8, max: usize) ReadError![]u8 {
     var b: [std.fs.max_path_bytes]u8 = undefined;
     const z = pathZ(&b, path) orelse return error.Failed;
-    const fd = open(z.ptr, O_RDONLY | O_CLOEXEC);
+    // O_NONBLOCK, and only a regular file: opening a FIFO a user left in the way would otherwise
+    // hold the whole console until something wrote to it.
+    const fd = open(z.ptr, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) return switch (errno()) {
         2 => error.NotFound,
         EACCES => error.AccessDenied,
         else => error.Failed,
     };
     defer _ = close(fd);
+    var st: std.os.linux.Statx = undefined;
+    const rc = std.os.linux.statx(fd, "", std.os.linux.AT.EMPTY_PATH, .{ .TYPE = true }, &st);
+    if (std.os.linux.errno(rc) != .SUCCESS or (st.mode & 0o170000) != 0o100000) return error.Failed;
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
     var chunk: [4096]u8 = undefined;
@@ -512,4 +517,20 @@ test "a gzip-compressed font file is unpacked, and a limit is kept" {
     try std.testing.expectEqualStrings("hello font\n", out);
     try std.testing.expectError(error.TooBig, gunzip(std.testing.allocator, &gz, 4));
     try std.testing.expectError(error.Failed, gunzip(std.testing.allocator, "\x1f\x8bnot gzip", 1024));
+}
+
+extern fn mkfifo(path: [*:0]const u8, mode: c_uint) c_int;
+
+test "a FIFO in the place of a file is refused at once, not waited on" {
+    const path = "/tmp/dkconsole-fifo-test";
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const z = pathZ(&pb, path).?;
+    _ = unlink(z.ptr);
+    try std.testing.expectEqual(@as(c_int, 0), mkfifo(z.ptr, 0o600));
+    defer _ = unlink(z.ptr);
+    try std.testing.expectError(error.Failed, readFile(std.testing.allocator, path, 1024));
+    try std.testing.expectError(error.Failed, readFontFile(std.testing.allocator, path, 1024));
+    // Ordinary files, and the files of /proc, still read.
+    const v = try readFile(std.testing.allocator, "/proc/version", 4096);
+    std.testing.allocator.free(v);
 }

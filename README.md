@@ -93,12 +93,15 @@ act like a VT100.
 
 `/etc/dkconsole/config.toml` is the system's default. Each user may also keep
 `~/.config/dkconsole/config.toml`, which applies while they are logged in on a console and goes
-away at logout, so one user can have the status bar on and another off. A user may set only how the
-console looks and feels (status bar and clock, colors, cursor, scroll bar, padding, font size, visual
-bell, blank timeout, key repeat, mouse, scrollback); anything that runs a program, reads a file or
-reaches the hardware as root stays with the administrator, who can also `locked = "status-bar, ..."`
-more of them. `dkconsole config tui` without sudo edits the user's own file, and
-`dkconsole config set --user KEY VALUE` does the same from the command line.
+away at logout, so one user can have the status bar on and another off. A user may set how the
+console looks and feels (status bar and clock, colors, cursor, scroll bar, padding, font size and
+font, visual bell, blank timeout, key repeat, mouse, scrollback, display mode, where screenshots go).
+A font the user names is read with the user's own file rights, as the settings file is, and a
+screenshot is saved with their rights. What runs a program or uses the console's own rights
+(`login-program`, `issue-file`, `fallback`, `term`, `image-memory`, `log-level`) stays with the
+administrator, who can also take more away with `locked = "status-bar, ..."`. In the settings menu a
+user sees every setting, the administrator's greyed out, and `S` runs the menu again under sudo for the
+system's. `dkconsole config set --user KEY VALUE` does the same from the command line.
 
 ## Copy and paste
 
@@ -111,7 +114,9 @@ program is using the mouse. Shift+F1 (or Ctrl+Alt+H) shows a box listing the con
 ## Screenshots and pictures
 
 Print Screen (or Shift+F3) saves a PNG of the screen, with the status bar and any pictures, to
-`screenshot-dir` (default `/var/tmp`) as `dkconsole-ttyN-YYYYMMDD-HHMMSS.png`, readable by root only.
+`screenshot-dir` as `dkconsole-ttyN-YYYYMMDD-HHMMSS.png`, readable by its owner only. By default the
+picture goes to the logged-in user's `~/Pictures` (or their home if there is none), written with that
+user's rights and owned by them; with nobody logged in it goes to `/var/tmp`.
 Programs that use the kitty graphics protocol, such as `icat`, can show pictures: they are drawn
 above the text, scaled to fit, and scroll with it. Only the first frame of an animation is shown.
 

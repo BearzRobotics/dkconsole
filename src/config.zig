@@ -85,7 +85,7 @@ pub const keys = [_]Key{
     .{ .name = "blank-timeout", .kind = .int, .default = "0", .min = 0, .max = 86400 },
     .{ .name = "visual-bell", .kind = .boolean, .default = "false" },
     // Where Print Screen (or Shift+F3) saves a PNG of the screen.
-    .{ .name = "screenshot-dir", .kind = .string, .default = "/var/tmp" },
+    .{ .name = "screenshot-dir", .kind = .string, .default = "" },
     // Settings a user may not change in their own file, separated by commas (see `user_keys`).
     .{ .name = "locked", .kind = .list, .default = "" },
     .{ .name = "image-memory", .kind = .int, .default = "256", .min = 0, .max = 4096 },
@@ -133,7 +133,7 @@ pub fn check(key: *const Key, value: []const u8) ?[]const u8 {
                 var it = std.mem.tokenizeAny(u8, value, ", ");
                 while (it.next()) |name| if (find(name) == null) return "expected setting names separated by commas";
             }
-            if (std.mem.eql(u8, key.name, "screenshot-dir") and (value.len == 0 or value[0] != '/' or value.len > 200)) return "expected an absolute directory path";
+            if (std.mem.eql(u8, key.name, "screenshot-dir") and (value.len > 200 or (value.len > 0 and value[0] != '/' and !(value[0] == '~' and (value.len == 1 or value[1] == '/'))))) return "expected an absolute directory path, or one starting with ~/ (empty: your home, or /var/tmp)";
             if (isColorKey(key.name) and value.len > 0 and parseColor(value) == null) return "expected a colour as #rrggbb";
             if (std.mem.eql(u8, key.name, "palette")) {
                 var n: usize = 0;
@@ -206,7 +206,7 @@ pub const user_keys = [_][]const u8{
     "max-rows",      "font-size",        "scale",             "visual-bell",
     "blank-timeout", "key-repeat-delay", "key-repeat-rate",   "mouse",
     "font",          "fallback-fonts",   "mode",              "display",
-    "osc52",
+    "osc52",         "screenshot-dir",
 };
 
 pub fn userMay(name: []const u8) bool {
@@ -267,6 +267,9 @@ fn sharedOptions(color_scheme: []const u8, cursor: []const u8, scrollback: u32, 
 /// Typed, resolved settings for one VT.
 pub const Settings = struct {
     font: []const u8,
+    /// Whether the user's own file chose them: then they are read with the user's rights.
+    font_from_user: bool,
+    fallback_from_user: bool,
     fallback_fonts: []const u8,
     font_size: u32,
     scale: u32,
@@ -322,6 +325,8 @@ pub const Settings = struct {
         const shared = sharedOptions(L.get(layers, vt, "color-scheme"), L.get(layers, vt, "cursor-style"), L.int(layers, vt, "scrollback-lines"), ini.parseBool(L.get(layers, vt, "osc52")) orelse false);
         return .{
             .font = L.get(layers, vt, "font"),
+            .font_from_user = lookup(layers, vt, find("font").?).source == .user,
+            .fallback_from_user = lookup(layers, vt, find("fallback-fonts").?).source == .user,
             .fallback_fonts = L.get(layers, vt, "fallback-fonts"),
             .font_size = L.int(layers, vt, "font-size"),
             .scale = @max(1, L.int(layers, vt, "scale")),
@@ -509,10 +514,13 @@ test "input and power settings" {
 }
 
 test "screenshot-dir must be an absolute path" {
-    try testing.expectEqualStrings("/var/tmp", Settings.resolve(.{}, 1).screenshot_dir);
+    try testing.expectEqualStrings("", Settings.resolve(.{}, 1).screenshot_dir);
     try testing.expect(check(find("screenshot-dir").?, "/root/shots") == null);
+    try testing.expect(check(find("screenshot-dir").?, "~/Pictures") == null);
+    try testing.expect(check(find("screenshot-dir").?, "~") == null);
+    try testing.expect(check(find("screenshot-dir").?, "") == null);
     try testing.expect(check(find("screenshot-dir").?, "shots") != null);
-    try testing.expect(check(find("screenshot-dir").?, "") != null);
+    try testing.expect(check(find("screenshot-dir").?, "~other/x") != null);
 }
 
 test "a user's file overrides the system's for the settings a user may set, unless locked" {
@@ -539,7 +547,7 @@ test "a user's file overrides the system's for the settings a user may set, unle
     try testing.expect(check(find("locked").?, "not-a-setting") != null);
     // Everything a user may set is a real setting, and nothing dangerous is on the list.
     for (user_keys) |k| try testing.expect(find(k) != null);
-    for ([_][]const u8{ "login-program", "issue-file", "screenshot-dir", "term", "colorterm", "fallback", "locked", "image-memory", "log-level", "login-preserve-env" }) |k| try testing.expect(!userMay(k));
+    for ([_][]const u8{ "login-program", "issue-file", "term", "colorterm", "fallback", "locked", "image-memory", "log-level", "login-preserve-env" }) |k| try testing.expect(!userMay(k));
 }
 
 test "layout and date settings" {

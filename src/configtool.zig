@@ -363,7 +363,12 @@ pub fn change(allocator: std.mem.Allocator, path: []const u8, user: bool, vt: u3
         return false;
     };
     if (user) {
-        var etc_doc = loadDoc(allocator, etcPath(), problem) catch return false;
+        var etc_doc = loadDoc(allocator, etcPath(), problem) catch {
+            var keep: [200]u8 = undefined;
+            const why = std.fmt.bufPrint(&keep, "{s}", .{problem.text()}) catch "";
+            problem.set("the system's settings, {s}, are broken ({s}); an administrator must repair it", .{ etcPath(), why });
+            return false;
+        };
         defer etc_doc.deinit();
         if (userRefusal(&etc_doc, name)) |why| {
             problem.set("{s}", .{why});
