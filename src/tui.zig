@@ -315,6 +315,11 @@ pub const App = struct {
 
     fn apply(self: *App, value: ?[]const u8) void {
         const key = self.selected();
+        // The same value again changes nothing, and in your own file would pin it over the system's.
+        if (value) |v| if (std.mem.eql(u8, v, self.current(key).text) and !(self.mineHas(key))) {
+            self.say(false, "{s}: unchanged", .{key.name});
+            return;
+        };
         // Writing waits for the disk, which can take long on a busy machine: say so first.
         self.say(false, "Saving {s} ...", .{key.name});
         if (self.redraw) |f| f(self);
@@ -328,6 +333,14 @@ pub const App = struct {
             self.saved = true;
             if (value) |v| self.say(false, "Saved: {s} = {s}   (consoles read it again by themselves)", .{ key.name, if (v.len == 0) "(empty)" else v }) else self.say(false, "Saved: {s} is back to its default", .{key.name});
         } else self.say(true, "{s}: {s}", .{ key.name, problem.text() });
+    }
+
+    /// Whether the file being edited sets `key` itself.
+    fn mineHas(self: *const App, key: *const config.Key) bool {
+        var gbuf: [24]u8 = undefined;
+        const g = if (self.vt == 0) config.group else (std.fmt.bufPrint(&gbuf, "vt:{d}", .{self.vt}) catch config.group);
+        const doc: *const ini.Document = if (self.mine) |*m| m else &self.etc;
+        return doc.has(g, key.name);
     }
 
     fn locked(self: *const App) bool {

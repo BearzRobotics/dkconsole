@@ -131,6 +131,36 @@ const help_lines = [_]HelpLine{
     .{ .keys = "", .text = "" },
     .{ .keys = "Settings", .text = "dkconsole config tui" },
 };
+/// Which of the four colors a key combination gets.
+fn helpTint(piece: []const u8) usize {
+    if (std.mem.startsWith(u8, piece, "Ctrl+Alt")) return 0;
+    if (std.mem.startsWith(u8, piece, "Ctrl+Shift")) return 1;
+    if (std.mem.startsWith(u8, piece, "Shift")) return 2;
+    return 3;
+}
+
+fn luminance(c: u32) f32 {
+    const ch = struct {
+        fn f(v: u32) f32 {
+            const x = @as(f32, @floatFromInt(v)) / 255.0;
+            return if (x <= 0.03928) x / 12.92 else std.math.pow(f32, (x + 0.055) / 1.055, 2.4);
+        }
+    }.f;
+    return 0.2126 * ch((c >> 16) & 255) + 0.7152 * ch((c >> 8) & 255) + 0.0722 * ch(c & 255);
+}
+
+/// WCAG contrast ratio of two colors.
+fn contrastRatio(a: u32, b: u32) f32 {
+    const la = luminance(a);
+    const lb = luminance(b);
+    return (@max(la, lb) + 0.05) / (@min(la, lb) + 0.05);
+}
+
+/// `tint` when it reads on `bg` (contrast 4.5), otherwise the plain text color.
+fn pickContrast(tint: u32, plain: u32, bg: u32) u32 {
+    return if (contrastRatio(tint, bg) >= 4.5) tint else plain;
+}
+
 /// Columns taken by the keys, and the space after them.
 const help_key_cols = 27;
 const help_gap = 3;
@@ -1979,8 +2009,15 @@ pub const Console = struct {
         const row = (self.rows - h) / 2;
         // Colors unless NO_COLOR is set to something (https://no-color.org).
         const color = if (sys.env("NO_COLOR")) |v| v.len == 0 else true;
-        const key_fg = if (color) render.pack(self.state.colors.palette[14]) else fg;
-        const title_fg = if (color) render.pack(self.state.colors.palette[11]) else fg;
+        const title_fg = if (color) pickContrast(render.pack(self.state.colors.palette[11]), fg, bg) else fg;
+        // Keys are colored by their modifiers: Ctrl+Alt one color, Ctrl+Shift another, Shift a third,
+        // the rest a fourth. A bare key after a slash (PageDown) takes the color before it.
+        const tints = [4]u32{
+            pickContrast(render.pack(self.state.colors.palette[14]), fg, bg),
+            pickContrast(render.pack(self.state.colors.palette[10]), fg, bg),
+            pickContrast(render.pack(self.state.colors.palette[11]), fg, bg),
+            pickContrast(render.pack(self.state.colors.palette[13]), fg, bg),
+        };
         var blanks: [help_lines.len + 2][]const u8 = undefined;
         @memset(&blanks, "");
         self.renderer.drawPanel(buf, self.origin_x, self.origin_y, col, row, w, &blanks, fg, bg);
@@ -1988,7 +2025,19 @@ pub const Console = struct {
         self.renderer.drawText(buf, self.origin_x, y0, col + 1, w - 2, "dkconsole keys", title_fg, bg);
         for (help_lines, 0..) |l, i| {
             const y = y0 + @as(u32, @intCast(i + 2)) * self.renderer.cell_h;
-            self.renderer.drawText(buf, self.origin_x, y, col + 1, help_key_cols, l.keys, key_fg, bg);
+            var x: u32 = col + 1;
+            var tint: u32 = fg;
+            var pieces = std.mem.splitSequence(u8, l.keys, " / ");
+            var first = true;
+            while (pieces.next()) |piece| : (first = false) {
+                if (!first) {
+                    self.renderer.drawText(buf, self.origin_x, y, x, 3, " / ", fg, bg);
+                    x += 3;
+                }
+                if (color and (first or std.mem.indexOfScalar(u8, piece, '+') != null)) tint = tints[helpTint(piece)];
+                self.renderer.drawText(buf, self.origin_x, y, x, @intCast(piece.len), piece, tint, bg);
+                x += @intCast(piece.len);
+            }
             self.renderer.drawText(buf, self.origin_x, y, col + 1 + help_key_cols + help_gap, w -| (2 + help_key_cols + help_gap), l.text, fg, bg);
         }
     }
@@ -2634,6 +2683,16 @@ test "the bell flashes only when asked to, and for a short while" {
     try std.testing.expect(c.powerDue(c.bell_until.? + 1));
     try std.testing.expect(c.bell_until == null);
     c.have_display = false;
+}
+
+test "help colors group the modifiers, and a color that does not read gives way to the text color" {
+    try std.testing.expectEqual(@as(usize, 0), helpTint("Ctrl+Alt+H"));
+    try std.testing.expectEqual(@as(usize, 1), helpTint("Ctrl+Shift+V"));
+    try std.testing.expectEqual(@as(usize, 2), helpTint("Shift+F2"));
+    try std.testing.expectEqual(@as(usize, 3), helpTint("Print Screen"));
+    try std.testing.expect(contrastRatio(0xffffff, 0x000000) > 20);
+    try std.testing.expectEqual(@as(u32, 0xcccccc), pickContrast(0x303030, 0xcccccc, 0x202020));
+    try std.testing.expectEqual(@as(u32, 0x00ffff), pickContrast(0x00ffff, 0xcccccc, 0x202020));
 }
 
 test "Shift+F1 opens the key help, and the next key closes it without typing" {
