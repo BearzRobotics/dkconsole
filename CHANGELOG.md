@@ -1,13 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.4.0-rc3 (release candidate)
+
+Fixes over rc2.
 
 - Manual pages: `dkconsole(1)` (commands, keys, pictures) and `dkconsole.toml(5)` (every setting); installed under `share/man`. A test fails if a setting is missing from the page.
 - The console no longer draws frames while idle (the cursor and pointer rows were marked on every pass, so each finished flip asked for another frame: 60 a second). Fixes the flicker at the top of the screen.
 - With a picture on screen every change redraws the whole frame (row-only drawing left black lines and pointer trails).
 - The console uses Zig's own allocator instead of libc `malloc`: a static musl with mimalloc faulted in `malloc_usable_size` at start.
 - `log-level = debug` logs how many frames were drawn each second.
-
 - **`image-max-megapixels`** (default 50) sets the largest picture the terminal decodes; rc2's fixed
   40 refused a 48-megapixel photo. 8K is 33. Administrator-only.
 - The console logs why it refused a picture (too big, too soon after a slow one, damaged) and how a
@@ -16,6 +17,9 @@
   pixels behind.
 - The menu's mode and display lists work for a user who cannot open `/dev/dri` (read from sysfs).
 - The status bar keeps a cell clear at both ends.
+- The screen is painted before the mode is set when a VT comes back to the front (less flash).
+- `scripts/tty-check.sh`: a walk through what the console draws, to run by hand on a real VT; saves a log.
+- Font note: a PSF font has a fixed size and ignores `font-size`.
 
 ## 0.4.0-rc2 (release candidate)
 
