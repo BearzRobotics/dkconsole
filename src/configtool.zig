@@ -80,37 +80,43 @@ pub fn loadDoc(allocator: std.mem.Allocator, path: []const u8, problem: *Problem
     };
 }
 
-const usage =
-    \\usage: dkconsole config COMMAND [--user] [--vt N] [ARGS]
+pub const usage =
+    \\dkconsole: the login console for the Linux VT (a replacement for agetty)
     \\
-    \\  tui                 the settings menu (root: the system's; anyone else: their own)
-    \\  list                every setting, its value, and which file it comes from
-    \\  get KEY             one setting's value
-    \\  set KEY VALUE       change one (checked first; the file is written whole or not at all)
-    \\  reset KEY           remove it from the file, so the default applies again
-    \\  check               look for mistakes in the file; exits 1 if there are any
-    \\  fonts               the built-in fonts, and the PSF and TrueType ones found on this system
+    \\usage: dkconsole COMMAND
     \\
-    \\  --user   work on your own settings, ~/.config/dkconsole/config.toml, which apply while you are
-    \\           logged in on a console. Only look-and-feel settings are allowed, and not those the
-    \\           administrator `locked`. Without it: the system's /etc/dkconsole/config.toml (root).
-    \\  --vt N   the settings of that console only ([vt.N]), over the ones for all of them
+    \\  --vt N                   run on virtual terminal N (what the service units do)
+    \\  config tui               the settings menu
+    \\  config list              every setting, its value and where the value comes from
+    \\  config get KEY           one setting
+    \\  config set KEY VALUE     change a setting (checked first, saved whole or not at all)
+    \\  config reset KEY         remove it from the file; the default applies again
+    \\  config check             look for mistakes in the settings file
+    \\  config fonts             the fonts that can be used
+    \\  report                   what the console sees (display, input, fonts), for a bug report
+    \\  recovery status          why a console fell back to the plain getty
+    \\  recovery reset --vt N    start using the console again after that
+    \\  version
     \\
-    \\Settings are read again by running consoles as soon as the file is saved; a few (such as
-    \\login-program and fallback) are read when a console starts. Values are in
-    \\/usr/share/dkconsole/config.example.toml, with a description of each.
+    \\options for `config`:
+    \\  --user     your own settings, ~/.config/dkconsole/config.toml, used while you are logged in
+    \\             (look-and-feel only). Without it: the system's, /etc/dkconsole/config.toml (root).
+    \\  --vt N     only that console's settings
     \\
-    \\examples:  dkconsole config set status-bar top
-    \\           dkconsole config set --user color-scheme solarized-dark
-    \\           dkconsole config set --vt 2 font-size 32
-    \\           sudo dkconsole config tui
+    \\examples:
+    \\  sudo dkconsole config set status-bar top
+    \\  dkconsole config set --user color-scheme solarized-dark
+    \\  sudo dkconsole config set --vt 2 font-size 32
+    \\
+    \\Saved settings reach running consoles at once. Every setting is described in
+    \\/usr/share/dkconsole/config.example.toml. On a console, Shift+F1 or Ctrl+Alt+H lists the keys.
     \\
 ;
 
 pub fn run(allocator: std.mem.Allocator, args: []const []const u8) u8 {
     if (args.len == 0) {
-        sys.print(err_fd, "{s}", .{usage});
-        return 2;
+        sys.print(out_fd, "{s}", .{usage});
+        return 0;
     }
     const cmd = args[0];
     if (std.mem.eql(u8, cmd, "--help") or std.mem.eql(u8, cmd, "-h") or std.mem.eql(u8, cmd, "help")) {
