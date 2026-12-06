@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.4.0-rc2 (release candidate)
+
+A bug hunt over the 0.4.0-rc1 code. Fixes, no new features:
+
+- **Picture decoding is contained:** the helper that decodes pictures sent by programs now runs with
+  no open files (it had the display, the session's terminal and the logs), as nobody when started as
+  root, with no way to gain rights, and limits on memory, processes and CPU time (5 s). Pictures are
+  limited to 40 megapixels (an 8K screen), and after a slow decode the next pictures are refused for a
+  while, so a program cannot keep the console busy (ten large pictures had stalled it about 13 s).
+- **A font that is a FIFO** (or any file that is not a regular file) is refused at once; it hung the
+  console, and `config set font`, while waiting for a writer.
+- **The system's font** is read with the console's own rights after login again; only a font the
+  user's own file chose is read with the user's.
+- **A typo in the user's file** keeps their last good settings instead of dropping them; deleting the
+  file clears them. An error in the system's file is named as such.
+- **Screenshots:** with nobody logged in (or as root) nothing is saved unless `screenshot-dir` names a
+  directory; at most one a second.
+- **`config check` and the menu's check on leaving** report misspelled setting names (with "did you
+  mean"), unknown tables and out-of-range `[vt.N]`.
+- Tests: the child decoder's rights, the session lookup through a real pty, logout, hostile picture
+  placements, screenshot rules; `zig build test -Dtest-filter=TEXT` runs a subset.
+- README and example config: what users may set, screenshots, pictures.
+
 ## 0.4.0-rc1 (release candidate)
 
 - **Built-in font is Spleen** (BSD-2-Clause) at 16, 24, 32 and 64 pixels, replacing Terminus. The
