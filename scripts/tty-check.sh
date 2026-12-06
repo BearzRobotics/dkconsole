@@ -103,9 +103,15 @@ if [ -n "$img" ] && [ -n "$icat" ]; then
     sleep 10
     ask "No flashing or flicker while it idled?"
 
-    step "9. Clear the pictures"
+    step "9. Text under a picture: the picture is drawn over text, and clearing it must bring the text back"
+    clear
+    n=1; while [ $n -le 30 ]; do printf 'text under the picture, line %s\n' "$n"; n=$((n+1)); done
+    printf '\033[H'
+    # shellcheck disable=SC2086
+    $icat --transmit=raw "$img"
+    printf '   [Enter to remove the picture] '; read -r _ || true
     $icat --clear 2>/dev/null || printf '\033_Ga=d;\033\\'
-    ask "Are the pictures gone, and the text that was under them showing again? (the clear before step 7 wiped the earlier output; that is not brought back)"
+    ask "Are the pictures gone, with the 'text under the picture' lines showing where it was?"
 else
     printf '\nNo image or no kitty icat found: steps 4 to 9 skipped. Pass the image and command as arguments.\n'
 fi
