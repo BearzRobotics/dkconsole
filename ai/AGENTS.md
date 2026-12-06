@@ -150,4 +150,31 @@ These rules apply to projects intended to be reusable Zig libraries, not every i
 - Do not replace a working implementation without a concrete requirement or demonstrated benefit.
 - Explain what changed, why it changed, and how it was verified.
 - For significant changes, identify assumptions, tradeoffs, unresolved risks, and any required follow-up work.
-- The developer remains responsible for architectural direction. AI-generated code is a proposal to understand and verify, not an authority in itself.
+- The developer remains responsible for architectural direction. AI-generated code is a proposal to understand and verify, not an authority in itself.15. Command-Line Help
+- A program has ONE help text. `prog`, `prog --help`, `prog -h` and `prog help` print it to stdout and exit 0; an unrecognized command prints the same text to stderr and exits 2. Subcommands do not have their own separate `--help` screens that the user must hunt for.
+- The text lists every command in one aligned column, each with a one-line description in plain words (what it does, not how). It is not a manual: the details live in the README, the man page and the example configuration file.
+- Group the options that apply to several commands once, below the command list, instead of repeating them on every line.
+- Show two or three real examples, and say which of them need root.
+- End with where the rest is documented (file paths, in-program help keys) in a line or two.
+- Keep it on one screen (about 30 lines). If it no longer fits, the interface is too complex: simplify it before adding text.
+- The text is a single constant in the source, used by every path that prints it, and a test or a check keeps it in step with the commands that exist.
+
+Template:
+
+    NAME: one line saying what the program is
+
+    usage: NAME COMMAND
+
+      command ARG            what it does
+      command ARG            what it does
+      version
+
+    options for `command`:
+      --option   what it means and when it applies
+      --option N what it means
+
+    examples:
+      sudo NAME command value
+      NAME command --option value
+
+    One or two lines: where every setting is described, and how to get help inside the program.
