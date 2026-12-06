@@ -2328,6 +2328,27 @@ test "a render hold that is never released runs out" {
     try std.testing.expect(c.hold_until == null);
 }
 
+test "the session's user is found from the program holding the terminal, not from login's own uid" {
+    // Root holding the terminal (the login prompt, sudo) is deliberately ignored, so this needs a user.
+    if (std.c.getuid() == 0) return error.SkipZigTest;
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    c.pty = try Pty.spawn(std.testing.allocator, .{
+        .path = "/bin/sh",
+        .argv = &.{ "sh", "-c", "sleep 5" },
+        .env = &.{"PATH=/usr/bin:/bin"},
+        .size = .{ .cols = 80, .rows = 24 },
+    });
+    c.login_running = true;
+    try std.testing.expect(c.session_uid == null);
+    c.session_check_at = 0;
+    var dirty = false;
+    c.sessionCheck(nowMs(), &dirty);
+    try std.testing.expectEqual(@as(?u32, std.c.getuid()), c.session_uid);
+    // The same user again changes nothing and is not looked up a second time.
+    try std.testing.expect(c.session_check_at == null);
+}
+
 test "a hung-up terminal with a running program does not spin the loop" {
     const c = try testConsole(std.testing.allocator);
     defer destroyTestConsole(c);
