@@ -28,8 +28,8 @@ changes no setting.
                  are skipped or fail.
 
 environment:
-  DKCONSOLE_UNIT   the systemd unit whose log is shown at the end. Default: dktty<N> for the
-                   VT you are on.
+  DKCONSOLE_UNIT   the systemd unit(s) whose log is shown at the end, separated by spaces.
+                   Default: every dktty unit that is running.
 
 examples:
   sh scripts/tty-check.sh
@@ -105,7 +105,7 @@ if [ -n "$img" ] && [ -n "$icat" ]; then
 
     step "9. Clear the pictures"
     $icat --clear 2>/dev/null || printf '\033_Ga=d;\033\\'
-    ask "Are the pictures gone, with the text back?"
+    ask "Are the pictures gone, and the text that was under them showing again? (the clear before step 7 wiped the earlier output; that is not brought back)"
 else
     printf '\nNo image or no kitty icat found: steps 4 to 9 skipped. Pass the image and command as arguments.\n'
 fi
@@ -116,18 +116,23 @@ wait_key
 ask "Did the key help show with colors and spaces between the keys and the text?"
 
 step "Log lines from the console about pictures (last 10 minutes)"
-unit=${DKCONSOLE_UNIT:-dktty$(tty | sed 's#.*/tty##; s#.*/##')}
-journalctl -u "$unit" --since "-10 min" --no-pager 2>/dev/null | grep -i "picture\|decoder\|kitty\|screenshot\|warn\|error" | tail -15 | cut -c1-220 \
-    || printf '(no journal access: run `journalctl -u %s` yourself)\n' "$unit"
+# Inside a console the terminal is a pty (/dev/pts/N), so the VT cannot be read from `tty`. Use the
+# dktty units that are running; if there are several, they all go in the log.
+units=${DKCONSOLE_UNIT:-$(systemctl list-units 'dktty*' --state=active --plain --no-legend 2>/dev/null | awk '{print $1}' | tr '\n' ' ')}
+unit_args=
+for u in $units; do unit_args="$unit_args -u $u"; done
+unit=${units:-none}
+{ [ -n "$unit_args" ] && journalctl $unit_args --since "-10 min" --no-pager 2>/dev/null | grep -i "picture\|decoder\|kitty\|screenshot\|warn\|error" | tail -15 | cut -c1-220; } \
+    || printf '(no journal access: run `journalctl -u UNIT` yourself, units: %s)\n' "$unit"
 
 step "Your answers"
 cat "$log"
 {
-    printf 'dkconsole %s on %s, TERM=%s, %s x %s\n' "$(dkconsole-test --version 2>/dev/null || dkconsole --version 2>/dev/null)" "$(tty)" "$TERM" "$(tput cols)" "$(tput lines)"
+    printf '%s on %s, TERM=%s, %s x %s, units: %s\n' "$(dkconsole-test --version 2>/dev/null || dkconsole --version 2>/dev/null)" "$(tty)" "$TERM" "$(tput cols)" "$(tput lines)" "$unit"
     printf 'image %s, icat %s\n\nanswers (y or n, then the question):\n' "${img:-none}" "${icat:-none}"
     cat "$log"
     printf '\nconsole log:\n'
-    journalctl -u "$unit" --since "-15 min" --no-pager 2>/dev/null | grep -v "reading it again\|settings:" | tail -60 | cut -c1-240
+    [ -n "$unit_args" ] && journalctl $unit_args --since "-15 min" --no-pager 2>/dev/null | grep -v "reading it again\|settings:" | tail -60 | cut -c1-240
 } >"$report" 2>&1
 printf '\nSaved to %s : give that file to Claude, and say what looked wrong.\n' "$report"
 rm -f "$log"
