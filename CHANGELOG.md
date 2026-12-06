@@ -33,6 +33,11 @@
   Enter on `font` opens a searchable list of the built-in and system fonts. `config check`, and a
   fuller `--help`. Pictures up to 256 MB decoded (`image-memory`); a user's session is found through
   the terminal's foreground process, since login(1) stays root.
+- **Users may set more:** `font`, `fallback-fonts`, `mode`, `display` and `osc52` too; a user's font is
+  read with their own file rights. The user's menu lists every setting, greys out the administrator's
+  and `S` runs it again under sudo for the system's. Console fonts shipped as `.psf.gz` load. The key
+  help is colored by modifier unless `NO_COLOR` is set. A television (over 600 mm tall) gets a size by
+  resolution, 24 at 1080p.
 - **Per-user settings:** `~/.config/dkconsole/config.toml` overrides the system's while that user is
   logged in, for the look-and-feel settings only, read with the user's rights; `locked` lets the
   administrator take more away. `config set/reset/list/get/tui --user`, and the menu does it for a

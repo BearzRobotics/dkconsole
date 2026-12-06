@@ -159,6 +159,18 @@ pub fn gunzip(allocator: std.mem.Allocator, data: []const u8, max: usize) ReadEr
     };
 }
 
+/// Files opened from here on are checked against `uid`/`gid` instead of root's. Undo with `leaveFsUser`.
+pub const FsUser = struct { uid: c_int, gid: c_int };
+
+pub fn enterFsUser(uid: u32, gid: u32) FsUser {
+    return .{ .gid = setfsgid(gid), .uid = setfsuid(uid) };
+}
+
+pub fn leaveFsUser(saved: FsUser) void {
+    _ = setfsuid(@intCast(saved.uid));
+    _ = setfsgid(@intCast(saved.gid));
+}
+
 pub const WriteError = error{ AccessDenied, Failed };
 
 pub fn writeAllFd(fd: c_int, data: []const u8) !void {

@@ -205,6 +205,8 @@ pub const user_keys = [_][]const u8{
     "scrollbar",     "scrollback-lines", "padding",           "max-columns",
     "max-rows",      "font-size",        "scale",             "visual-bell",
     "blank-timeout", "key-repeat-delay", "key-repeat-rate",   "mouse",
+    "font",          "fallback-fonts",   "mode",              "display",
+    "osc52",
 };
 
 pub fn userMay(name: []const u8) bool {
@@ -537,7 +539,7 @@ test "a user's file overrides the system's for the settings a user may set, unle
     try testing.expect(check(find("locked").?, "not-a-setting") != null);
     // Everything a user may set is a real setting, and nothing dangerous is on the list.
     for (user_keys) |k| try testing.expect(find(k) != null);
-    for ([_][]const u8{ "login-program", "font", "fallback-fonts", "issue-file", "mode", "display", "screenshot-dir", "osc52", "term", "fallback", "locked", "image-memory" }) |k| try testing.expect(!userMay(k));
+    for ([_][]const u8{ "login-program", "issue-file", "screenshot-dir", "term", "colorterm", "fallback", "locked", "image-memory", "log-level", "login-preserve-env" }) |k| try testing.expect(!userMay(k));
 }
 
 test "layout and date settings" {

@@ -89,6 +89,8 @@ pub const App = struct {
     message_len: usize = 0,
     message_bad: bool = false,
     quit: bool = false,
+    /// Leave, and run the menu again for the system's settings, through sudo.
+    elevate: bool = false,
     /// Set after a change was written: the title says so, until the menu closes.
     saved: bool = false,
     /// Called to draw the screen while a slow step runs.
@@ -243,7 +245,14 @@ pub const App = struct {
 
     /// The settings this menu shows: all of them, or those a user may set.
     fn isShown(self: *const App, info: *const help.Info) bool {
-        return !self.user or config.userMay(info.name);
+        _ = self;
+        _ = info;
+        return true;
+    }
+
+    /// In the user's menu, a setting only the administrator may change.
+    fn adminOnly(self: *const App, name: []const u8) bool {
+        return self.user and !config.userMay(name);
     }
 
     fn groupSize(self: *const App, g: usize) usize {
@@ -315,6 +324,7 @@ pub const App = struct {
 
     fn apply(self: *App, value: ?[]const u8) void {
         const key = self.selected();
+        if (self.refused()) return;
         // The same value again changes nothing, and in your own file would pin it over the system's.
         if (value) |v| if (std.mem.eql(u8, v, self.current(key).text) and !(self.mineHas(key))) {
             self.say(false, "{s}: unchanged", .{key.name});
@@ -347,7 +357,17 @@ pub const App = struct {
         return self.user and config.isLocked(&self.etc, self.selected().name);
     }
 
+    /// Says why the selected setting cannot be changed from here, if it cannot.
+    fn refused(self: *App) bool {
+        if (self.adminOnly(self.selected().name)) {
+            self.say(true, "{s}: an administrator setting. Press S to change the system's settings (asks for sudo)", .{self.selected().name});
+            return true;
+        }
+        return false;
+    }
+
     fn startEditing(self: *App) void {
+        if (self.refused()) return;
         if (self.locked()) return self.say(true, "{s}: the administrator has locked this setting", .{self.selected().name});
         const v = self.current(self.selected()).text;
         self.len = @min(v.len, self.buf.len);
@@ -360,6 +380,7 @@ pub const App = struct {
     /// anything else is typed.
     fn activate(self: *App) void {
         const key = self.selected();
+        if (self.refused()) return;
         if (self.locked()) return self.say(true, "{s}: the administrator has locked this setting", .{key.name});
         if (std.mem.eql(u8, key.name, "font")) return self.openPicker(.font);
         if (std.mem.eql(u8, key.name, "mode")) return self.openPicker(.mode);
@@ -435,6 +456,10 @@ pub const App = struct {
                 ' ' => self.activate(),
                 'e' => if (self.selected().kind != .boolean and self.selected().choices.len == 0) self.startEditing() else self.activate(),
                 'r', 'd' => self.apply(null),
+                's', 'S' => if (self.user) {
+                    self.elevate = true;
+                    self.quit = true;
+                },
                 else => {},
             },
         }
@@ -542,6 +567,8 @@ pub const App = struct {
             const key = config.find(info.name).?;
             const v = self.current(key);
             const sel = i == self.row;
+            const grey = self.adminOnly(info.name);
+            if (grey) try w.writeAll("\x1b[2m");
             if (sel) try w.writeAll("\x1b[7m");
             try w.writeAll(if (sel) "> " else "  ");
             try padded(w, info.name, name_w);
@@ -554,7 +581,7 @@ pub const App = struct {
                 if (mine) try w.writeAll("  *");
                 if (self.user and config.isLocked(&self.etc, info.name)) try w.writeAll("  (locked by the administrator)");
             }
-            if (sel) try w.writeAll("\x1b[0m");
+            if (sel or grey) try w.writeAll("\x1b[0m");
             try w.writeAll("\x1b[K\r\n");
         }
         // Help for the setting, wrapped to two lines.
@@ -574,6 +601,8 @@ pub const App = struct {
         try w.print("\x1b[{d};1H\x1b[7m", .{height});
         try padded(w, if (self.editing)
             " type the value   Enter: save   Esc: cancel   Backspace: delete"
+        else if (self.user)
+            " Up/Down: move  Left/Right: group  Enter: change  r: default  S: system settings (sudo)  q: quit   grey: administrator only"
         else
             " Up/Down: move   Left/Right: group   Enter: change (font: choose)   r: default   q: quit   * set in the file", width);
         try w.writeAll("\x1b[0m");
@@ -624,9 +653,8 @@ fn drawNow(app: *App) void {
     sys.writeAllFd(1, w.buffered()) catch {};
 }
 
-pub fn run(allocator: std.mem.Allocator, vt: u32, user_flag: bool) u8 {
-    // Without root only the user's own file can be changed.
-    const user = user_flag or sys.geteuid() != 0;
+/// Runs the menu; returns the exit status, or null when it should be started again as root.
+fn session(allocator: std.mem.Allocator, vt: u32, user: bool) ?u8 {
     if (std.c.isatty(0) == 0 or std.c.isatty(1) == 0) {
         sys.print(2, "dkconsole: the menu needs a terminal; use `dkconsole config list/get/set` in scripts\n", .{});
         return 1;
@@ -670,7 +698,51 @@ pub fn run(allocator: std.mem.Allocator, vt: u32, user_flag: bool) u8 {
             rest = rest[p.len..];
         }
     }
-    return 0;
+    return if (app.elevate) null else 0;
+}
+
+extern "c" fn execvp(file: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) c_int;
+
+pub fn run(allocator: std.mem.Allocator, vt: u32, user_flag: bool) u8 {
+    // Without root only the user's own file can be changed.
+    const user = user_flag or sys.geteuid() != 0;
+    if (session(allocator, vt, user)) |status| return status;
+    return runAsRoot(allocator, vt);
+}
+
+/// `sudo dkconsole config tui`, in place of this process. The settings a test or an unusual
+/// install points at (DKCONSOLE_CONFIG and the like) are handed on, as sudo clears them.
+fn runAsRoot(allocator: std.mem.Allocator, vt: u32) u8 {
+    var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const n = std.c.readlink("/proc/self/exe", &exe_buf, exe_buf.len - 1);
+    if (n <= 0) {
+        sys.print(2, "dkconsole: cannot tell where this program is; run it with sudo yourself\n", .{});
+        return 1;
+    }
+    exe_buf[@intCast(n)] = 0;
+    var args: std.ArrayList(?[*:0]const u8) = .empty;
+    var keep: std.ArrayList([:0]u8) = .empty;
+    args.append(allocator, "sudo") catch return 1;
+    args.append(allocator, "env") catch return 1;
+    for ([_][:0]const u8{ "DKCONSOLE_CONFIG", "DKCONSOLE_DATA_DIR", "TERM" }) |name| {
+        const v = sys.env(name) orelse continue;
+        const pair = std.fmt.allocPrintSentinel(allocator, "{s}={s}", .{ name, v }, 0) catch return 1;
+        keep.append(allocator, pair) catch return 1;
+        args.append(allocator, pair.ptr) catch return 1;
+    }
+    args.append(allocator, @ptrCast(&exe_buf)) catch return 1;
+    args.append(allocator, "config") catch return 1;
+    args.append(allocator, "tui") catch return 1;
+    if (vt != 0) {
+        const num = std.fmt.allocPrintSentinel(allocator, "{d}", .{vt}, 0) catch return 1;
+        args.append(allocator, "--vt") catch return 1;
+        args.append(allocator, num.ptr) catch return 1;
+    }
+    args.append(allocator, null) catch return 1;
+    const argv: [*:null]const ?[*:0]const u8 = @ptrCast(args.items.ptr);
+    _ = execvp("sudo", argv);
+    sys.print(2, "dkconsole: cannot run sudo; run `sudo dkconsole config tui` yourself\n", .{});
+    return 1;
 }
 
 // ---- tests ------------------------------------------------------------------
@@ -722,39 +794,60 @@ test "the menu moves between groups and rows, and draws them" {
     try testing.expect(app.quit);
 }
 
-test "a user's menu shows only what a user may set, and marks what the administrator locked" {
+test "a user's menu shows every setting, greys the administrator's, and offers sudo for them" {
     const etc = try ini.Document.parse(testing.allocator, "[console]\nlocked = \"scrollbar\"\n");
     var app: App = .{ .allocator = testing.allocator, .vt = 0, .user = true, .etc = etc, .defaults = ini.Document.init(testing.allocator), .mine = ini.Document.init(testing.allocator) };
     defer app.deinit(); // frees what the document in `app` holds
-    app.group = app.firstGroup();
-    // Every row on every group is something a user may set.
+    // Every setting has a row, and the administrator's are the ones a user may not set.
+    var rows: usize = 0;
+    var admin: usize = 0;
     for (0..help.groups.len) |g| {
         app.group = g;
-        for (0..app.rowCount()) |r| try testing.expect(config.userMay(app.rowInfo(r).name));
+        rows += app.rowCount();
+        for (0..app.rowCount()) |r| {
+            if (app.adminOnly(app.rowInfo(r).name)) admin += 1;
+        }
     }
-    // No setting for the administrator is reachable, and the empty groups are stepped over.
-    app.group = app.firstGroup();
-    for (0..help.groups.len * 2) |_| {
-        try testing.expect(app.rowCount() > 0);
-        app.handle(.right);
+    try testing.expectEqual(config.keys.len, rows);
+    try testing.expect(admin > 0 and admin < rows);
+
+    // An administrator setting refuses Enter, and says how to change it.
+    var found = false;
+    for (0..help.groups.len) |g| {
+        app.group = g;
+        for (0..app.rowCount()) |r| if (std.mem.eql(u8, app.rowInfo(r).name, "login-program")) {
+            app.row = r;
+            app.handle(.enter);
+            try testing.expect(!app.editing and app.message_bad);
+            var buf: [16384]u8 = undefined;
+            var w: std.Io.Writer = .fixed(&buf);
+            try app.render(&w, 100, 24);
+            try testing.expect(std.mem.indexOf(u8, w.buffered(), "Press S") != null);
+            found = true;
+        };
     }
-    // A locked setting cannot be changed, and the menu says why.
-    app.group = 0;
+    try testing.expect(found);
+
+    // A setting the administrator locked refuses too.
+    found = false;
     for (0..help.groups.len) |g| {
         app.group = g;
         for (0..app.rowCount()) |r| if (std.mem.eql(u8, app.rowInfo(r).name, "scrollbar")) {
             app.row = r;
             app.handle(.enter);
-            try testing.expect(!app.editing);
-            try testing.expect(app.message_bad);
+            try testing.expect(!app.editing and app.message_bad);
             var buf: [16384]u8 = undefined;
             var w: std.Io.Writer = .fixed(&buf);
             try app.render(&w, 100, 24);
             try testing.expect(std.mem.indexOf(u8, w.buffered(), "locked") != null);
-            return;
+            found = true;
         };
     }
-    return error.ScrollbarNotListed;
+    try testing.expect(found);
+
+    // S leaves the menu to be run again as root.
+    app.handle(.{ .char = 'S' });
+    try testing.expect(app.quit and app.elevate);
 }
 
 test "the font chooser narrows by what is typed, and leaving checks the file" {

@@ -697,6 +697,12 @@ pub const Console = struct {
         const a = self.allocator;
         var set: FontSet = .{};
         errdefer set.deinit(a);
+        // A font a user chose is read with that user's rights, not root's.
+        const as_user: ?sys.FsUser = if (self.session_uid) |u| blk: {
+            const pw = std.c.getpwuid(u) orelse break :blk null;
+            break :blk sys.enterFsUser(u, pw.gid);
+        } else null;
+        defer if (as_user) |s| sys.leaveFsUser(s);
 
         var h = self.settings.font_size * self.settings.scale;
         if (h == 0) h = drm.chooseFontHeight(self.out.width(), self.out.height(), self.out.mm_height) * self.settings.scale;
