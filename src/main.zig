@@ -51,8 +51,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
         const n = std.fmt.parseInt(u32, args.items[1], 10) catch 0;
         // The console runs for months, reloading fonts and keymaps as it goes:
         // it needs an allocator that takes memory back. The arena above suits
-        // the commands that run once and exit.
-        if (n >= 1 and n <= 63) std.process.exit(console.run(std.heap.c_allocator, .{ .vt = n }));
+        // the commands that run once and exit. Zig's own allocator, not libc's malloc: on a libc whose
+        // malloc_usable_size faults on a valid pointer (the FenrirOS ISO's musl with mimalloc), growing
+        // a buffer through c_allocator crashed the console at start.
+        if (n >= 1 and n <= 63) std.process.exit(console.run(std.heap.smp_allocator, .{ .vt = n }));
     }
     // Not understood: the same text, on stderr.
     _ = std.c.write(2, usage_text.ptr, usage_text.len);
