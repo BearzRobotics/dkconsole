@@ -139,6 +139,26 @@ pub fn processUid(allocator: std.mem.Allocator, pid: c_int) ?u32 {
     return null;
 }
 
+/// A font file: as `readFile`, and a gzip-compressed one (`.psf.gz`, how distributions ship the
+/// console fonts) is unpacked. `max` limits what is read and what it unpacks to.
+pub fn readFontFile(allocator: std.mem.Allocator, path: []const u8, max: usize) ReadError![]u8 {
+    const raw = try readFile(allocator, path, max);
+    if (raw.len < 2 or raw[0] != 0x1f or raw[1] != 0x8b) return raw;
+    defer allocator.free(raw);
+    return gunzip(allocator, raw, max);
+}
+
+pub fn gunzip(allocator: std.mem.Allocator, data: []const u8, max: usize) ReadError![]u8 {
+    var in: std.Io.Reader = .fixed(data);
+    var window: [std.compress.flate.max_window_len]u8 = undefined;
+    var d: std.compress.flate.Decompress = .init(&in, .gzip, &window);
+    return d.reader.allocRemaining(allocator, .limited(max)) catch |e| switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.StreamTooLong => error.TooBig,
+        else => error.Failed,
+    };
+}
+
 pub const WriteError = error{ AccessDenied, Failed };
 
 pub fn writeAllFd(fd: c_int, data: []const u8) !void {
@@ -471,4 +491,13 @@ test "a full log starts over and keeps the newest lines" {
     try testing.expect(std.mem.endsWith(u8, now, "the newest line\n"));
     const before = try readFile(testing.allocator, try std.fmt.bufPrint(&pb, "{s}/tty1.log.1", .{dir}), log_cap);
     testing.allocator.free(before);
+}
+
+test "a gzip-compressed font file is unpacked, and a limit is kept" {
+    const gz = [_]u8{ 0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0x48, 0xcb, 0xcf, 0x2b, 0xe1, 0x02, 0x00, 0xa5, 0x21, 0xe7, 0x6d, 0x0b, 0x00, 0x00, 0x00 };
+    const out = try gunzip(std.testing.allocator, &gz, 1024);
+    defer std.testing.allocator.free(out);
+    try std.testing.expectEqualStrings("hello font\n", out);
+    try std.testing.expectError(error.TooBig, gunzip(std.testing.allocator, &gz, 4));
+    try std.testing.expectError(error.Failed, gunzip(std.testing.allocator, "\x1f\x8bnot gzip", 1024));
 }

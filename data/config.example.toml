@@ -9,7 +9,7 @@
 #   [vt.1]
 #   font-size = 32
 [console]
-# Path to a font file: a PSF font (PSF1 or PSF2, not gzipped) or a monospace
+# Path to a font file: a PSF font (PSF1 or PSF2, plain or gzipped as .psf.gz) or a monospace
 # TrueType font (.ttf). Empty: the built-in Spleen font. `spleen-16`, `-24`, `-32`
 # and `-64` pick one built-in size. List what is on this system with
 # `dkconsole config fonts`.

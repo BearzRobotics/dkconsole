@@ -115,21 +115,25 @@ const session_check_ms = 300;
 /// The most pictures drawn in one frame.
 const max_images = 64;
 
-const help_lines = [_][]const u8{
-    "dkconsole keys",
-    "",
-    "Shift+PageUp / PageDown   scroll back and forward",
-    "Shift+Home / End          oldest line / newest line",
-    "Drag with the left button select, and copy on release",
-    "Right click, Ctrl+Shift+C copy the selection",
-    "Ctrl+Shift+V, Shift+Ins   paste (middle click too)",
-    "Ctrl+Alt+F1 to F12        switch to another tty",
-    "Shift+F1, Ctrl+Alt+H      this help (any key closes)",
-    "Shift+F2                  blank the screen (any key wakes)",
-    "Print Screen / Shift+F3   save a screenshot (PNG)",
-    "",
-    "Settings: dkconsole config tui   (as root)",
+const HelpLine = struct { keys: []const u8, text: []const u8 };
+
+/// The key help: keys on the left, what they do on the right, with room between them.
+const help_lines = [_]HelpLine{
+    .{ .keys = "Shift+PageUp / PageDown", .text = "scroll back and forward" },
+    .{ .keys = "Shift+Home / End", .text = "oldest line / newest line" },
+    .{ .keys = "Drag, left button", .text = "select (copies on release)" },
+    .{ .keys = "Right click / Ctrl+Shift+C", .text = "copy the selection" },
+    .{ .keys = "Ctrl+Shift+V / Shift+Ins", .text = "paste (middle click too)" },
+    .{ .keys = "Ctrl+Alt+F1 to F12", .text = "switch to another tty" },
+    .{ .keys = "Shift+F1 / Ctrl+Alt+H", .text = "this help (any key closes)" },
+    .{ .keys = "Shift+F2", .text = "blank the screen (any key wakes)" },
+    .{ .keys = "Print Screen / Shift+F3", .text = "save a screenshot (PNG)" },
+    .{ .keys = "", .text = "" },
+    .{ .keys = "Settings", .text = "dkconsole config tui" },
 };
+/// Columns taken by the keys, and the space after them.
+const help_key_cols = 27;
+const help_gap = 3;
 
 /// Shift, Ctrl, Alt, AltGr and Meta, which do not close the help box on their own.
 fn isModifierKey(code: u16) bool {
@@ -217,7 +221,7 @@ const FontSet = struct {
 
     /// A PSF or TrueType font file. TrueType gets `cell_h` pixels of height.
     fn addFile(self: *FontSet, a: std.mem.Allocator, path: []const u8, cell_h: u32) bool {
-        const bytes = sys.readFile(a, path, 32 << 20) catch |e| {
+        const bytes = sys.readFontFile(a, path, 32 << 20) catch |e| {
             log.warn("font {s}: cannot read ({s}); using another", .{ path, @errorName(e) });
             return false;
         };
@@ -1966,11 +1970,27 @@ pub const Console = struct {
     }
 
     fn drawHelp(self: *Console, buf: *const drm.Buffer) void {
-        const w: u32 = @min(self.cols, 64);
-        const h: u32 = @intCast(help_lines.len + 2);
-        if (w < 24 or self.rows < h) return; // no room: a tiny screen shows nothing rather than a cut-off box
-        const bg = render.mix(render.pack(self.state.colors.background), render.pack(self.state.colors.foreground), 40);
-        self.renderer.drawPanel(buf, self.origin_x, self.origin_y, (self.cols - w) / 2, (self.rows - h) / 2, w, &help_lines, render.pack(self.state.colors.foreground), bg);
+        const w: u32 = @min(self.cols, 2 + help_key_cols + help_gap + 33);
+        const h: u32 = @intCast(help_lines.len + 4);
+        if (w < 40 or self.rows < h) return; // no room: a tiny screen shows nothing rather than a cut-off box
+        const fg = render.pack(self.state.colors.foreground);
+        const bg = render.mix(render.pack(self.state.colors.background), fg, 40);
+        const col = (self.cols - w) / 2;
+        const row = (self.rows - h) / 2;
+        // Colors unless NO_COLOR is set to something (https://no-color.org).
+        const color = if (sys.env("NO_COLOR")) |v| v.len == 0 else true;
+        const key_fg = if (color) render.pack(self.state.colors.palette[14]) else fg;
+        const title_fg = if (color) render.pack(self.state.colors.palette[11]) else fg;
+        var blanks: [help_lines.len + 2][]const u8 = undefined;
+        @memset(&blanks, "");
+        self.renderer.drawPanel(buf, self.origin_x, self.origin_y, col, row, w, &blanks, fg, bg);
+        const y0 = self.origin_y + (row + 1) * self.renderer.cell_h;
+        self.renderer.drawText(buf, self.origin_x, y0, col + 1, w - 2, "dkconsole keys", title_fg, bg);
+        for (help_lines, 0..) |l, i| {
+            const y = y0 + @as(u32, @intCast(i + 2)) * self.renderer.cell_h;
+            self.renderer.drawText(buf, self.origin_x, y, col + 1, help_key_cols, l.keys, key_fg, bg);
+            self.renderer.drawText(buf, self.origin_x, y, col + 1 + help_key_cols + help_gap, w -| (2 + help_key_cols + help_gap), l.text, fg, bg);
+        }
     }
 
     fn handleButton(self: *Console, code: u16, pressed: bool, dirty: *bool) void {

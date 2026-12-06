@@ -306,7 +306,7 @@ fn check(allocator: std.mem.Allocator, path: []const u8, user: bool) u8 {
 
 fn fontLoads(allocator: std.mem.Allocator, name: []const u8) bool {
     if (psf.builtinHeight(name) != null) return true;
-    const data = sys.readFile(allocator, name, 32 << 20) catch return false;
+    const data = sys.readFontFile(allocator, name, 32 << 20) catch return false;
     defer allocator.free(data);
     if (ttf.looksLikeTrueType(data)) {
         var face = ttf.Face.init(allocator, data, 16) catch return false;
@@ -448,7 +448,6 @@ fn fonts(allocator: std.mem.Allocator) u8 {
     const found = fontscan.scan(allocator) catch &.{};
     if (found.len > 0) sys.print(out_fd, "On this system (PSF, and monospace TrueType):\n", .{});
     for (found) |p| sys.print(out_fd, "  {s}\n", .{p});
-    sys.print(out_fd, "Fonts compressed with gzip (.psf.gz) must be unpacked first.\n", .{});
     return 0;
 }
 

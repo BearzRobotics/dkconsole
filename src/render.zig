@@ -315,7 +315,7 @@ pub const Renderer = struct {
     }
 
     /// `text` in single cells from column `first`, at most `room` of them.
-    fn drawText(self: *const Renderer, buf: *const drm.Buffer, origin_x: u32, py: u32, first: u32, room: u32, text: []const u8, fg: u32, bg: u32) void {
+    pub fn drawText(self: *const Renderer, buf: *const drm.Buffer, origin_x: u32, py: u32, first: u32, room: u32, text: []const u8, fg: u32, bg: u32) void {
         var i: usize = 0;
         var n: u32 = 0;
         while (i < text.len and n < room) : (n += 1) {

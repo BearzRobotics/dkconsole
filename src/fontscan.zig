@@ -95,7 +95,7 @@ fn walk(allocator: std.mem.Allocator, dir: [:0]const u8, depth: u32, want_ttf: b
             // CFF outlines are not read.
             var face = ttf.Face.init(allocator, data, 16) catch continue;
             face.deinit();
-        } else if (!std.mem.endsWith(u8, name, ".psf") and !std.mem.endsWith(u8, name, ".psfu")) continue;
+        } else if (!std.mem.endsWith(u8, name, ".psf") and !std.mem.endsWith(u8, name, ".psfu") and !std.mem.endsWith(u8, name, ".psf.gz") and !std.mem.endsWith(u8, name, ".psfu.gz")) continue;
         try out.append(allocator, try allocator.dupe(u8, path));
     }
 }
