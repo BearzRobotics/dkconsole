@@ -1,0 +1,94 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# A walk through what dkconsole draws, to run by hand on a real console and look at.
+#
+#   scripts/tty-check.sh [IMAGE.png] [ICAT-COMMAND]
+#
+# Run it on the console you are testing (tty8, say), logged in as a normal user. It prints what it
+# is about to do, does it, and waits for Enter so you can look. At the end it prints the console's
+# log lines about pictures. IMAGE defaults to the newest PNG in ~/Pictures; ICAT-COMMAND to ticat or
+# icat (the kitty-graphics one, not the sleuthkit icat).
+#
+# Nothing here changes any setting.
+
+img=${1:-}
+icat=${2:-}
+[ -n "$img" ] || img=$(ls -t "$HOME"/Pictures/*.png 2>/dev/null | head -1)
+if [ -z "$icat" ]; then
+    for c in ticat "kitten icat" icat; do
+        command -v "${c%% *}" >/dev/null 2>&1 && { icat=$c; break; }
+    done
+fi
+
+step() { printf '\n== %s\n' "$1"; }
+wait_key() { printf '   [Enter to go on] '; read -r _ || true; }
+ask() { printf '   %s (y/n) ' "$1"; read -r a || a=n; printf '%s %s\n' "$a" "$1" >>"$log"; }
+
+log=$(mktemp)
+printf 'dkconsole check on %s, TERM=%s, %s columns x %s rows\n' "$(tty)" "$TERM" "$(tput cols)" "$(tput lines)"
+printf 'image: %s\nicat:  %s\n' "${img:-none}" "${icat:-none}"
+
+step "1. Colors, bold, underline, and a box of characters"
+printf '\033[1mbold\033[0m \033[4munderline\033[0m \033[7mreverse\033[0m \033[3mitalic\033[0m\n'
+for i in 0 1 2 3 4 5 6 7; do printf '\033[4%sm  \033[0m' "$i"; done; printf '\n'
+for i in 0 1 2 3 4 5 6 7; do printf '\033[10%sm  \033[0m' "$i"; done; printf '\n'
+printf 'box: \342\224\214\342\224\200\342\224\200\342\224\220  \342\224\202ab\342\224\202  \342\224\224\342\224\200\342\224\200\342\224\230   wide: \344\270\255\346\226\207  accents: \303\251\303\250\303\274\n'
+ask "Do the colors, styles and box characters look right?"
+
+step "2. Scrolling: 200 numbered lines, then the screen should end at 200"
+i=1; while [ $i -le 200 ]; do echo "line $i"; i=$((i+1)); done
+ask "Did it scroll smoothly and end at line 200 with no gaps or stale text?"
+
+step "3. Status bar and edges"
+printf 'Look at the top/bottom row: the host name and the time should have a space before the screen edge.\n'
+ask "Is there space at both ends of the status bar (if it is on)?"
+
+if [ -n "$img" ] && [ -n "$icat" ]; then
+    step "4. A picture, sent as raw pixels"
+    # shellcheck disable=SC2086
+    $icat --transmit=raw "$img"
+    ask "Is the picture whole and in the right colors?"
+
+    step "5. Typing and the cursor over the picture: this writes text on top of it for 8 seconds"
+    printf 'Watch the picture: no black lines, no flashing.\n'
+    n=0; while [ $n -lt 40 ]; do printf '\033[s\033[5;3Htyping %s \033[u' "$n"; n=$((n+1)); sleep 0.2; done
+    ask "No black lines through the picture and no flashing?"
+
+    step "6. Move the mouse over the picture and past its edges, including the top and bottom of the screen"
+    wait_key
+    ask "No trails left by the pointer, and no black lines?"
+
+    step "7. The picture again, sent as the PNG file (the console decodes it)"
+    clear
+    # shellcheck disable=SC2086
+    $icat "$img"
+    ask "Is the picture there (a blank line means the console refused it; see the log lines below)?"
+
+    step "8. Five pictures in a row, then idle for 10 seconds (the flicker you saw came after several runs)"
+    clear
+    n=0; while [ $n -lt 5 ]; do $icat --transmit=raw "$img"; n=$((n+1)); done
+    printf 'Idle: watch for flashing as the cursor blinks.\n'
+    sleep 10
+    ask "No flashing or flicker while it idled?"
+
+    step "9. Clear the pictures"
+    $icat --clear 2>/dev/null || printf '\033_Ga=d;\033\\'
+    ask "Are the pictures gone, with the text back?"
+else
+    printf '\nNo image or no kitty icat found: steps 4 to 9 skipped. Pass the image and command as arguments.\n'
+fi
+
+step "10. Help overlay and screenshot"
+printf 'Press Shift+F1 (or Ctrl+Alt+H) now, read it, press any key. Then press Print Screen once.\n'
+wait_key
+ask "Did the key help show with colors and spaces between the keys and the text?"
+
+step "Log lines from the console about pictures (last 10 minutes)"
+unit=${DKCONSOLE_UNIT:-dktty$(tty | sed 's#.*/tty##; s#.*/##')}
+journalctl -u "$unit" --since "-10 min" --no-pager 2>/dev/null | grep -i "picture\|decoder\|kitty\|screenshot\|warn\|error" | tail -15 | cut -c1-220 \
+    || printf '(no journal access: run `journalctl -u %s` yourself)\n' "$unit"
+
+step "Your answers"
+cat "$log"
+printf '\nSend these lines, and what looked wrong, back.\n'
+rm -f "$log"
