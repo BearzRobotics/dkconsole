@@ -1917,9 +1917,14 @@ pub const Console = struct {
         dirty.* = true;
     }
 
+    /// Pictures made of placeholder cells (unicode placeholders) are drawn from the cells, so they need
+    /// the whole screen redrawn. An ordinary placement (icat) is not one: asking the iterator for any
+    /// placement at all said yes whenever a picture was on screen, and every blink or keystroke then
+    /// redrew the screen and the picture.
     fn hasPlaceholderImages(self: *const Console) bool {
-        var it = self.state.imagePlacementIterator();
-        return it.next() != null;
+        const it = self.state.imagePlacementIterator();
+        for (it.rows) |runs| if (runs.items.len > 0) return true;
+        return false;
     }
 
     /// Pictures the terminal was asked to show (the kitty graphics protocol: `icat`, `kitten icat`),
@@ -2711,6 +2716,7 @@ test "kitty graphics: the support query is answered and a placed picture is draw
     defer a.free(bytes);
     @memset(bytes, 0);
     const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = 640 * 4, .size = bytes.len, .width = 640, .height = 400, .pixels = bytes };
+    try std.testing.expect(!c.hasPlaceholderImages()); // an ordinary placement, drawn by position
     c.drawImages(&buf, null);
     try std.testing.expect(c.images_shown);
     const x: u32 = @intCast(c.origin_x + @as(u32, @intCast(p.x)) * 8 + 1);
@@ -2762,6 +2768,9 @@ test "kitty graphics: a full-screen picture scrolled by output and typed over re
     defer destroyTestConsole(c);
     setTestOutput(c, 1360, 768);
     c.settings.status_bar = "top";
+    // Text that does not change with the clock, or a minute passing between the two paints fails the test.
+    c.settings.status_left = "bar";
+    c.settings.status_right = "";
     try c.buildLayout();
     c.resizeTerminal();
     const iw = 1360;
