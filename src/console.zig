@@ -90,6 +90,7 @@ const min_rows = 5;
 fn decodePng(gpa: std.mem.Allocator, data: []const u8) vt.sys.DecodeError!vt.sys.Image {
     const img = imgdecode.decode(gpa, data) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
+        // Too soon after a slow one: the program is told the picture is not accepted.
         else => error.InvalidData,
     };
     return .{
@@ -2601,6 +2602,31 @@ test "kitty graphics: the support query is answered and a placed picture is draw
     const x: u32 = @intCast(c.origin_x + @as(u32, @intCast(p.x)) * 8 + 1);
     const y: u32 = @intCast(c.origin_y + @as(u32, @intCast(p.y)) * 16 + 1);
     try std.testing.expectEqual(@as(u32, 0xFF0000), buf.row(y)[x]);
+}
+
+test "kitty graphics: extreme sizes and offsets from a program do not crash the drawing" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 640, 400);
+    try c.buildLayout();
+    c.resizeTerminal();
+    const hostile = [_][]const u8{
+        "\x1b_Ga=T,f=24,s=1,v=1,X=4000000000,Y=4000000000,c=4000000000,r=4000000000,q=2;AAAA\x1b\\",
+        "\x1b_Ga=T,f=24,s=1,v=1,x=4000000000,y=4000000000,w=4000000000,h=4000000000,z=-2147483648,q=2;AAAA\x1b\\",
+        "\x1b_Ga=T,f=24,s=1,v=1,X=2147483647,Y=2147483647,q=2;AAAA\x1b\\",
+        "\x1b_Ga=T,f=24,s=1,v=1,c=65535,r=65535,C=1,q=2;AAAA\x1b\\",
+        "\x1b[2000;2000H\x1b_Ga=T,f=24,s=1,v=1,c=3,r=3,q=2;AAAA\x1b\\",
+    };
+    const bytes = try a.alignedAlloc(u8, .fromByteUnits(4096), 640 * 400 * 4);
+    defer a.free(bytes);
+    const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = 640 * 4, .size = bytes.len, .width = 640, .height = 400, .pixels = bytes };
+    for (hostile) |cmd| {
+        c.stream.nextSlice(cmd);
+        try c.state.update(a, &c.term);
+        c.drawImages(&buf, null);
+        for (0..c.rows) |row| c.drawImages(&buf, row);
+    }
 }
 
 test "kitty graphics: a PNG sent as it is (icat) is decoded and drawn" {

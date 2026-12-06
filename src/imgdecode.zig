@@ -16,7 +16,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const zigimg = @import("zigimg");
 
-pub const Error = error{ Unsupported, TooBig, OutOfMemory };
+pub const Error = error{ Unsupported, TooBig, OutOfMemory, Busy };
 
 /// 8-bit RGBA, straight (not premultiplied) alpha, rows top to bottom.
 pub const Decoded = struct {
@@ -29,8 +29,9 @@ pub const Decoded = struct {
     }
 };
 
-/// Largest picture accepted (width * height). 4 bytes each: 400 MB of RGBA at the limit.
-pub const max_pixels: usize = 100 * 1000 * 1000;
+/// Largest picture accepted (width * height): an 8K screen is 33 million pixels. 4 bytes each, so the
+/// limit is 160 MB of RGBA, and decoding it takes a fraction of a second, not many.
+pub const max_pixels: usize = 40 * 1000 * 1000;
 
 /// Whether decoding runs in a child process (see `runIsolated`). Tests of
 /// the decoder itself may turn it off; programs should leave it on.
@@ -39,11 +40,30 @@ pub var isolate_decoding: bool = true;
 /// Decode any allowlisted format. For animated files this is the first frame.
 pub fn decode(allocator: std.mem.Allocator, bytes: []const u8) Error!Decoded {
     if (!trusted(bytes)) return error.Unsupported;
+    // The console waits while a picture decodes, so it does not take long ones back to back.
+    const began = nowMs();
+    if (began < not_before_ms) return error.Busy;
+    defer {
+        const took = nowMs() - began;
+        if (took >= slow_decode_ms) not_before_ms = nowMs() + took * rest_factor;
+    }
     // zigimg takes its memory as the header asks, so the header is read first:
     // a file of a few bytes can claim a picture of gigabytes.
     const claimed = headerPixels(bytes) orelse return error.Unsupported;
     if (claimed > max_pixels) return error.TooBig;
     return run(allocator, claimed, bytes, decodeWork);
+}
+
+/// A decode that takes this long (milliseconds) makes the next ones wait `rest_factor` times as long,
+/// so that pictures cannot keep the console busy more than a quarter of the time.
+const slow_decode_ms = 100;
+const rest_factor = 3;
+var not_before_ms: i64 = 0;
+
+fn nowMs() i64 {
+    var ts: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(.MONOTONIC, &ts);
+    return @as(i64, ts.sec) * 1000 + @divTrunc(@as(i64, ts.nsec), 1_000_000);
 }
 
 /// Width and height of a decoded picture.
@@ -108,7 +128,33 @@ const State = enum(u32) { pending = 0, ok = 1, too_big = 2, out_of_memory = 3, u
 
 /// Longest a decoding child may use the CPU, in seconds; the kernel then kills
 /// it (RLIMIT_CPU).
-const child_cpu_seconds = 60;
+const child_cpu_seconds = 5;
+
+/// What the decoder child may be: nobody, with no files open and no way to gain rights.
+const unprivileged_id = 65534;
+
+/// Everything a decoding child gives up before it touches the data. Returns false if it could not give
+/// up what it should, in which case it must not decode: it would be running as root.
+fn dropRights(address_space: usize) bool {
+    _ = linux.setrlimit(.CPU, &.{ .cur = child_cpu_seconds, .max = child_cpu_seconds });
+    // Every descriptor the console has (the display, the session's terminal, the logs) is closed;
+    // the shared memory with the pixels stays, it is not a descriptor.
+    if (linux.errno(linux.close_range(0, std.math.maxInt(linux.fd_t), .{ .UNSHARE = false, .CLOEXEC = false })) != .SUCCESS) {
+        var fd: linux.fd_t = 0;
+        while (fd < 1024) : (fd += 1) _ = linux.close(fd);
+    }
+    // No more memory than the picture and the work on it can need, and no new processes.
+    _ = linux.setrlimit(.AS, &.{ .cur = address_space, .max = address_space });
+    _ = linux.setrlimit(.NPROC, &.{ .cur = 0, .max = 0 });
+    if (linux.errno(linux.prctl(38, 1, 0, 0, 0)) != .SUCCESS) return false; // PR_SET_NO_NEW_PRIVS
+    if (linux.geteuid() == 0) {
+        const none: [0]linux.gid_t = .{};
+        if (linux.errno(linux.setgroups(0, &none)) != .SUCCESS) return false;
+        if (linux.errno(linux.setresgid(unprivileged_id, unprivileged_id, unprivileged_id)) != .SUCCESS) return false;
+        if (linux.errno(linux.setresuid(unprivileged_id, unprivileged_id, unprivileged_id)) != .SUCCESS) return false;
+    }
+    return true;
+}
 
 /// zigimg can panic (ending the whole program) on damaged files, for example a
 /// PNG chunk length near 2^32 or JPEG run lengths past a block (dkde notes
@@ -132,8 +178,9 @@ fn runIsolated(allocator: std.mem.Allocator, pixel_bytes: usize, input: []const 
         // The child. Nothing here returns: exit_group skips every handler the
         // parent installed. Its stderr is closed so a panic's trace is not
         // shown; the parent reports what happened.
-        _ = linux.setrlimit(.CPU, &.{ .cur = child_cpu_seconds, .max = child_cpu_seconds });
-        _ = linux.close(2);
+        // Memory: the shared pixels, and several times that for the work on them, and some headroom.
+        const room = std.math.mul(usize, total, 6) catch std.math.maxInt(usize);
+        if (!dropRights(std.math.add(usize, room, 256 << 20) catch std.math.maxInt(usize))) linux.exit_group(1);
         if (work(input, pixels)) |dim| {
             shared.width = dim.width;
             shared.height = dim.height;
@@ -141,7 +188,7 @@ fn runIsolated(allocator: std.mem.Allocator, pixel_bytes: usize, input: []const 
         } else |e| shared.state = @backingInt(switch (e) {
             error.TooBig => State.too_big,
             error.OutOfMemory => State.out_of_memory,
-            error.Unsupported => State.unsupported,
+            error.Unsupported, error.Busy => State.unsupported,
         });
         linux.exit_group(0);
     }
@@ -376,4 +423,53 @@ test "without isolation the same work runs here" {
     const d = try run(std.testing.allocator, 2, "", okWork);
     defer d.deinit(std.testing.allocator);
     try std.testing.expectEqual(@as(usize, 2), d.width);
+}
+
+/// What the decoder child is like: its user id, how many files it has open, and whether it can gain rights.
+fn probeWork(_: []const u8, dest: []u8) Error!Dim {
+    @memset(dest, 0);
+    var fds: usize = 0;
+    if (std.c.opendir("/proc/self/fd")) |d| {
+        // The directory itself takes one descriptor.
+        while (std.c.readdir(d)) |e| {
+            if (e.name[0] != '.') fds += 1;
+        }
+        _ = std.c.closedir(d);
+    }
+    var no_new_privs: usize = 0;
+    if (linux.errno(linux.prctl(39, 0, 0, 0, 0)) == .SUCCESS) no_new_privs = linux.prctl(39, 0, 0, 0, 0); // PR_GET_NO_NEW_PRIVS
+    // Handed back as three 32-bit numbers in the pixels: user id, descriptors, no_new_privs.
+    std.mem.writeInt(u32, dest[0..4], linux.geteuid(), .little);
+    std.mem.writeInt(u32, dest[4..8], @intCast(fds), .little);
+    std.mem.writeInt(u32, dest[8..12], @intCast(no_new_privs), .little);
+    return .{ .width = 3, .height = 1 };
+}
+
+test "the decoding child has no files open, cannot gain rights, and is nobody when it started as root" {
+    if (!can_isolate) return error.SkipZigTest;
+    const d = try run(std.testing.allocator, 3, "", probeWork);
+    defer d.deinit(std.testing.allocator);
+    const uid: usize = std.mem.readInt(u32, d.rgba[0..4], .little);
+    const fds: usize = std.mem.readInt(u32, d.rgba[4..8], .little);
+    const nnp: usize = std.mem.readInt(u32, d.rgba[8..12], .little);
+    try std.testing.expectEqual(@as(usize, 1), nnp);
+    // Only the directory being listed.
+    try std.testing.expect(fds <= 1);
+    if (linux.geteuid() == 0) {
+        try std.testing.expectEqual(@as(usize, unprivileged_id), uid);
+    } else {
+        // Not root: nothing to give up, the user stays what it was. (Run the tests as root to check the drop.)
+        try std.testing.expectEqual(@as(usize, linux.geteuid()), uid);
+    }
+}
+
+test "pictures that keep the console busy are made to wait, short ones are not" {
+    const old = not_before_ms;
+    defer not_before_ms = old;
+    not_before_ms = 0;
+    if (decode(std.testing.allocator, test_png)) |d| d.deinit(std.testing.allocator) else |_| {}
+    try std.testing.expect(not_before_ms == 0 or nowMs() >= not_before_ms - 50); // a quick one sets no rest
+    not_before_ms = nowMs() + 10_000;
+    try std.testing.expectError(error.Busy, decode(std.testing.allocator, test_png));
+    not_before_ms = 0;
 }

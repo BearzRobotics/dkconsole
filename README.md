@@ -119,6 +119,9 @@ picture goes to the logged-in user's `~/Pictures` (or their home if there is non
 user's rights and owned by them; with nobody logged in it goes to `/var/tmp`.
 Programs that use the kitty graphics protocol, such as `icat`, can show pictures: they are drawn
 above the text, scaled to fit, and scroll with it. Only the first frame of an animation is shown.
+A picture is decoded by a helper that has no rights and no open files, is limited to 40 megapixels (an 8K
+screen), 5 seconds of CPU and a bounded amount of memory; after a slow one the next pictures are refused for
+a while, so a program cannot keep the console busy with them.
 
 ## Status bar
 
