@@ -120,6 +120,12 @@ log-level = "info"
 # turns the protocol off. A picture is stored decoded (4 bytes a pixel), so a
 # 12-megapixel photo needs 48; one over the limit is refused with ENOMEM.
 image-memory = 256
+# The largest picture (kitty graphics) the terminal will decode, in millions of pixels; a bigger
+# one is refused ("invalid data") from its header, before anything is allocated. 8K is 33, a phone's
+# photo 12 to 50. While a picture decodes the console waits (a 50-megapixel PNG takes a second or
+# so), and after a slow one the next pictures are refused for a while. A decoded picture also needs
+# 4 bytes a pixel of image-memory (50 megapixels: 200). Applies at once.
+image-max-megapixels = 50
 
 # Print Screen (or Shift+F3) saves a PNG of the screen here as
 # dkconsole-ttyN-YYYYMMDD-HHMMSS.png, readable by its owner only. The directory must exist.

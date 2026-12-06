@@ -98,7 +98,7 @@ console looks and feels (status bar and clock, colors, cursor, scroll bar, paddi
 font, visual bell, blank timeout, key repeat, mouse, scrollback, display mode, where screenshots go).
 A font the user names is read with the user's own file rights, as the settings file is, and a
 screenshot is saved with their rights. What runs a program or uses the console's own rights
-(`login-program`, `issue-file`, `fallback`, `term`, `image-memory`, `log-level`) stays with the
+(`login-program`, `issue-file`, `fallback`, `term`, `image-memory`, `image-max-megapixels`, `log-level`) stays with the
 administrator, who can also take more away with `locked = "status-bar, ..."`. In the settings menu a
 user sees every setting, the administrator's greyed out, and `S` runs the menu again under sudo for the
 system's. `dkconsole config set --user KEY VALUE` does the same from the command line.
@@ -120,8 +120,8 @@ user's rights and owned by them. With nobody logged in (the login prompt, or a r
 saved unless `screenshot-dir` names a directory. At most one is saved a second.
 Programs that use the kitty graphics protocol, such as `icat`, can show pictures: they are drawn
 above the text, scaled to fit, and scroll with it. Only the first frame of an animation is shown.
-A picture is decoded by a helper that has no rights and no open files, is limited to 40 megapixels (an 8K
-screen), 5 seconds of CPU and a bounded amount of memory; after a slow one the next pictures are refused for
+A picture is decoded by a helper that has no rights and no open files, is limited to `image-max-megapixels` (default 50: an 8K
+screen is 33), 5 seconds of CPU and a bounded amount of memory; after a slow one the next pictures are refused for
 a while, so a program cannot keep the console busy with them.
 
 ## Status bar

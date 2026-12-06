@@ -88,10 +88,15 @@ const min_rows = 5;
 /// The terminal's PNG hook: programs such as icat send the file as it is. The picture is decoded in a
 /// child process (see imgdecode.zig), so a damaged one cannot end the console.
 fn decodePng(gpa: std.mem.Allocator, data: []const u8) vt.sys.DecodeError!vt.sys.Image {
-    const img = imgdecode.decode(gpa, data) catch |e| return switch (e) {
-        error.OutOfMemory => error.OutOfMemory,
-        // Too soon after a slow one: the program is told the picture is not accepted.
-        else => error.InvalidData,
+    const began = nowMs();
+    const img = imgdecode.decode(gpa, data) catch |e| {
+        // Say why: the program only gets "invalid data".
+        log.warn("picture of {d} bytes not accepted: {s} (after {d} ms)", .{ data.len, @errorName(e), nowMs() - began });
+        return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            // Too soon after a slow one, too big, or not a picture: the program is told it is not accepted.
+            else => error.InvalidData,
+        };
     };
     return .{
         .width = std.math.cast(u32, img.width) orelse {
@@ -1033,6 +1038,7 @@ pub const Console = struct {
         // The terminal frees the palette once it has taken it.
         errdefer colors.palette.deinit(a);
         if (config.parseColor(self.settings.cursor_color)) |c| colors.cursor = .init(termcore.glue.rgb(c));
+        imgdecode.max_pixels = @as(usize, self.settings.image_max_megapixels) * 1_000_000;
         return vt.Terminal.init(self.tiny_io.io(), a, .{
             .cols = self.cols,
             .rows = self.rows,
@@ -1069,6 +1075,7 @@ pub const Console = struct {
         self.term.setScrollbackMaxBytes(scrollbackBytes(self.settings.scrollback_lines));
         self.term.setScrollbackMaxLines(self.settings.scrollback_lines);
         self.term.setKittyGraphicsSizeLimit(self.allocator, self.imageLimit());
+        imgdecode.max_pixels = @as(usize, self.settings.image_max_megapixels) * 1_000_000;
         // A shape the running program chose stays until it asks for the default.
         self.term.setDefaultCursorStyle(self.cursorStyle());
     }

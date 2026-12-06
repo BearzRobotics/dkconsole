@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **`image-max-megapixels`** (default 50) sets the largest picture the terminal decodes; rc2's fixed
+  40 refused a 48-megapixel photo. 8K is 33. Administrator-only.
+- The console logs why it refused a picture (too big, too soon after a slow one, damaged) and how a
+  decoder child ended; the program still only gets `EINVAL`.
+- A pointer over a margin of the screen (padding, a height that is not whole rows) no longer leaves
+  pixels behind.
+- The menu's mode and display lists work for a user who cannot open `/dev/dri` (read from sysfs).
+- The status bar keeps a cell clear at both ends.
+
 ## 0.4.0-rc2 (release candidate)
 
 A bug hunt over the 0.4.0-rc1 code. Fixes, no new features:

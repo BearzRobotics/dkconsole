@@ -47,6 +47,7 @@ pub const table = [_]Info{
     .{ .name = "scrollback-lines", .group = "Terminal", .help = "Lines kept for Shift+PageUp; 0 keeps none." },
     .{ .name = "scrollbar", .group = "Terminal", .help = "Strip showing where the screen is in the history: off, auto (while scrolled back) or always." },
     .{ .name = "osc52", .group = "Terminal", .help = "Let programs set the paste buffer. Off: only what you select can be pasted." },
+    .{ .name = "image-max-megapixels", .group = "Terminal", .help = "Largest picture (millions of pixels) the terminal will decode; larger ones are refused. 8K is 33; a phone photo 12-50." },
     .{ .name = "image-memory", .group = "Terminal", .help = "Megabytes of image data (kitty graphics) the terminal stores; 0 turns it off." },
     .{ .name = "key-repeat-delay", .group = "Input", .help = "Milliseconds before a held key repeats; 0 keeps the keyboard's own." },
     .{ .name = "key-repeat-rate", .group = "Input", .help = "Repeats per second of a held key; 0 keeps the keyboard's own." },

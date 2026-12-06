@@ -29,9 +29,10 @@ pub const Decoded = struct {
     }
 };
 
-/// Largest picture accepted (width * height): an 8K screen is 33 million pixels. 4 bytes each, so the
-/// limit is 160 MB of RGBA, and decoding it takes a fraction of a second, not many.
-pub const max_pixels: usize = 40 * 1000 * 1000;
+/// Largest picture accepted (width * height). The console sets it from `image-max-megapixels`; the
+/// default is 50 million, which takes in an 8K screen (33) and a phone's photo. 4 bytes each, so the
+/// biggest is 200 MB of RGBA, and decoding one takes a second or so, during which the console waits.
+pub var max_pixels: usize = 50 * 1000 * 1000;
 
 /// Whether decoding runs in a child process (see `runIsolated`). Tests of
 /// the decoder itself may turn it off; programs should leave it on.
@@ -204,7 +205,9 @@ fn runIsolated(allocator: std.mem.Allocator, pixel_bytes: usize, input: []const 
     }
     const raw: u32 = @bitCast(status);
     if (!linux.W.IFEXITED(raw) or linux.W.EXITSTATUS(raw) != 0) {
-        // Panicked, killed or ran out of CPU time: damaged in a way the decoder cannot take.
+        // Panicked, killed or ran out of CPU time: damaged in a way the decoder cannot take. (Exit status
+        // 1 is the child failing to give up its rights; there is nobody to tell but the log.)
+        std.log.scoped(.imgdecode).warn("decoder child ended abnormally: wait status 0x{x}", .{raw});
         return error.Unsupported;
     }
     switch (@as(State, @fromBackingInt(@intCast(shared.state)))) {
@@ -472,4 +475,14 @@ test "pictures that keep the console busy are made to wait, short ones are not" 
     not_before_ms = nowMs() + 10_000;
     try std.testing.expectError(error.Busy, decode(std.testing.allocator, test_png));
     not_before_ms = 0;
+}
+
+test "the largest accepted picture is the setting's, and a larger one is refused from the header" {
+    const old = max_pixels;
+    defer max_pixels = old;
+    max_pixels = 3; // test_png has 4 pixels
+    try std.testing.expectError(error.TooBig, decode(std.testing.allocator, test_png));
+    max_pixels = 4;
+    const d = try decode(std.testing.allocator, test_png);
+    d.deinit(std.testing.allocator);
 }

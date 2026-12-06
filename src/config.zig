@@ -89,6 +89,7 @@ pub const keys = [_]Key{
     // Settings a user may not change in their own file, separated by commas (see `user_keys`).
     .{ .name = "locked", .kind = .list, .default = "" },
     .{ .name = "image-memory", .kind = .int, .default = "256", .min = 0, .max = 4096 },
+    .{ .name = "image-max-megapixels", .kind = .int, .default = "50", .min = 1, .max = 1000 },
 };
 
 pub fn find(name: []const u8) ?*const Key {
@@ -305,6 +306,7 @@ pub const Settings = struct {
     osc52: bool,
     fallback: []const u8,
     image_memory_mb: u32,
+    image_max_megapixels: u32,
     screenshot_dir: []const u8,
     key_repeat_delay: u32,
     key_repeat_rate: u32,
@@ -363,6 +365,7 @@ pub const Settings = struct {
             .osc52 = shared.osc52,
             .fallback = L.get(layers, vt, "fallback"),
             .image_memory_mb = L.int(layers, vt, "image-memory"),
+            .image_max_megapixels = L.int(layers, vt, "image-max-megapixels"),
             .screenshot_dir = L.get(layers, vt, "screenshot-dir"),
             .key_repeat_delay = L.int(layers, vt, "key-repeat-delay"),
             .key_repeat_rate = L.int(layers, vt, "key-repeat-rate"),
@@ -547,7 +550,7 @@ test "a user's file overrides the system's for the settings a user may set, unle
     try testing.expect(check(find("locked").?, "not-a-setting") != null);
     // Everything a user may set is a real setting, and nothing dangerous is on the list.
     for (user_keys) |k| try testing.expect(find(k) != null);
-    for ([_][]const u8{ "login-program", "issue-file", "term", "colorterm", "fallback", "locked", "image-memory", "log-level", "login-preserve-env" }) |k| try testing.expect(!userMay(k));
+    for ([_][]const u8{ "login-program", "issue-file", "term", "colorterm", "fallback", "locked", "image-memory", "image-max-megapixels", "log-level", "login-preserve-env" }) |k| try testing.expect(!userMay(k));
 }
 
 test "layout and date settings" {
