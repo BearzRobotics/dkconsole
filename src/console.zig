@@ -956,6 +956,9 @@ pub const Console = struct {
                 return self.displayFailed();
             };
         }
+        // A new buffer is black, and the mode is set with this one: paint the screen into it first, or
+        // the display shows an empty frame (a flash) until the first flip.
+        if (self.state.update(self.allocator, &self.term)) |_| self.paintScene(&self.bufs[0].?) else |_| {}
         d.setMode(&self.out, &self.bufs[0].?) catch |e| {
             log.err("acquire: cannot set the mode ({s})", .{@errorName(e)});
             return self.displayFailed();

@@ -43,6 +43,8 @@ meaning of every key are in `data/config.example.toml` (installed to
 `share/dkconsole/config.example.toml`). Changes apply to running consoles at once, except
 `fallback`, which is read when a console starts. The ones people reach for first: `font`/`font-size`/`scale`, `mode` (a display
 resolution such as `1920x1080@60`), `display` (which connector), `issue-file` and `login-program`.
+`font-size` sets the cell height for the built-in font and for TrueType fonts; a PSF font (`/usr/share/consolefonts`) has
+a fixed size of its own and ignores it, so pick another font file for another size.
 
 ```
 dkconsole config list [--vt N]            what is in effect, and where each value comes from

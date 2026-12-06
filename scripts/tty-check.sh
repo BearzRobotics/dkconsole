@@ -2,14 +2,45 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # A walk through what dkconsole draws, to run by hand on a real console and look at.
 #
-#   scripts/tty-check.sh [IMAGE.png] [ICAT-COMMAND]
+#   scripts/tty-check.sh [IMAGE.png] [ICAT-COMMAND]     (--help says more)
 #
 # Run it on the console you are testing (tty8, say), logged in as a normal user. It prints what it
 # is about to do, does it, and waits for Enter so you can look. At the end it prints the console's
 # log lines about pictures. IMAGE defaults to the newest PNG in ~/Pictures; ICAT-COMMAND to ticat or
 # icat (the kitty-graphics one, not the sleuthkit icat).
 #
-# Nothing here changes any setting.
+# Nothing here changes any setting. The answers and the console's log are saved in ~/tty-check-DATE.log.
+
+usage() {
+    cat <<'USAGE'
+usage: tty-check.sh [IMAGE.png] [ICAT-COMMAND]
+       tty-check.sh --help
+
+Walks through what dkconsole draws, step by step, on the console you run it on, and asks you at each
+step whether it looked right. Run it on the real VT (tty8, say), logged in as a normal user. It
+changes no setting.
+
+  IMAGE.png      the picture to show. Default: the newest PNG in ~/Pictures.
+  ICAT-COMMAND   the kitty-graphics icat to use, with its path if it is not on PATH, for example
+                 /stuff/git/util-terminal/zig-out/bin/ticat or "kitten icat". Default: the first of
+                 ticat, kitten icat and icat found (the sleuthkit icat is not one).
+                 It must accept --transmit=raw and --clear, as ticat does; without them steps 4-9
+                 are skipped or fail.
+
+environment:
+  DKCONSOLE_UNIT   the systemd unit whose log is shown at the end. Default: dktty<N> for the
+                   VT you are on.
+
+examples:
+  sh scripts/tty-check.sh
+  sh scripts/tty-check.sh ~/Pictures/photo.png
+  sh scripts/tty-check.sh ~/Pictures/photo.png /stuff/git/util-terminal/zig-out/bin/ticat
+USAGE
+}
+case ${1:-} in
+    -h | --help | help) usage; exit 0 ;;
+    -*) printf 'tty-check.sh: unknown option %s\n' "$1" >&2; usage >&2; exit 2 ;;
+esac
 
 img=${1:-}
 icat=${2:-}
@@ -25,6 +56,7 @@ wait_key() { printf '   [Enter to go on] '; read -r _ || true; }
 ask() { printf '   %s (y/n) ' "$1"; read -r a || a=n; printf '%s %s\n' "$a" "$1" >>"$log"; }
 
 log=$(mktemp)
+report="$HOME/tty-check-$(date +%Y%m%d-%H%M%S).log"
 printf 'dkconsole check on %s, TERM=%s, %s columns x %s rows\n' "$(tty)" "$TERM" "$(tput cols)" "$(tput lines)"
 printf 'image: %s\nicat:  %s\n' "${img:-none}" "${icat:-none}"
 
@@ -90,5 +122,12 @@ journalctl -u "$unit" --since "-10 min" --no-pager 2>/dev/null | grep -i "pictur
 
 step "Your answers"
 cat "$log"
-printf '\nSend these lines, and what looked wrong, back.\n'
+{
+    printf 'dkconsole %s on %s, TERM=%s, %s x %s\n' "$(dkconsole-test --version 2>/dev/null || dkconsole --version 2>/dev/null)" "$(tty)" "$TERM" "$(tput cols)" "$(tput lines)"
+    printf 'image %s, icat %s\n\nanswers (y or n, then the question):\n' "${img:-none}" "${icat:-none}"
+    cat "$log"
+    printf '\nconsole log:\n'
+    journalctl -u "$unit" --since "-15 min" --no-pager 2>/dev/null | grep -v "reading it again\|settings:" | tail -60 | cut -c1-240
+} >"$report" 2>&1
+printf '\nSaved to %s : give that file to Claude, and say what looked wrong.\n' "$report"
 rm -f "$log"
