@@ -403,7 +403,9 @@ pub const Console = struct {
     last_input_ms: i64 = 0,
     /// A visual bell frame is on screen until then.
     bell_until: ?i64 = null,
-    last_cursor: ?struct { x: u16, y: u16 } = null,
+    last_cursor: ?render.Cursor = null,
+    /// Where the pointer was when its rows were last marked (null: not shown).
+    pointer_marked: ?[2]i64 = null,
     cursor_on: bool = true,
     next_blink: i64 = 0,
 
@@ -1592,9 +1594,14 @@ pub const Console = struct {
             for (row_data.items(.dirty), 0..) |d, y| if (d) self.markRow(y);
         }
         const cursor = self.cursorToDraw();
-        if (self.last_cursor) |lc| self.markRow(lc.y);
-        if (cursor) |c| self.markRow(c.y);
-        self.last_cursor = if (cursor) |c| .{ .x = c.x, .y = c.y } else null;
+        // Only when the cursor changed (moved, hidden, blinked, restyled): a row marked on every call
+        // made each finished flip ask for another frame, 60 a second, forever.
+        const same_cursor = if (self.last_cursor) |lc| (if (cursor) |c| std.meta.eql(lc, c) else false) else cursor == null;
+        if (!same_cursor) {
+            if (self.last_cursor) |lc| self.markRow(lc.y);
+            if (cursor) |c| self.markRow(c.y);
+        }
+        self.last_cursor = cursor;
         self.markPointerRows();
         // Pictures made of placeholder cells are drawn from the cells themselves.
         if (self.hasPlaceholderImages()) self.markAll();
@@ -1681,6 +1688,11 @@ pub const Console = struct {
     }
 
     fn markPointerRows(self: *Console) void {
+        // Nothing to do while the pointer is where it was drawn: marking its rows on every call made each
+        // finished flip ask for another frame.
+        const at: ?[2]i64 = if (self.pointer_visible) .{ self.pointer_x, self.pointer_y } else null;
+        if (std.meta.eql(at, self.pointer_marked)) return;
+        self.pointer_marked = at;
         if (self.pointer_shown_rows) |r| {
             var y = r[0];
             while (y <= r[1]) : (y += 1) self.markRow(y);
@@ -3313,4 +3325,23 @@ test "marking a row marks only that row" {
     c.markRow(2);
     c.markRow(9);
     for (&c.damage) |*d| try std.testing.expectEqualSlices(bool, &.{ false, false, true, false, false, false, true, false, false, true }, d.rows.items);
+}
+
+test "a pointer that has not moved marks nothing again (no frame loop while idle)" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    c.pointer_visible = true;
+    c.pointer_x = 40;
+    c.pointer_y = 30;
+    c.markPointerRows();
+    for (&c.damage) |*d| try std.testing.expect(std.mem.indexOfScalar(bool, d.rows.items, true) != null or d.full);
+    for (&c.damage) |*d| {
+        d.full = false;
+        @memset(d.rows.items, false);
+    }
+    c.markPointerRows(); // same place: nothing to redraw
+    for (&c.damage) |*d| try std.testing.expect(!d.full and std.mem.indexOfScalar(bool, d.rows.items, true) == null);
+    c.pointer_x = 400; // moved: the old and the new rows
+    c.markPointerRows();
+    for (&c.damage) |*d| try std.testing.expect(std.mem.indexOfScalar(bool, d.rows.items, true) != null or d.full);
 }
