@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Copy without a mouse:** Ctrl+Shift+Space or Ctrl+Shift+X opens a keyboard copy mode (move with arrows or `hjkl`, `v`/`V` to select, Enter or `y` to copy, Esc to leave).
+
 ## 0.4.0-rc3 (release candidate)
 
 Fixes over rc2.

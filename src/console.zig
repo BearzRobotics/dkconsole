@@ -147,6 +147,7 @@ const help_lines = [_]HelpLine{
     .{ .keys = "Drag, left button", .text = "select (copies on release)" },
     .{ .keys = "Right click / Ctrl+Shift+C", .text = "copy the selection" },
     .{ .keys = "Ctrl+Shift+V / Shift+Ins", .text = "paste (middle click too)" },
+    .{ .keys = "Ctrl+Shift+Space / X", .text = "copy mode: keys select (v V y)" },
     .{ .keys = "Ctrl+Alt+F1 to F12", .text = "switch to another tty" },
     .{ .keys = "Shift+F1 / Ctrl+Alt+H", .text = "this help (any key closes)" },
     .{ .keys = "Shift+F2", .text = "blank the screen (any key wakes)" },
@@ -415,6 +416,13 @@ pub const Console = struct {
     pointer_y: i32 = 0,
     pointer_shown_rows: ?[2]u32 = null,
     selecting: bool = false,
+    /// Keyboard copy mode: a cursor (cm_x, cm_y in the visible rows) that the keys move; `v` starts a
+    /// selection from there, `V` selects whole lines, Enter or `y` copies. No key reaches the program.
+    copy_mode: bool = false,
+    cm_x: u16 = 0,
+    cm_y: u16 = 0,
+    cm_marked: bool = false,
+    cm_lines: bool = false,
     anchor: ?Anchor = null,
     primary: std.ArrayList(u8) = .empty,
 
@@ -1012,6 +1020,8 @@ pub const Console = struct {
         self.input.closeAll();
         self.decoder.reset();
         self.selecting = false;
+        self.copy_mode = false;
+        self.cm_marked = false;
         self.dropAnchor();
     }
 
@@ -1120,6 +1130,8 @@ pub const Console = struct {
         self.setPrimary("");
         self.hold_until = null;
         self.selecting = false;
+        self.copy_mode = false;
+        self.cm_marked = false;
         self.anchor = null;
         self.pointer_visible = false;
         self.last_cursor = null;
@@ -1670,6 +1682,8 @@ pub const Console = struct {
     }
 
     fn cursorToDraw(self: *const Console) ?render.Cursor {
+        // In copy mode the cursor is the one the keys move: a block in the yellow of the palette.
+        if (self.copy_mode) return .{ .x = self.cm_x, .y = self.cm_y, .style = .block, .color = self.state.colors.palette[11] };
         const c = self.state.cursor;
         if (!c.visible) return null;
         const pos = c.viewport orelse return null;
@@ -1802,6 +1816,15 @@ pub const Console = struct {
             if (ev.action == .press and !isModifierKey(code)) self.setHelp(false, dirty);
             return;
         }
+        // Ctrl+Shift+Space or Ctrl+Shift+X: keyboard copy mode.
+        if (!self.copy_mode and ev.action == .press and ev.shift and ev.ctrl and !ev.alt and (code == 57 or code == 45)) {
+            self.copyModeStart(dirty);
+            return;
+        }
+        if (self.copy_mode) {
+            if (ev.action != .release and !isModifierKey(code)) self.copyModeKey(code, ev.shift, ev.ctrl, dirty);
+            return;
+        }
         // Shift+F1, or Ctrl+Alt+H for keyboards where Fn is needed for F1.
         if (ev.action == .press and ((code == 59 and ev.shift and !ev.ctrl and !ev.alt) or (code == 35 and ev.ctrl and ev.alt and !ev.shift))) {
             self.setHelp(true, dirty);
@@ -1865,6 +1888,167 @@ pub const Console = struct {
         const out = keycompat.translate(self.key_profile, w.buffered());
         if (out.len > 0) self.send(&.{out});
         dirty.* = true;
+    }
+
+    // ---- keyboard copy mode ---------------------------------------------------------
+
+    fn cmPin(self: *Console, x: u16, y: u16) ?vt.Pin {
+        return self.term.screens.active.pages.pin(.{ .viewport = .{ .x = x, .y = y } });
+    }
+
+    fn copyModeStart(self: *Console, dirty: *bool) void {
+        self.copy_mode = true;
+        self.cm_marked = false;
+        self.cm_lines = false;
+        self.term.screens.active.clearSelection();
+        self.dropAnchor();
+        // Start where the program's own cursor is, if it is in view. The render state is brought up to date
+        // here: output since the last frame is not in it yet.
+        self.state.update(self.allocator, &self.term) catch {};
+        const c = self.state.cursor;
+        if (c.viewport) |pos| {
+            self.cm_x = @min(pos.x, self.cols - 1);
+            self.cm_y = @min(pos.y, self.rows - 1);
+        } else {
+            self.cm_x = 0;
+            self.cm_y = self.rows - 1;
+        }
+        self.markAll();
+        dirty.* = true;
+    }
+
+    fn copyModeEnd(self: *Console, copy: bool, dirty: *bool) void {
+        if (copy) self.copySelection();
+        self.term.screens.active.clearSelection();
+        self.dropAnchor();
+        self.copy_mode = false;
+        self.cm_marked = false;
+        self.markAll();
+        dirty.* = true;
+    }
+
+    /// The character at a cell, or a space.
+    fn cmChar(self: *Console, x: u16, y: u16) u21 {
+        const pin = self.cmPin(x, y) orelse return ' ';
+        const cp = pin.rowAndCell().cell.codepoint();
+        return if (cp == 0) ' ' else cp;
+    }
+
+    fn cmSelect(self: *Console) void {
+        const screen = self.term.screens.active;
+        if (!self.cm_marked) return screen.clearSelection();
+        const here = self.cmPin(self.cm_x, self.cm_y) orelse return;
+        var anchor = self.anchorPin() orelse return screen.clearSelection();
+        var end = here;
+        if (self.cm_lines) {
+            if (anchor.before(end)) {
+                anchor.x = 0;
+                end.x = self.cols - 1;
+            } else {
+                anchor.x = self.cols - 1;
+                end.x = 0;
+            }
+        }
+        screen.select(vt.Selection.init(anchor, end, false)) catch return;
+    }
+
+    /// Moves the cursor by a row, scrolling the history when it is at the edge of the screen.
+    fn cmRow(self: *Console, delta: i32) void {
+        if (delta < 0) {
+            if (self.cm_y > 0) self.cm_y -= 1 else self.term.scrollViewport(.{ .delta = -1 });
+        } else {
+            if (self.cm_y + 1 < self.rows) self.cm_y += 1 else self.term.scrollViewport(.{ .delta = 1 });
+        }
+    }
+
+    fn copyModeKey(self: *Console, code: u16, shift: bool, ctrl: bool, dirty: *bool) void {
+        _ = ctrl;
+        dirty.* = true;
+        switch (code) {
+            1, 16 => return self.copyModeEnd(false, dirty), // Esc, q
+            28, 21 => return self.copyModeEnd(true, dirty), // Enter, y
+            103, 37 => self.cmRow(-1), // up, k
+            108, 36 => self.cmRow(1), // down, j
+            105, 35 => self.cm_x -|= 1, // left, h
+            106, 38 => self.cm_x = @min(self.cm_x + 1, self.cols - 1), // right, l
+            104 => { // PageUp
+                self.term.scrollViewport(.{ .delta = -@as(isize, self.rows) + 1 });
+            },
+            109 => { // PageDown
+                self.term.scrollViewport(.{ .delta = @as(isize, self.rows) - 1 });
+            },
+            102 => self.cm_x = 0, // Home: start of the row
+            107 => { // End: end of the text on the row
+                var x: u16 = self.cols - 1;
+                while (x > 0 and self.cmChar(x, self.cm_y) == ' ') x -= 1;
+                self.cm_x = x;
+            },
+            17 => self.cmWordForward(), // w
+            48 => self.cmWordBack(), // b
+            47, 57 => { // v, Space: start (or stop) a selection; V: whole lines
+                if (code == 47 and shift) {
+                    self.cm_lines = true;
+                    self.cm_marked = true;
+                    if (self.cmPin(self.cm_x, self.cm_y)) |pin| self.setAnchor(pin);
+                } else if (self.cm_marked and !self.cm_lines) {
+                    self.cm_marked = false;
+                    self.dropAnchor();
+                } else {
+                    self.cm_lines = false;
+                    self.cm_marked = true;
+                    if (self.cmPin(self.cm_x, self.cm_y)) |pin| self.setAnchor(pin);
+                }
+            },
+            else => {},
+        }
+        self.cmSelect();
+        self.markAll();
+    }
+
+    fn cmWordForward(self: *Console) void {
+        // Past the rest of this word, then the blanks, onto the next word (the next row at the end).
+        var x = self.cm_x;
+        var y = self.cm_y;
+        var guard: u32 = 0;
+        const start_word = self.cmChar(x, y) != ' ';
+        var in_word = start_word;
+        while (guard < @as(u32, self.cols) * 2) : (guard += 1) {
+            if (x + 1 >= self.cols) {
+                if (y + 1 >= self.rows) break;
+                x = 0;
+                y += 1;
+                in_word = false;
+                if (self.cmChar(x, y) != ' ') break;
+                continue;
+            }
+            x += 1;
+            const word = self.cmChar(x, y) != ' ';
+            if (in_word and !word) in_word = false else if (!in_word and word) break;
+        }
+        self.cm_x = x;
+        self.cm_y = y;
+    }
+
+    fn cmWordBack(self: *Console) void {
+        var x = self.cm_x;
+        var y = self.cm_y;
+        var guard: u32 = 0;
+        // Step back over blanks, then to the start of that word.
+        var seen_word = false;
+        while (guard < @as(u32, self.cols) * 2) : (guard += 1) {
+            if (x == 0) {
+                if (seen_word or y == 0) break;
+                y -= 1;
+                x = self.cols - 1;
+            } else x -= 1;
+            const word = self.cmChar(x, y) != ' ';
+            if (word) seen_word = true else if (seen_word) {
+                x += 1;
+                break;
+            }
+        }
+        self.cm_x = x;
+        self.cm_y = y;
     }
 
     fn pasteText(self: *Console, text: []const u8) void {
@@ -3344,4 +3528,70 @@ test "a pointer that has not moved marks nothing again (no frame loop while idle
     c.pointer_x = 400; // moved: the old and the new rows
     c.markPointerRows();
     for (&c.damage) |*d| try std.testing.expect(std.mem.indexOfScalar(bool, d.rows.items, true) != null or d.full);
+}
+
+fn tapKey(c: *Console, code: u16, dirty: *bool) void {
+    c.handleKey(code, 1, dirty);
+    c.handleKey(code, 0, dirty);
+}
+
+fn startCopyMode(c: *Console, dirty: *bool) void {
+    c.handleKey(29, 1, dirty); // Ctrl
+    c.handleKey(42, 1, dirty); // Shift
+    c.handleKey(57, 1, dirty); // Space
+    c.handleKey(57, 0, dirty);
+    c.handleKey(42, 0, dirty);
+    c.handleKey(29, 0, dirty);
+}
+
+test "copy mode: move with the keys, select with v, copy with y" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    var dirty = false;
+    try useShiftCtrlKeymap(c);
+    defer c.keymap.deinit();
+    c.stream.nextSlice("copy me now\r\nsecond line\r\n");
+    startCopyMode(c, &dirty);
+    try std.testing.expect(c.copy_mode);
+    tapKey(c, 37, &dirty); // k
+    tapKey(c, 37, &dirty); // k: the first row
+    tapKey(c, 102, &dirty); // Home
+    tapKey(c, 47, &dirty); // v
+    for (0..6) |_| tapKey(c, 38, &dirty); // l
+    tapKey(c, 21, &dirty); // y
+    try std.testing.expect(!c.copy_mode);
+    try std.testing.expectEqualStrings("copy me", c.primary.items);
+}
+
+test "copy mode: V takes whole lines, w and b move by words, Esc leaves without copying" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    var dirty = false;
+    try useShiftCtrlKeymap(c);
+    defer c.keymap.deinit();
+    c.stream.nextSlice("one two three\r\nsecond line\r\n");
+    startCopyMode(c, &dirty);
+    tapKey(c, 37, &dirty);
+    tapKey(c, 37, &dirty);
+    tapKey(c, 102, &dirty);
+    tapKey(c, 17, &dirty); // w
+    try std.testing.expectEqual(@as(u16, 4), c.cm_x);
+    tapKey(c, 17, &dirty);
+    try std.testing.expectEqual(@as(u16, 8), c.cm_x);
+    tapKey(c, 48, &dirty); // b
+    try std.testing.expectEqual(@as(u16, 4), c.cm_x);
+    c.setPrimary("kept");
+    c.handleKey(42, 1, &dirty); // Shift
+    tapKey(c, 47, &dirty); // V
+    c.handleKey(42, 0, &dirty);
+    tapKey(c, 36, &dirty); // j: down one row
+    tapKey(c, 28, &dirty); // Enter
+    try std.testing.expectEqualStrings("one two three\nsecond line", c.primary.items);
+    // Esc leaves and leaves the buffer alone.
+    startCopyMode(c, &dirty);
+    c.setPrimary("kept");
+    tapKey(c, 47, &dirty);
+    tapKey(c, 1, &dirty);
+    try std.testing.expect(!c.copy_mode);
+    try std.testing.expectEqualStrings("kept", c.primary.items);
 }

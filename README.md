@@ -110,6 +110,11 @@ system's. `dkconsole config set --user KEY VALUE` does the same from the command
 
 ## Copy and paste
 
+Without a mouse, Ctrl+Shift+Space (or Ctrl+Shift+X) opens copy mode: arrows or `hjkl` move a cursor
+through the screen and its history (`w`/`b` by words, PageUp/PageDown, Home/End), `v` or Space starts
+a selection, `V` takes whole lines, Enter or `y` copies, Esc or `q` leaves. Nothing is sent to the
+program while it is on. Inside tmux or screen use their own copy modes.
+
 Drag with the left button to select; the text is copied when you let go. Ctrl+Shift+C or a right
 click copies the selection again, and Ctrl+Shift+V, Shift+Insert or a middle click pastes. Each
 console has its own buffer, so nothing carries over to another tty. Hold Shift to select while a
