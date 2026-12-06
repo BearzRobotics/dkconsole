@@ -338,6 +338,9 @@ pub const Console = struct {
     bufs: [2]?drm.Buffer = .{ null, null },
     /// The buffer to draw into next; the other one is on screen.
     back: u1 = 1,
+    /// Frames drawn since `frames_since_ms`, logged (at debug) about once a second while any are drawn.
+    frames_drawn: u32 = 0,
+    frames_since_ms: i64 = 0,
     flip_pending: bool = false,
     damage: [2]Damage = .{ .{}, .{} },
     have_display: bool = false,
@@ -1595,6 +1598,16 @@ pub const Console = struct {
         self.markPointerRows();
         // Pictures made of placeholder cells are drawn from the cells themselves.
         if (self.hasPlaceholderImages()) self.markAll();
+        // With a picture on screen every change redraws the whole frame: painting single rows around
+        // a picture left black lines and pointer trails on real displays.
+        if (self.images_shown) {
+            for (self.damage) |dm| {
+                if (!dm.full and std.mem.indexOfScalar(bool, dm.rows.items, true) != null) {
+                    self.markAll();
+                    break;
+                }
+            }
+        }
         self.state.clean();
 
         if (self.flip_pending) return; // keep the damage; the flip event brings us back
@@ -1632,6 +1645,15 @@ pub const Console = struct {
         }
         if (self.pointer_visible and !self.blanked) render.drawPointer(buf, @intCast(@max(0, self.pointer_x)), @intCast(@max(0, self.pointer_y)));
 
+        {
+            const t = nowMs();
+            self.frames_drawn += 1;
+            if (t - self.frames_since_ms >= 1000) {
+                if (self.frames_since_ms != 0) log.debug("draw: {d} frame(s) in the last {d} ms", .{ self.frames_drawn, t - self.frames_since_ms });
+                self.frames_drawn = 0;
+                self.frames_since_ms = t;
+            }
+        }
         if (self.dev.?.flip(&self.out, buf)) {
             self.flip_pending = true;
         } else {
