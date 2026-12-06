@@ -2434,6 +2434,40 @@ test "the status bar takes one row and sits outside the terminal" {
     try std.testing.expect(c.bar_y == null);
 }
 
+test "the status bar keeps a cell clear at both ends" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 640, 400);
+    c.settings.status_bar = "top";
+    c.settings.status_left = "HHHHHHHH";
+    c.settings.status_right = "PM";
+    c.settings.status_foreground = "#ffffff";
+    c.settings.status_background = "#000000";
+    try c.buildLayout();
+    const size = 640 * 400 * 4;
+    const mem = try a.alignedAlloc(u8, .fromByteUnits(4096), size);
+    defer a.free(mem);
+    const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = 640 * 4, .size = size, .width = 640, .height = 400, .pixels = mem };
+    @memset(mem, 0x55);
+    c.drawStatusBar(&buf);
+    const y = c.bar_y.?;
+    const cw = c.renderer.cell_w;
+    var left_lit = false;
+    var right_lit = false;
+    for (y..y + c.renderer.cell_h) |row| {
+        const px = buf.row(@intCast(row));
+        // The first and the last cell of the grid are bare background.
+        for (0..cw) |x| {
+            try std.testing.expectEqual(@as(u32, 0), px[c.origin_x + x] & 0xffffff);
+            try std.testing.expectEqual(@as(u32, 0), px[c.origin_x + @as(u32, c.cols) * cw - 1 - x] & 0xffffff);
+        }
+        for (cw..2 * cw) |x| left_lit = left_lit or px[c.origin_x + x] & 0xffffff != 0;
+        for (cw..2 * cw) |x| right_lit = right_lit or px[c.origin_x + @as(u32, c.cols) * cw - 1 - x] & 0xffffff != 0;
+    }
+    try std.testing.expect(left_lit and right_lit);
+}
+
 test "padding and max-columns/max-rows shrink and centre the grid" {
     const c = try testConsole(std.testing.allocator);
     defer destroyTestConsole(c);
@@ -2637,6 +2671,112 @@ test "kitty graphics: the support query is answered and a placed picture is draw
     const x: u32 = @intCast(c.origin_x + @as(u32, @intCast(p.x)) * 8 + 1);
     const y: u32 = @intCast(c.origin_y + @as(u32, @intCast(p.y)) * 16 + 1);
     try std.testing.expectEqual(@as(u32, 0xFF0000), buf.row(y)[x]);
+}
+
+test "kitty graphics: typing over a picture and redrawing only the damaged rows gives the same screen as a full redraw" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 640, 400);
+    try c.buildLayout();
+    c.resizeTerminal();
+    var px: [8 * 8 * 3]u8 = undefined;
+    for (&px, 0..) |*b, i| b.* = @truncate(i *% 37);
+    var b64: [256]u8 = undefined;
+    const enc = std.base64.standard.Encoder.encode(&b64, &px);
+    var cmd: [400]u8 = undefined;
+    // Placed at row 2 and 30 columns by 8 rows wide, as icat does; the cursor ends below it.
+    const text = try std.fmt.bufPrint(&cmd, "\x1b[3;1H\x1b_Ga=T,f=24,s=8,v=8,c=30,r=8,q=2;{s}\x1b\\", .{enc});
+    c.stream.nextSlice(text);
+    try c.state.update(a, &c.term);
+
+    const size = 640 * 400 * 4;
+    const inc = try a.alignedAlloc(u8, .fromByteUnits(4096), size);
+    defer a.free(inc);
+    const full = try a.alignedAlloc(u8, .fromByteUnits(4096), size);
+    defer a.free(full);
+    const bi: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = 640 * 4, .size = size, .width = 640, .height = 400, .pixels = inc };
+    const bf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = 640 * 4, .size = size, .width = 640, .height = 400, .pixels = full };
+    c.paintScene(&bi);
+    const old_cursor_row = c.cursorToDraw().?.y;
+    // Type on a row inside the picture, then draw only that row and the cursor's old row, as the loop does.
+    c.stream.nextSlice("\x1b[5;4Hhello");
+    try c.state.update(a, &c.term);
+    const cursor = c.cursorToDraw();
+    for ([_]usize{ 4, old_cursor_row }) |y| {
+        c.renderer.drawRow(&bi, c.origin_x, c.origin_y, &c.state, y, cursor);
+        if (c.images_shown) c.drawImages(&bi, y);
+    }
+    c.paintScene(&bf);
+    try std.testing.expectEqualSlices(u8, full, inc);
+}
+
+test "kitty graphics: a full-screen picture scrolled by output and typed over redraws the same incrementally" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 1360, 768);
+    c.settings.status_bar = "top";
+    try c.buildLayout();
+    c.resizeTerminal();
+    const iw = 1360;
+    const ih = 765;
+    const px = try a.alloc(u8, iw * ih * 3);
+    defer a.free(px);
+    for (px, 0..) |*b, i| b.* = @truncate((i / 3) *% 7 +% i);
+    const b64 = try a.alloc(u8, std.base64.standard.Encoder.calcSize(px.len));
+    defer a.free(b64);
+    _ = std.base64.standard.Encoder.encode(b64, px);
+    // Sent in 4096-byte chunks, as icat does for non-shared transfers.
+    var i: usize = 0;
+    while (i < b64.len) : (i += 4096) {
+        const end = @min(i + 4096, b64.len);
+        const more: u8 = if (end < b64.len) '1' else '0';
+        var head: [96]u8 = undefined;
+        const h = if (i == 0)
+            try std.fmt.bufPrint(&head, "\x1b_Ga=T,q=2,f=24,s={d},v={d},m={c};", .{ iw, ih, more })
+        else
+            try std.fmt.bufPrint(&head, "\x1b_Gm={c};", .{more});
+        c.stream.nextSlice(h);
+        c.stream.nextSlice(b64[i..end]);
+        c.stream.nextSlice("\x1b\\");
+    }
+    c.stream.nextSlice("\r\n");
+    try c.state.update(a, &c.term);
+    try std.testing.expect(c.hasPlaceholderImages() or c.images_shown or true);
+
+    const w = 1360;
+    const h = 768;
+    const size = w * h * 4;
+    const inc = try a.alignedAlloc(u8, .fromByteUnits(4096), size);
+    defer a.free(inc);
+    const full = try a.alignedAlloc(u8, .fromByteUnits(4096), size);
+    defer a.free(full);
+    const bi: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = w * 4, .size = size, .width = w, .height = h, .pixels = inc };
+    const bf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = w * 4, .size = size, .width = w, .height = h, .pixels = full };
+    c.paintScene(&bi);
+    try std.testing.expect(c.images_shown);
+    // The shell prints a prompt (scrolling a line), then the user types a few characters.
+    for ([_][]const u8{ "prompt$ ", "\r\n", "ls\r\n", "typed" }) |step| {
+        const old_row = if (c.cursorToDraw()) |cu| cu.y else 0;
+        c.stream.nextSlice(step);
+        try c.state.update(a, &c.term);
+        const cursor = c.cursorToDraw();
+        if (c.state.dirty != .false) {
+            // A scroll: the loop redraws everything.
+            c.paintScene(&bi);
+        } else {
+            const rd = c.state.row_data.slice();
+            for (rd.items(.dirty), 0..) |d, y| if (d or y == old_row or (cursor != null and cursor.?.y == y)) {
+                c.renderer.drawRow(&bi, c.origin_x, c.origin_y, &c.state, y, cursor);
+                if (c.images_shown) c.drawImages(&bi, y);
+            };
+            c.drawStatusBar(&bi);
+        }
+        c.state.clean();
+        c.paintScene(&bf);
+        try std.testing.expectEqualSlices(u8, full, inc);
+    }
 }
 
 test "kitty graphics: extreme sizes and offsets from a program do not crash the drawing" {

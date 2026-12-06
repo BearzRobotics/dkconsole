@@ -165,8 +165,10 @@ pub const App = struct {
         self.picker_open = true;
     }
 
-    /// The modes or connector names the display hardware reports (/dev/dri/card*).
+    /// The modes or connector names the display hardware reports. A user who may not open /dev/dri/card*
+    /// (it is root:video) gets the same from /sys/class/drm, which anyone may read; it has no refresh rate.
     fn listDisplays(self: *App, modes: bool, list: *std.ArrayList([]u8)) void {
+        var opened = false;
         var n: u32 = 0;
         while (n < 8) : (n += 1) {
             var pb: [32]u8 = undefined;
@@ -174,9 +176,47 @@ pub const App = struct {
             const fd = sys.open(card.ptr, sys.O_RDWR | sys.O_CLOEXEC);
             if (fd < 0) continue;
             defer _ = sys.close(fd);
+            opened = true;
             var dev: drm.Device = .{ .fd = fd };
             dev.listChoices(self.allocator, modes, list);
         }
+        if (!opened) self.listDisplaysFromSysfs(modes, list);
+    }
+
+    fn listDisplaysFromSysfs(self: *App, modes: bool, list: *std.ArrayList([]u8)) void {
+        const dir = std.c.opendir("/sys/class/drm") orelse return;
+        defer _ = std.c.closedir(dir);
+        while (std.c.readdir(dir)) |e| {
+            const entry = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&e.name)), 0);
+            // card1-HDMI-A-1: a connector of card1.
+            if (!std.mem.startsWith(u8, entry, "card")) continue;
+            const dash = std.mem.indexOfScalar(u8, entry, '-') orelse continue;
+            const name = entry[dash + 1 ..];
+            if (std.mem.startsWith(u8, name, "Writeback")) continue;
+            var pb: [160]u8 = undefined;
+            const status_path = std.fmt.bufPrint(&pb, "/sys/class/drm/{s}/status", .{entry}) catch continue;
+            const status = sys.readFile(self.allocator, status_path, 64) catch continue;
+            defer self.allocator.free(status);
+            if (!std.mem.startsWith(u8, status, "connected")) continue;
+            if (!modes) {
+                addChoice(self.allocator, list, name);
+                continue;
+            }
+            const mpath = std.fmt.bufPrint(&pb, "/sys/class/drm/{s}/modes", .{entry}) catch continue;
+            const text = sys.readFile(self.allocator, mpath, 16384) catch continue;
+            defer self.allocator.free(text);
+            var lines = std.mem.splitScalar(u8, text, '\n');
+            while (lines.next()) |l| {
+                if (l.len == 0 or l[l.len - 1] == 'i') continue; // interlaced
+                addChoice(self.allocator, list, l);
+            }
+        }
+    }
+
+    fn addChoice(allocator: std.mem.Allocator, list: *std.ArrayList([]u8), text: []const u8) void {
+        for (list.items) |t| if (std.mem.eql(u8, t, text)) return;
+        const copy = allocator.dupe(u8, text) catch return;
+        list.append(allocator, copy) catch allocator.free(copy);
     }
 
     fn pickMatches(self: *const App, name: []const u8) bool {
@@ -902,4 +942,20 @@ test "typing a value is edited in place, and Escape drops it" {
     var w: std.Io.Writer = .fixed(&buf);
     try app.render(&w, 80, 24);
     try testing.expect(std.mem.indexOf(u8, w.buffered(), "not changed") != null);
+}
+
+test "the display lists can be read from sysfs without opening the card" {
+    var app: App = undefined;
+    app.allocator = std.testing.allocator;
+    var names: std.ArrayList([]u8) = .empty;
+    defer {
+        for (names.items) |t| std.testing.allocator.free(t);
+        names.deinit(std.testing.allocator);
+    }
+    app.listDisplaysFromSysfs(false, &names);
+    // Whatever this machine has, a name is never a card or empty, and none repeats.
+    for (names.items, 0..) |t, i| {
+        try std.testing.expect(t.len > 0 and !std.mem.startsWith(u8, t, "card"));
+        for (names.items[0..i]) |u| try std.testing.expect(!std.mem.eql(u8, t, u));
+    }
 }

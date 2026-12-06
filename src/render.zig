@@ -308,9 +308,12 @@ pub const Renderer = struct {
     /// is cut off, `left` first.
     pub fn drawBar(self: *const Renderer, buf: *const drm.Buffer, origin_x: u32, py: u32, cols: u32, left: []const u8, right: []const u8, fg: u32, bg: u32) void {
         fill(buf, 0, py, buf.width, self.cell_h, bg);
-        const right_cells = @min(cols, cellCount(right));
-        const right_at = cols - right_cells;
-        self.drawText(buf, origin_x, py, 0, if (right_cells == 0) cols else right_at -| 1, left, fg, bg);
+        // A cell of space at each end, so the host name and the AM/PM are not against the screen's edge.
+        const pad: u32 = if (cols >= 8) 1 else 0;
+        const inner = cols - 2 * pad;
+        const right_cells = @min(inner, cellCount(right));
+        const right_at = pad + inner - right_cells;
+        self.drawText(buf, origin_x, py, pad, if (right_cells == 0) inner else right_at -| pad -| 1, left, fg, bg);
         self.drawText(buf, origin_x, py, right_at, right_cells, right, fg, bg);
     }
 
