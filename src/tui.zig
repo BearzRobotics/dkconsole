@@ -9,6 +9,8 @@
 //! and the read loop.
 
 const std = @import("std");
+
+extern fn access(path: [*:0]const u8, mode: c_int) c_int;
 const config = @import("config.zig");
 const configtool = @import("configtool.zig");
 const help = @import("settings_help.zig");
@@ -112,7 +114,7 @@ pub const App = struct {
     audit_len: usize = 0,
     /// The font chooser: every font found, narrowed by what is typed.
     picker_open: bool = false,
-    picker_kind: enum { font, mode, display, picture, folder } = .font,
+    picker_kind: enum { font, mode, display, picture, folder, font_file, program, file } = .font,
     /// The directory the file browser is showing.
     browse_buf: [std.fs.max_path_bytes]u8 = undefined,
     browse_len: usize = 0,
@@ -183,20 +185,47 @@ pub const App = struct {
 
     /// What `f` browses for, for the settings that name a file or a folder.
     fn browses(name: []const u8) ?@TypeOf(@as(App, undefined).picker_kind) {
-        if (std.mem.eql(u8, name, "background-image")) return .picture;
-        if (std.mem.eql(u8, name, "screenshot-dir") or std.mem.eql(u8, name, "record-dir")) return .folder;
+        const table = .{
+            .{ "background-image", .picture },
+            .{ "screenshot-dir", .folder },
+            .{ "record-dir", .folder },
+            .{ "font", .font_file },
+            .{ "fallback-fonts", .font_file },
+            .{ "login-program", .program },
+            .{ "fallback", .program },
+            .{ "issue-file", .file },
+        };
+        inline for (table) |entry| if (std.mem.eql(u8, name, entry[0])) return entry[1];
         return null;
     }
 
     fn browsing(self: *const App) bool {
-        return self.picker_kind == .picture or self.picker_kind == .folder;
+        return switch (self.picker_kind) {
+            .picture, .folder, .font_file, .program, .file => true,
+            .font, .mode, .display => false,
+        };
     }
 
     fn browseDir(self: *const App) []const u8 {
         return self.browse_buf[0..self.browse_len];
     }
 
-    /// Starts where the current value is, or else in the home directory.
+    /// The file a value names: the last of a list of fonts, the program of a command.
+    fn namedIn(name: []const u8, value: []const u8) []const u8 {
+        var it = std.mem.tokenizeAny(u8, value, ", ");
+        if (std.mem.eql(u8, name, "fallback-fonts")) {
+            var last: []const u8 = "";
+            while (it.next()) |one| last = one;
+            return last;
+        }
+        if (std.mem.eql(u8, name, "fallback")) {
+            var words = std.mem.tokenizeAny(u8, value, " \t");
+            return words.next() orelse "";
+        }
+        return value;
+    }
+
+    /// Starts where the current value is, or else where such files usually are, or at home.
     fn openBrowser(self: *App) void {
         const key = self.selected();
         const kind = browses(key.name) orelse return;
@@ -208,10 +237,25 @@ pub const App = struct {
         if (std.mem.eql(u8, value, "~") or std.mem.startsWith(u8, value, "~/")) {
             value = std.fmt.bufPrint(&full, "{s}{s}", .{ home, value[1..] }) catch "";
         }
-        // A picture's value names the file in the folder to show.
-        if (kind == .picture) value = if (std.mem.lastIndexOfScalar(u8, value, '/')) |i| value[0..@max(i, 1)] else "";
+        // A file's value names it in the folder to show.
+        if (kind != .folder) {
+            value = namedIn(key.name, value);
+            value = if (std.mem.lastIndexOfScalar(u8, value, '/')) |i| value[0..@max(i, 1)] else "";
+        }
         self.picker_kind = kind;
-        if (value.len == 0 or value[0] != '/' or !printable(value) or !isDirectory(value)) value = home;
+        if (value.len == 0 or value[0] != '/' or !printable(value) or !isDirectory(value)) {
+            const usual: []const []const u8 = switch (kind) {
+                .font_file => &.{ "/usr/share/consolefonts", "/usr/share/kbd/consolefonts", "/usr/share/fonts" },
+                .program => &.{"/usr/bin"},
+                .file => &.{"/etc"},
+                else => &.{},
+            };
+            value = home;
+            for (usual) |dir| if (isDirectory(dir)) {
+                value = dir;
+                break;
+            };
+        }
         self.message_len = 0;
         self.showDirectory(value);
         self.picker_open = true;
@@ -238,7 +282,29 @@ pub const App = struct {
         return false;
     }
 
-    /// `./` (this folder, when a folder is wanted), `../`, the folders, then the pictures.
+    fn isFont(name: []const u8) bool {
+        for ([_][]const u8{ ".psf", ".psfu", ".psf.gz", ".psfu.gz", ".ttf", ".otf" }) |end| if (std.ascii.endsWithIgnoreCase(name, end)) return true;
+        return false;
+    }
+
+    /// Whether the browser offers this file for the setting it was opened on.
+    fn offers(self: *const App, name: []const u8, full: []const u8) bool {
+        return switch (self.picker_kind) {
+            .picture => isPicture(name),
+            .font_file => isFont(name),
+            .program => runnable(full),
+            .file => true,
+            .folder, .font, .mode, .display => false,
+        };
+    }
+
+    fn runnable(name: []const u8) bool {
+        var b: [std.fs.max_path_bytes]u8 = undefined;
+        const z = sys.pathZ(&b, name) orelse return false;
+        return access(z.ptr, 1) == 0; // X_OK
+    }
+
+    /// `./` (this folder, when a folder is wanted), `../`, the folders, then the files.
     fn showDirectory(self: *App, name: []const u8) void {
         var keep: [std.fs.max_path_bytes]u8 = undefined;
         const n = @min(name.len, keep.len);
@@ -267,7 +333,9 @@ pub const App = struct {
                 if (folder) {
                     var named: [300]u8 = undefined;
                     addChoice(self.allocator, &list, std.fmt.bufPrint(&named, "{s}/", .{entry}) catch continue);
-                } else if (self.picker_kind == .picture and isPicture(entry)) addChoice(self.allocator, &list, entry);
+                } else if ((e.type == std.c.DT.REG or e.type == std.c.DT.LNK or e.type == std.c.DT.UNKNOWN) and self.offers(entry, p)) {
+                    addChoice(self.allocator, &list, entry);
+                }
             }
         };
         std.mem.sort([]u8, list.items[fixed..], {}, struct {
@@ -279,7 +347,7 @@ pub const App = struct {
         }.less);
         self.fonts = list.toOwnedSlice(self.allocator) catch &.{};
         // Start on the first thing in the folder, not on the way out of it.
-        if (self.picker_kind == .picture and fixed > 0 and self.pickCount() > fixed) self.pick_row = fixed;
+        if (self.picker_kind != .folder and fixed > 0 and self.pickCount() > fixed) self.pick_row = fixed;
     }
 
     fn browseUp(self: *App) void {
@@ -297,10 +365,39 @@ pub const App = struct {
         const p = if (std.mem.eql(u8, chosen, "./")) self.browseDir() else std.fmt.bufPrint(&full, "{s}{s}{s}", .{ self.browseDir(), sep, name }) catch return;
         if (!std.mem.eql(u8, chosen, "./") and std.mem.endsWith(u8, chosen, "/")) return self.showDirectory(p);
         if (!take) return;
-        var value: [std.fs.max_path_bytes]u8 = undefined;
-        @memcpy(value[0..p.len], p);
+        var value: [2 * std.fs.max_path_bytes]u8 = undefined;
+        const whole = self.chosenValue(&value, p) orelse return;
         self.picker_open = false;
-        self.apply(value[0..p.len]);
+        self.apply(whole);
+    }
+
+    /// The setting's new value for the file chosen: it joins the other fallback fonts, and keeps
+    /// the fallback command's arguments. Null, with a message, when it cannot be written there.
+    fn chosenValue(self: *App, out: []u8, chosen: []const u8) ?[]const u8 {
+        const key = self.selected();
+        const list = std.mem.eql(u8, key.name, "fallback-fonts");
+        const command = std.mem.eql(u8, key.name, "fallback");
+        var w: std.Io.Writer = .fixed(out);
+        if ((list or command) and std.mem.indexOfAny(u8, chosen, if (list) ", " else " ") != null) {
+            self.picker_open = false;
+            self.say(true, "{s}: a name with a {s} cannot be used here", .{ key.name, if (list) "space or comma" else "space" });
+            return null;
+        }
+        const old = self.current(key).text;
+        if (list) {
+            var it = std.mem.tokenizeAny(u8, old, ", ");
+            var there = false;
+            while (it.next()) |one| {
+                there = there or std.mem.eql(u8, one, chosen);
+                w.print("{s}{s}", .{ if (w.end == 0) "" else ", ", one }) catch return null;
+            }
+            if (!there) w.print("{s}{s}", .{ if (w.end == 0) "" else ", ", chosen }) catch return null;
+        } else if (command) {
+            const trimmed = std.mem.trimStart(u8, old, " \t");
+            const args = if (std.mem.indexOfAny(u8, trimmed, " \t")) |i| trimmed[i..] else "";
+            w.print("{s}{s}", .{ chosen, args }) catch return null;
+        } else w.writeAll(chosen) catch return null;
+        return w.buffered();
     }
 
     /// The modes or connector names the display hardware reports. A user who may not open /dev/dri/card*
@@ -752,6 +849,9 @@ pub const App = struct {
             .display => " Choose a display   (the connected ones)",
             .picture => " Choose a picture   (PNG and JPEG)",
             .folder => " Choose a folder",
+            .font_file => " Choose a font file   (PSF and TrueType)",
+            .program => " Choose a program",
+            .file => " Choose a file",
         }, width);
         // A long path shows its end, from a whole character.
         var from = self.browse_len -| (width -| 2);
@@ -835,7 +935,7 @@ pub const App = struct {
         const list_h = height - 8;
         const count = self.rowCount();
         const top = if (self.row < list_h) 0 else self.row - list_h + 1;
-        const name_w: usize = 20;
+        const name_w: usize = 21;
         var shown: usize = 0;
         var i = top;
         while (i < count and shown < list_h) : ({
@@ -854,7 +954,7 @@ pub const App = struct {
             if (sel and self.editing) {
                 try self.renderEdit(w, width -| (name_w + 5));
             } else {
-                const shown_value = if (v.text.len == 0) "(empty)" else v.text;
+                const shown_value = if (v.text.len == 0) emptyMeans(info.name) else v.text;
                 const mine = if (self.user) v.source == .user else (v.source == .etc or v.source == .vt);
                 const is_locked = self.user and config.isLocked(&self.etc, info.name);
                 const lock_note = "  (locked by the administrator)";
@@ -884,6 +984,12 @@ pub const App = struct {
         const keys: [2][]const u8 = if (self.editing) .{
             " type the value   Left/Right/Home/End: move   Backspace/Delete: erase   Enter: save   Esc: cancel",
             " Enter: save   Esc: cancel   arrows, Home, End: move   Backspace, Delete",
+        } else if (std.mem.eql(u8, self.selected().name, "font") and !self.adminOnly("font")) if (self.user) .{
+            " Up/Down: move   Left/Right: group   Enter: choose   f: browse   r: default   S: system settings (sudo)   q: quit",
+            " Arrows: move  Enter: choose  f: browse  r: default  S: system (sudo)  q: quit",
+        } else .{
+            " Up/Down: move   Left/Right: group   Enter: choose   f: browse   r: default   q: quit",
+            " Arrows: move  Enter: choose  f: browse  r: default  q: quit",
         } else if (browses(self.selected().name) != null and !self.adminOnly(self.selected().name)) if (self.user) .{
             " Up/Down: move   Left/Right: group   Enter: type it   f: browse   r: default   S: system settings (sudo)   q: quit",
             " Arrows: move  Enter: type it  f: browse  r: default  S: system (sudo)  q: quit",
@@ -901,6 +1007,13 @@ pub const App = struct {
         try w.writeAll("\x1b[0m");
     }
 };
+
+/// What the list shows for a setting left empty, where that says more than "(empty)".
+fn emptyMeans(name: []const u8) []const u8 {
+    if (std.mem.eql(u8, name, "screenshot-dir")) return "(~/Pictures, or home)";
+    if (std.mem.eql(u8, name, "record-dir")) return "(~/Videos, or home)";
+    return "(empty)";
+}
 
 /// A value on one line: its end when it is too long (of a path, the file's name says most), and
 /// nothing the terminal would act on.
@@ -1427,6 +1540,61 @@ test "f browses only for the settings that name a file or a folder" {
     var w2: std.Io.Writer = .fixed(&screen);
     try app.render(&w2, 80, 24);
     try testing.expect(std.mem.indexOf(u8, w2.buffered(), "f: browse") != null);
+}
+
+test "every setting that names a file or a folder can be browsed" {
+    for ([_][]const u8{ "background-image", "screenshot-dir", "record-dir", "font", "fallback-fonts", "login-program", "fallback", "issue-file" }) |name| {
+        try testing.expect(config.find(name) != null);
+        try testing.expect(App.browses(name) != null);
+    }
+}
+
+test "a chosen program keeps the command's arguments, and a chosen font joins the others" {
+    const a = testing.allocator;
+    var app: App = .{ .allocator = a, .vt = 0, .etc = ini.Document.init(a), .defaults = ini.Document.init(a) };
+    defer app.deinit();
+    var out: [512]u8 = undefined;
+    app.selectName("fallback");
+    try testing.expectEqualStrings("/usr/sbin/getty --noclear tty%N linux", app.chosenValue(&out, "/usr/sbin/getty").?);
+    try testing.expectEqualStrings("/sbin/agetty", App.namedIn("fallback", app.current(app.selected()).text));
+    try testing.expect(app.chosenValue(&out, "/opt/my programs/getty") == null);
+    _ = try app.etc.set("console", "fallback-fonts", "/f/a.psfu, /f/b.ttf");
+    app.selectName("fallback-fonts");
+    try testing.expectEqualStrings("/f/a.psfu, /f/b.ttf, /g/c.psf", app.chosenValue(&out, "/g/c.psf").?);
+    try testing.expectEqualStrings("/f/a.psfu, /f/b.ttf", app.chosenValue(&out, "/f/b.ttf").?);
+    try testing.expectEqualStrings("/f/b.ttf", App.namedIn("fallback-fonts", app.current(app.selected()).text));
+    app.selectName("issue-file");
+    try testing.expectEqualStrings("/etc/my issue", app.chosenValue(&out, "/etc/my issue").?);
+}
+
+test "the browser offers the kind of file the setting wants" {
+    const a = testing.allocator;
+    var root_buf: [64]u8 = undefined;
+    const root = sys.testPath(&root_buf, "browse-kinds");
+    sys.makeDir(root);
+    var names: [4][96]u8 = undefined;
+    const font = try std.fmt.bufPrintSentinel(&names[0], "{s}/a.psfu.gz", .{root}, 0);
+    const picture = try std.fmt.bufPrintSentinel(&names[1], "{s}/b.png", .{root}, 0);
+    const program = try std.fmt.bufPrintSentinel(&names[2], "{s}/run-me", .{root}, 0);
+    const text = try std.fmt.bufPrintSentinel(&names[3], "{s}/notes", .{root}, 0);
+    defer {
+        for ([_][:0]const u8{ font, picture, program, text }) |p| _ = sys.unlink(p.ptr);
+        _ = std.os.linux.rmdir(root.ptr);
+    }
+    for ([_][:0]const u8{ font, picture, program, text }) |p| try sys.writeFileAtomic(p, "x");
+    try testing.expectEqual(@as(c_int, 0), std.c.chmod(program.ptr, 0o755));
+    var app: App = .{ .allocator = a, .vt = 0, .etc = ini.Document.init(a), .defaults = ini.Document.init(a) };
+    defer app.deinit();
+    for ([_]struct { kind: @TypeOf(app.picker_kind), first: []const u8, count: usize }{
+        .{ .kind = .font_file, .first = "a.psfu.gz", .count = 2 },
+        .{ .kind = .program, .first = "run-me", .count = 2 },
+        .{ .kind = .file, .first = "a.psfu.gz", .count = 5 },
+    }) |want| {
+        app.picker_kind = want.kind;
+        app.showDirectory(root);
+        try testing.expectEqual(want.count, app.pickCount());
+        try testing.expectEqualStrings(want.first, app.pickAt(1).?);
+    }
 }
 
 test "a long or odd value stays on one line in the list" {

@@ -47,12 +47,17 @@ This is what the service files do; it is not meant to be typed.
 .B config tui
 The settings menu. Without sudo it edits the user's own file; the key
 .B S
-runs it again for the system's settings. On
-.B background\-image
-and
+runs it again for the system's settings. On every setting that names a file or a folder
+.RB ( background\-image ,
 .BR screenshot\-dir ,
+.BR record\-dir ,
+.BR font ,
+.BR fallback\-fonts ,
+.BR login\-program ,
+.BR fallback " and"
+.BR issue\-file )
 .B f
-browses for the picture or folder: Right opens a folder, Left goes back, Enter takes what is
+browses for it: Right opens a folder, Left goes back, Enter takes what is
 selected, and typing narrows the list (start with a dot to see hidden files).
 .TP
 .B config list

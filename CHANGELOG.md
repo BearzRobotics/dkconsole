@@ -5,6 +5,7 @@
 ### New
 
 - **Screen recording:** Shift+F4 records the screen to a video when ffmpeg is installed (`record-dir`, `record-max-minutes`).
+- In `dkconsole config tui`, `f` browses on every setting that names a file or a folder. Screenshot and recording settings have their own group, Capture.
 - **Your own keys:** the `bind-*` settings move or remove the console's keys (copy, paste, copy mode, help, blank, screenshot, scrolling). The help box and `{help}` in the status bar show the keys in force. Letters now follow the keyboard layout in these shortcuts, as they already did in copy mode.
 
 ## 0.5.0

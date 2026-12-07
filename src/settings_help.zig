@@ -14,7 +14,7 @@ pub const Info = struct {
 };
 
 /// The order the menu shows its groups in.
-pub const groups = [_][]const u8{ "Display", "Fonts", "Colors", "Layout", "Status bar", "Terminal", "Input", "Keys", "Power and bell", "Login", "Logging", "Users" };
+pub const groups = [_][]const u8{ "Display", "Fonts", "Colors", "Layout", "Status bar", "Terminal", "Capture", "Input", "Keys", "Power and bell", "Login", "Logging", "Users" };
 
 pub const table = [_]Info{
     .{ .name = "bind-copy", .group = "Keys", .help = "Copy the selection. Such as ctrl+shift+c or shift+f1, commas between several, or none." },
@@ -62,14 +62,14 @@ pub const table = [_]Info{
     .{ .name = "osc52", .group = "Terminal", .help = "Let programs set the paste buffer. Off: only what you select can be pasted." },
     .{ .name = "image-max-megapixels", .group = "Terminal", .help = "Largest picture (millions of pixels) the terminal will decode; larger ones are refused. 8K is 33; a phone photo 12-50." },
     .{ .name = "image-memory", .group = "Terminal", .help = "Megabytes of image data (kitty graphics) the terminal stores; 0 turns it off." },
+    .{ .name = "screenshot-dir", .group = "Capture", .help = "Directory for the PNG that Print Screen or Shift+F3 saves. Empty: your ~/Pictures or home. It must exist. f: browse." },
+    .{ .name = "record-dir", .group = "Capture", .help = "Directory for the video that Shift+F4 records with ffmpeg. Empty: your ~/Videos or home. It must exist. f: browse." },
+    .{ .name = "record-max-minutes", .group = "Capture", .help = "A recording stops by itself after this many minutes." },
     .{ .name = "key-repeat-delay", .group = "Input", .help = "Milliseconds before a held key repeats; 0 keeps the keyboard's own." },
     .{ .name = "key-repeat-rate", .group = "Input", .help = "Repeats per second of a held key; 0 keeps the keyboard's own." },
     .{ .name = "mouse", .group = "Input", .help = "Use the mouse or touchpad: pointer, selecting, scrolling. Off ignores them." },
     .{ .name = "blank-timeout", .group = "Power and bell", .help = "Seconds without input before the screen goes black; 0 never. Any key or click wakes it (Shift+F2 blanks at once)." },
     .{ .name = "visual-bell", .group = "Power and bell", .help = "Flash a frame around the screen when a program rings the bell." },
-    .{ .name = "record-dir", .group = "Terminal", .help = "Directory for the video that Shift+F4 records with ffmpeg. Empty: your ~/Videos or home. It must exist." },
-    .{ .name = "record-max-minutes", .group = "Terminal", .help = "A recording stops by itself after this many minutes." },
-    .{ .name = "screenshot-dir", .group = "Terminal", .help = "Directory for the PNG that Print Screen or Shift+F3 saves. Empty: your ~/Pictures or home. It must exist." },
     .{ .name = "locked", .group = "Users", .help = "Settings users may not change in their own ~/.config/dkconsole/config.toml, separated by commas." },
     .{ .name = "login-program", .group = "Login", .help = "Program that asks for the name and password. Empty: the first login found." },
     .{ .name = "login-preserve-env", .group = "Login", .help = "Start login with -p so TERM and COLORTERM reach the shell. Off for a login that rejects -p." },

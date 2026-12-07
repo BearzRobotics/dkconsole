@@ -60,8 +60,11 @@ dkconsole config reset [--vt N] KEY
 dkconsole config fonts                    fonts it can use on this system
 ```
 
-In the menu, `f` on `background-image` or `screenshot-dir` browses for the picture or folder; Enter
-still lets you type a path.
+In the menu, `f` browses for the file or folder on every setting that names one: `background-image`,
+`screenshot-dir`, `record-dir` (both under Capture), `font`, `fallback-fonts` (the file joins the list),
+`login-program`, `fallback` (the command's arguments are kept) and `issue-file`. Right opens a folder,
+Left goes back, Enter takes the selection, typing narrows the list. Enter on the setting itself works
+as before.
 
 Writing `config.toml` keeps unknown keys and your comments (toml-zig; comments
 inside arrays and inline tables are the one exception), and the file's mode, owner and symlink.
