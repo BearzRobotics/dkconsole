@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A picture drawn through placeholder cells (`kitten icat --unicode-placeholder`, tmux) no longer redraws the screen continuously.
 - Pressing Shift or Ctrl alone no longer jumps out of the scrollback.
 - Mouse clicks report the right row with a status bar: with it at the top, the last row reported as the one above.
 - With `visual-bell`, a bell on a hidden VT no longer uses a whole CPU until you return to it.

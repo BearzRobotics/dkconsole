@@ -1659,8 +1659,6 @@ pub const Console = struct {
         }
         self.last_cursor = cursor;
         self.markPointerRows();
-        // Pictures made of placeholder cells are drawn from the cells themselves.
-        if (self.hasPlaceholderImages()) self.markAll();
         // With a picture on screen every change redraws the whole frame: painting single rows around
         // a picture left black lines and pointer trails on real displays.
         if (self.images_shown) {
@@ -4065,4 +4063,24 @@ test "a modifier alone stays in the scrollback" {
     c.handleKey(29, 1, &dirty);
     c.handleKey(42, 1, &dirty);
     try std.testing.expectEqual(scrolled, c.term.screens.active.pages.scrollbar().offset);
+}
+
+test "a placeholder picture that has not changed is not redrawn again and again" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 640, 384);
+    try c.buildLayout();
+    c.resizeTerminal();
+    c.have_display = true;
+    defer c.have_display = false;
+    c.flip_pending = true; // draw() stops before touching the display
+    c.stream.nextSlice("\x1b_Ga=T,U=1,i=1,f=24,s=1,v=1,c=1,r=1,q=2;AAAA\x1b\\\r\n\x1b[38;5;1m\u{10EEEE}\u{305}\u{305}\x1b[39m");
+    c.draw(0);
+    try std.testing.expect(c.hasPlaceholderImages());
+    for (&c.damage) |*d| {
+        d.full = false;
+        @memset(d.rows.items, false);
+    }
+    c.draw(0);
+    try std.testing.expect(!c.damage[0].full and !c.damage[1].full);
 }
