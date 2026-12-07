@@ -1082,7 +1082,7 @@ pub const Console = struct {
         errdefer colors.palette.deinit(a);
         if (config.parseColor(self.settings.cursor_color)) |c| colors.cursor = .init(termcore.glue.rgb(c));
         imgdecode.max_pixels = @as(usize, self.settings.image_max_megapixels) * 1_000_000;
-        return vt.Terminal.init(self.tiny_io.io(), a, .{
+        var term = try vt.Terminal.init(self.tiny_io.io(), a, .{
             .cols = self.cols,
             .rows = self.rows,
             // Left alone, the byte limit defaults to 10,000 and cuts the
@@ -1093,6 +1093,10 @@ pub const Console = struct {
             .default_cursor_style = self.cursorStyle(),
             .colors = colors,
         });
+        // Pictures sized in columns or rows need the size of a cell; without it they come out empty.
+        term.width_px = @as(u32, self.cols) * self.renderer.cell_w;
+        term.height_px = @as(u32, self.rows) * self.renderer.cell_h;
+        return term;
     }
 
     /// The line limit alone bounds the history. Only zero needs the byte
@@ -3818,4 +3822,20 @@ test "background-image shows behind the text and not behind coloured cells" {
     try c.state.update(a, &c.term);
     c.paintScene(&buf);
     try std.testing.expectEqual(render.pack(c.state.colors.background), row[at]);
+}
+
+test "kitty graphics: a picture sized in cells has that size in a new terminal and after logout" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    // No resize: as on a console that has just started.
+    for (0..2) |_| {
+        c.stream.nextSlice("\x1b_Ga=T,f=24,s=1,v=1,c=6,r=4,C=1,q=2;AAD/\x1b\\");
+        try c.state.update(a, &c.term);
+        var it = c.state.imagePlacementIterator();
+        const p = it.next() orelse return error.NoPlacementFound;
+        try std.testing.expectEqual(@as(u32, 6 * 8), p.width);
+        try std.testing.expectEqual(@as(u32, 4 * 16), p.height);
+        try c.newSession();
+    }
 }

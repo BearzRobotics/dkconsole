@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A picture sized in columns or rows (`c=`, `r=`) shows on a console that has just started and after a logout; it came out empty until something resized the terminal.
 - A large picture is no longer refused because of the memory the console itself holds: the decoder's limit counted it.
 - **A background picture:** `background-image` (PNG or JPEG, scaled to fill the screen) and `background-opacity` (how strongly it shows, default 30). Users may set their own; text and coloured cells stay solid.
 
