@@ -328,6 +328,9 @@ pub const Console = struct {
     /// Whose settings `user_doc` holds; a reload keeps them when the file cannot be read or parsed.
     user_doc_uid: ?u32 = null,
     session_uid: ?u32 = null,
+    /// Who logged in has been seen (it may be root, with no settings of its own): nobody who comes
+    /// along later in the session, through `su` for one, changes it.
+    session_known: bool = false,
     /// When to look at who the login's process belongs to: after it has printed something.
     session_check_at: ?i64 = null,
     settings: config.Settings = undefined,
@@ -634,6 +637,13 @@ pub const Console = struct {
         _ = inotify_add_watch(self.conf_watch, pz.ptr, 0x100 | 0x80);
     }
 
+    /// Who logged in, or null while nobody has. login(1) stays root and runs the shell in a child that
+    /// starts a session; a login that runs the shell in its own place takes the user's id itself.
+    fn loginUser(login_uid: ?u32, shell_uid: ?u32) ?u32 {
+        const own = login_uid orelse return null;
+        return if (own != 0) own else shell_uid;
+    }
+
     /// The login's process becomes the user's once the login succeeds: apply that user's settings, and
     /// take them off again at logout.
     fn sessionCheck(self: *Console, now: i64, dirty: *bool) void {
@@ -641,12 +651,9 @@ pub const Console = struct {
         if (now < at) return;
         self.session_check_at = null;
         if (!self.login_running or self.pty.pid <= 0) return;
-        // login(1) stays root and runs the user's shell in a child, so ask who has the terminal.
-        // Root having it (the prompt, or sudo) changes nothing; the end of the session does that.
-        var pgrp: c_int = tcgetpgrp(self.pty.master);
-        if (pgrp <= 0) pgrp = self.pty.pid;
-        const uid = sys.processUid(self.allocator, pgrp) orelse return;
-        if (uid == 0 or self.session_uid == uid) return;
+        const uid = loginUser(sys.processUid(self.allocator, self.pty.pid), sys.sessionChildUid(self.allocator, self.pty.pid)) orelse return;
+        self.session_known = true;
+        if (uid == 0) return;
         self.session_uid = uid;
         log.info("session of user {d} began; reading their settings", .{uid});
         self.reloadConfig(dirty);
@@ -1372,6 +1379,7 @@ pub const Console = struct {
             self.reloadConfig(&changed);
         }
         self.session_check_at = null;
+        self.session_known = false;
         if (quick) return self.loginFailed();
         self.login_failures = 0;
         self.startLogin();
@@ -1589,7 +1597,7 @@ pub const Console = struct {
             self.stream.nextSlice(buf[0..n]);
             dirty.* = true;
             // Whoever the login is now, look soon: at the prompt it is root's, after a login the user's.
-            if (self.session_uid == null and self.session_check_at == null) self.session_check_at = nowMs() + session_check_ms;
+            if (!self.session_known and self.session_check_at == null) self.session_check_at = nowMs() + session_check_ms;
         }
     }
 
@@ -2702,8 +2710,29 @@ test "a render hold that is never released runs out" {
     try std.testing.expect(c.hold_until == null);
 }
 
-test "the session's user is found from the program holding the terminal, not from login's own uid" {
-    // Root holding the terminal (the login prompt, sudo) is deliberately ignored, so this needs a user.
+test "the session's user is who logged in, not whoever takes the terminal later" {
+    // login still root at its prompt; then the shell it starts; root logging in; a login that
+    // becomes the shell itself, whatever its children do.
+    try std.testing.expectEqual(@as(?u32, null), Console.loginUser(0, null));
+    try std.testing.expectEqual(@as(?u32, 1000), Console.loginUser(0, 1000));
+    try std.testing.expectEqual(@as(?u32, 0), Console.loginUser(0, 0));
+    try std.testing.expectEqual(@as(?u32, 1000), Console.loginUser(1000, 1001));
+    // Of a process's children only one that started its own session is the shell.
+    var child = try Pty.spawn(std.testing.allocator, .{
+        .path = "/bin/sh",
+        .argv = &.{ "sh", "-c", "sleep 5 & wait" },
+        .env = &.{"PATH=/usr/bin:/bin"},
+        .size = .{ .cols = 80, .rows = 24 },
+    });
+    defer child.deinit();
+    _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 200_000_000 }, null);
+    try std.testing.expectEqual(@as(?u32, null), sys.sessionChildUid(std.testing.allocator, child.pid));
+    // The pty's own process did start one.
+    try std.testing.expectEqual(@as(?u32, std.c.getuid()), sys.sessionChildUid(std.testing.allocator, std.os.linux.getpid()));
+}
+
+test "a login that became the user's shell gives them their settings once" {
+    if (std.c.getuid() == 0) return error.SkipZigTest;
     if (std.c.getuid() == 0) return error.SkipZigTest;
     const c = try testConsole(std.testing.allocator);
     defer destroyTestConsole(c);
@@ -2719,8 +2748,7 @@ test "the session's user is found from the program holding the terminal, not fro
     var dirty = false;
     c.sessionCheck(nowMs(), &dirty);
     try std.testing.expectEqual(@as(?u32, std.c.getuid()), c.session_uid);
-    // The same user again changes nothing and is not looked up a second time.
-    try std.testing.expect(c.session_check_at == null);
+    try std.testing.expect(c.session_known and c.session_check_at == null);
 }
 
 test "a hung-up terminal with a running program does not spin the loop" {

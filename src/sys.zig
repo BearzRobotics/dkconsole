@@ -146,6 +146,31 @@ pub fn processUid(allocator: std.mem.Allocator, pid: c_int) ?u32 {
     return null;
 }
 
+/// The user of a child of `parent` that began a session of its own, as the shell login starts does;
+/// null when there is none. A helper that login or PAM runs on the way does not.
+pub fn sessionChildUid(allocator: std.mem.Allocator, parent: c_int) ?u32 {
+    const proc = std.c.opendir("/proc") orelse return null;
+    defer _ = std.c.closedir(proc);
+    while (std.c.readdir(proc)) |entry| {
+        const name = std.mem.sliceTo(&entry.name, 0);
+        const pid = std.fmt.parseInt(c_int, name, 10) catch continue;
+        var pb: [48]u8 = undefined;
+        const path = std.fmt.bufPrint(&pb, "/proc/{d}/stat", .{pid}) catch continue;
+        const text = readFile(allocator, path, 4096) catch continue;
+        defer allocator.free(text);
+        // "pid (name) state ppid pgrp session ...": the name may hold spaces and brackets.
+        const after = std.mem.lastIndexOfScalar(u8, text, ')') orelse continue;
+        var it = std.mem.tokenizeScalar(u8, text[after + 1 ..], ' ');
+        _ = it.next(); // state
+        const ppid = std.fmt.parseInt(c_int, it.next() orelse continue, 10) catch continue;
+        if (ppid != parent) continue;
+        _ = it.next(); // process group
+        const session = std.fmt.parseInt(c_int, it.next() orelse continue, 10) catch continue;
+        if (session == pid) return processUid(allocator, pid);
+    }
+    return null;
+}
+
 /// A font file: as `readFile`, and a gzip-compressed one (`.psf.gz`, how distributions ship the
 /// console fonts) is unpacked. `max` limits what is read and what it unpacks to.
 pub fn readFontFile(allocator: std.mem.Allocator, path: []const u8, max: usize) ReadError![]u8 {
