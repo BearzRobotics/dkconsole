@@ -1119,3 +1119,20 @@ test "the menu fits 80 columns, whichever group is chosen" {
         try testing.expect(columns <= 80);
     }
 }
+
+test "leaving the menu looks at the file, and stays while a value in it is bad" {
+    var app: App = .{ .allocator = testing.allocator, .vt = 0, .etc = ini.Document.init(testing.allocator), .defaults = ini.Document.init(testing.allocator) };
+    defer app.deinit();
+    var nb: [64]u8 = undefined;
+    const path = sys.testPath(&nb, "menu-leave.toml");
+    defer _ = sys.unlink(path.ptr);
+    @memcpy(app.path_buf[0..path.len], path);
+    app.path_len = path.len;
+    try sys.writeFileAtomic(path, "[console]\nscale = 9\n");
+    app.handle(.{ .char = 'q' });
+    try testing.expect(app.audit_open and !app.quit);
+    app.audit_open = false;
+    try sys.writeFileAtomic(path, "[console]\nscale = 2\n");
+    app.handle(.{ .char = 'q' });
+    try testing.expect(app.quit);
+}

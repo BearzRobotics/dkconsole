@@ -579,6 +579,16 @@ test "change sets, replaces and removes a value, and says why it refuses" {
     try std.testing.expect(!change(a, "/nonexistent/x.toml", false, 0, "nonsense", "1", &problem));
     try std.testing.expect(!change(a, "/nonexistent/x.toml", false, 0, "scale", "9", &problem));
     try std.testing.expect(std.mem.indexOf(u8, problem.text(), "refused") != null);
+
+    var nb: [64]u8 = undefined;
+    const path = sys.testPath(&nb, "change.toml");
+    defer _ = sys.unlink(path.ptr);
+    for ([_]?[]const u8{ "2", "1", null }) |value| {
+        try std.testing.expect(change(a, path, false, 0, "scale", value, &problem));
+        var doc = try loadDoc(a, path, &problem);
+        defer doc.deinit();
+        if (value) |v| try std.testing.expectEqualStrings(v, doc.get("console", "scale").?) else try std.testing.expect(doc.get("console", "scale") == null);
+    }
 }
 
 test "the audit finds a bad value and a file that is not TOML, and passes a good one" {

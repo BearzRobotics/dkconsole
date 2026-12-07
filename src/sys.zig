@@ -616,7 +616,12 @@ const testing = std.testing;
 extern fn symlink(target: [*:0]const u8, link: [*:0]const u8) c_int;
 extern fn chmod(path: [*:0]const u8, mode: c_uint) c_int;
 
-fn modeOf(path: [*:0]const u8, follow: bool) u16 {
+/// A name under /tmp that no other run of the tests has.
+pub fn testPath(buf: []u8, name: []const u8) [:0]const u8 {
+    return std.fmt.bufPrintSentinel(buf, "/tmp/dkconsole-{d}-{s}", .{ getpid(), name }, 0) catch unreachable;
+}
+
+pub fn modeOf(path: [*:0]const u8, follow: bool) u16 {
     const linux = std.os.linux;
     var st: linux.Statx = undefined;
     _ = linux.statx(linux.AT.FDCWD, path, if (follow) 0 else linux.AT.SYMLINK_NOFOLLOW, .{ .MODE = true, .TYPE = true }, &st);
@@ -757,4 +762,13 @@ test "a user's file that never answers is given up on" {
     const before = monotonicMs();
     try std.testing.expectError(error.Failed, readInChild(std.testing.allocator, getuid(), getgid(), "/etc/hostname", 64, 200));
     try std.testing.expect(monotonicMs() - before < 2000);
+}
+
+test "as root: a file only root may read is refused to a user" {
+    if (std.c.geteuid() != 0) return error.SkipZigTest;
+    var nb: [64]u8 = undefined;
+    const path = testPath(&nb, "root-only");
+    defer _ = unlink(path.ptr);
+    try writePrivateFile(path, "secret");
+    try testing.expectError(error.AccessDenied, readFileAs(testing.allocator, 65534, 65534, path, 64));
 }

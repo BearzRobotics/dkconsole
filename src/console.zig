@@ -3308,6 +3308,7 @@ fn useShiftCtrlKeymap(c: *Console) !void {
     table.* = @splat(0);
     table[42] = (7 << 8) | 0;
     table[29] = (7 << 8) | 2;
+    table[30] = (11 << 8) | 'a'; // a letter, so that tests can see what is typed
     c.keymap.tables[0] = table;
     c.decoder = kbd.Decoder.init(&c.keymap);
 }
@@ -3622,6 +3623,18 @@ test "a screenshot is a PNG of the screen, in a file only its owner can read" {
     try std.testing.expectEqual(@as(u32, 640), std.mem.readInt(u32, data[16..20], .big));
     try std.testing.expectEqual(@as(u32, 400), std.mem.readInt(u32, data[20..24], .big));
     try std.testing.expect(c.bell_until != null); // the flash
+    var pb2: [std.fs.max_path_bytes]u8 = undefined;
+    try std.testing.expectEqual(@as(u16, 0o600), sys.modeOf(sys.pathZ(&pb2, path).?.ptr, false) & 0o777);
+    // The picture has the background, and the text on it.
+    const picture = try imgdecode.decodeConfigured(a, data);
+    defer picture.deinit(a);
+    const first = picture.rgba[0..4];
+    var other: usize = 0;
+    var at: usize = 0;
+    while (at < picture.rgba.len) : (at += 4) {
+        if (!std.mem.eql(u8, picture.rgba[at..][0..4], first)) other += 1;
+    }
+    try std.testing.expect(other > 20 and other < 640 * 400 / 4);
     // A directory that is not there: nothing is saved, and nothing breaks.
     c.last_shot_len = 0;
     c.last_shot_at = 0;
@@ -3673,6 +3686,9 @@ test "blanking: idle time, Shift+F2, and the waking key is not typed" {
     try useShiftCtrlKeymap(c);
     defer c.keymap.deinit();
     var dirty = false;
+    var pty = try TestPty.init(c);
+    defer pty.deinit();
+    var got: [64]u8 = undefined;
     c.have_display = true;
     c.settings.blank_timeout = 10;
     c.last_input_ms = 1000;
@@ -3681,6 +3697,11 @@ test "blanking: idle time, Shift+F2, and the waking key is not typed" {
     try std.testing.expect(c.blanked);
     c.handleInput(.{ .key = .{ .code = 30, .value = 1 } }, &dirty); // wakes, and is dropped
     try std.testing.expect(!c.blanked);
+    c.handleInput(.{ .key = .{ .code = 30, .value = 0 } }, &dirty);
+    try std.testing.expectEqualStrings("", pty.typed(&got));
+    c.handleInput(.{ .key = .{ .code = 30, .value = 1 } }, &dirty); // awake: this one is typed
+    c.handleInput(.{ .key = .{ .code = 30, .value = 0 } }, &dirty);
+    try std.testing.expect(pty.typed(&got).len > 0);
     // Shift+F2 blanks at once.
     c.handleInput(.{ .key = .{ .code = 42, .value = 1 } }, &dirty);
     c.handleInput(.{ .key = .{ .code = 60, .value = 1 } }, &dirty);
@@ -3728,9 +3749,13 @@ test "Shift+F1 opens the key help, and the next key closes it without typing" {
     setTestOutput(c, 1024, 768);
     try c.buildLayout();
     var dirty = false;
+    var pty = try TestPty.init(c);
+    defer pty.deinit();
+    var got: [64]u8 = undefined;
     c.handleKey(59, 1, &dirty); // F1 alone does nothing here
     try std.testing.expect(!c.help_open);
     c.handleKey(59, 0, &dirty);
+    try std.testing.expect(pty.typed(&got).len > 0); // F1 itself is typed
     c.handleKey(42, 1, &dirty);
     c.handleKey(59, 1, &dirty);
     try std.testing.expect(c.help_open);
@@ -3742,6 +3767,7 @@ test "Shift+F1 opens the key help, and the next key closes it without typing" {
     c.handleKey(30, 1, &dirty);
     try std.testing.expect(!c.help_open);
     c.handleKey(30, 0, &dirty);
+    try std.testing.expectEqualStrings("", pty.typed(&got));
     // A click closes it too.
     c.handleKey(42, 1, &dirty);
     c.handleKey(59, 1, &dirty);
@@ -3776,6 +3802,12 @@ test "right click and Ctrl+Shift+C copy the selection, Ctrl+Shift+V pastes it" {
     c.handleKey(46, 1, &dirty); // C
     c.handleKey(46, 0, &dirty);
     try std.testing.expectEqualStrings("copy me", c.primary.items);
+    var pty = try TestPty.init(c);
+    defer pty.deinit();
+    var got: [64]u8 = undefined;
+    c.handleKey(47, 1, &dirty); // V
+    c.handleKey(47, 0, &dirty);
+    try std.testing.expectEqualStrings("copy me", pty.typed(&got));
     // With nothing selected, copying leaves the buffer alone.
     c.term.screens.active.clearSelection();
     c.setPrimary("kept");
@@ -4595,3 +4627,29 @@ test "drawing: typing repaints only the rows that changed" {
     screen.frame();
     try std.testing.expectEqual(@as(u8, 0x5a), screen.shown()[at]);
 }
+
+/// A pipe in place of the login's terminal, to see what is typed into it.
+const TestPty = struct {
+    c: *Console,
+    fds: [2]c_int,
+
+    fn init(c: *Console) !TestPty {
+        var fds: [2]c_int = undefined;
+        if (pipe2(&fds, sys.O_NONBLOCK) != 0) return error.NoPipe;
+        c.pty = .{ .master = fds[1], .pid = 0 };
+        c.login_running = true;
+        return .{ .c = c, .fds = fds };
+    }
+
+    fn deinit(self: *TestPty) void {
+        _ = sys.close(self.fds[0]);
+        _ = sys.close(self.fds[1]);
+        self.c.pty = .{ .master = -1, .pid = 0 };
+        self.c.login_running = false;
+    }
+
+    fn typed(self: *TestPty, buf: []u8) []const u8 {
+        const n = sys.read(self.fds[0], buf.ptr, buf.len);
+        return if (n > 0) buf[0..@intCast(n)] else "";
+    }
+};

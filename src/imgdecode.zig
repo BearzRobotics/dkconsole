@@ -44,10 +44,9 @@ pub fn decode(allocator: std.mem.Allocator, bytes: []const u8) Error!Decoded {
     // The console waits while a picture decodes, so it does not take long ones back to back.
     const began = nowMs();
     if (began < not_before_ms) return error.Busy;
-    defer {
-        const took = nowMs() - began;
-        if (took >= slow_decode_ms) not_before_ms = nowMs() + took * rest_factor;
-    }
+    defer if (restAfter(began, nowMs())) |until| {
+        not_before_ms = until;
+    };
     // zigimg takes its memory as the header asks, so the header is read first:
     // a file of a few bytes can claim a picture of gigabytes.
     const claimed = headerPixels(bytes) orelse return error.Unsupported;
@@ -67,6 +66,12 @@ pub fn decodeConfigured(allocator: std.mem.Allocator, bytes: []const u8) Error!D
 /// A decode that takes this long (milliseconds) makes the next ones wait `rest_factor` times as long,
 /// so that pictures cannot keep the console busy more than a quarter of the time.
 const slow_decode_ms = 100;
+
+/// Until when pictures wait after one that was decoded from `began` to `ended`, if they have to.
+fn restAfter(began: i64, ended: i64) ?i64 {
+    const took = ended - began;
+    return if (took >= slow_decode_ms) ended + took * rest_factor else null;
+}
 const rest_factor = 3;
 var not_before_ms: i64 = 0;
 
@@ -496,6 +501,8 @@ test "pictures that keep the console busy are made to wait, short ones are not" 
     not_before_ms = 0;
     if (decode(std.testing.allocator, test_png)) |d| d.deinit(std.testing.allocator) else |_| {}
     try std.testing.expect(not_before_ms == 0 or nowMs() >= not_before_ms - 50); // a quick one sets no rest
+    try std.testing.expectEqual(@as(?i64, null), restAfter(1000, 1099));
+    try std.testing.expectEqual(@as(?i64, 1200 + 600), restAfter(1000, 1200));
     not_before_ms = nowMs() + 10_000;
     try std.testing.expectError(error.Busy, decode(std.testing.allocator, test_png));
     not_before_ms = 0;
