@@ -722,11 +722,12 @@ pub const Console = struct {
         }
     }
 
-    /// Who logged in, or null while nobody has. login(1) stays root and runs the shell in a child that
-    /// starts a session; a login that runs the shell in its own place takes the user's id itself.
-    fn loginUser(login_uid: ?u32, shell_uid: ?u32) ?u32 {
+    /// Who logged in, or null while nobody has. login(1) stays root and runs the shell in a child; a
+    /// login that runs the shell in its own place (busybox) becomes the user, or for root a shell.
+    fn loginUser(login_uid: ?u32, login_is_shell: bool, child_uid: ?u32) ?u32 {
         const own = login_uid orelse return null;
-        return if (own != 0) own else shell_uid;
+        if (own != 0) return own;
+        return if (login_is_shell) 0 else child_uid;
     }
 
     /// The login's process becomes the user's once the login succeeds: apply that user's settings, and
@@ -736,7 +737,11 @@ pub const Console = struct {
         if (now < at) return;
         self.session_check_at = null;
         if (!self.login_running or self.pty.pid <= 0) return;
-        const uid = loginUser(sys.processUid(self.allocator, self.pty.pid), sys.sessionChildUid(self.allocator, self.pty.pid)) orelse return;
+        const uid = loginUser(
+            sys.processUid(self.allocator, self.pty.pid),
+            sys.isLoginShell(self.allocator, self.pty.pid),
+            sys.shellChildUid(self.allocator, self.pty.pid),
+        ) orelse return;
         self.session_known = true;
         if (uid == 0) return;
         self.session_uid = uid;
@@ -2888,12 +2893,15 @@ test "a render hold that is never released runs out" {
 
 test "the session's user is who logged in, not whoever takes the terminal later" {
     // login still root at its prompt; then the shell it starts; root logging in; a login that
-    // becomes the shell itself, whatever its children do.
-    try std.testing.expectEqual(@as(?u32, null), Console.loginUser(0, null));
-    try std.testing.expectEqual(@as(?u32, 1000), Console.loginUser(0, 1000));
-    try std.testing.expectEqual(@as(?u32, 0), Console.loginUser(0, 0));
-    try std.testing.expectEqual(@as(?u32, 1000), Console.loginUser(1000, 1001));
-    // Of a process's children only one that started its own session is the shell.
+    // becomes the shell itself (the user's, or root's), whatever that shell's children are.
+    try std.testing.expectEqual(@as(?u32, null), Console.loginUser(0, false, null));
+    try std.testing.expectEqual(@as(?u32, 1000), Console.loginUser(0, false, 1000));
+    try std.testing.expectEqual(@as(?u32, 0), Console.loginUser(0, false, 0));
+    try std.testing.expectEqual(@as(?u32, 1000), Console.loginUser(1000, true, 1001));
+    try std.testing.expectEqual(@as(?u32, 0), Console.loginUser(0, true, 1000));
+    // The shell login starts need not lead a session: shadow's does not. A child that is not
+    // root's is the user's.
+    if (std.c.getuid() == 0) return;
     var child = try Pty.spawn(std.testing.allocator, .{
         .path = "/bin/sh",
         .argv = &.{ "sh", "-c", "sleep 5 & wait" },
@@ -2902,9 +2910,8 @@ test "the session's user is who logged in, not whoever takes the terminal later"
     });
     defer child.deinit();
     _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 200_000_000 }, null);
-    try std.testing.expectEqual(@as(?u32, null), sys.sessionChildUid(std.testing.allocator, child.pid));
-    // The pty's own process did start one.
-    try std.testing.expectEqual(@as(?u32, std.c.getuid()), sys.sessionChildUid(std.testing.allocator, std.os.linux.getpid()));
+    try std.testing.expectEqual(@as(?u32, std.c.getuid()), sys.shellChildUid(std.testing.allocator, child.pid));
+    try std.testing.expect(!sys.isLoginShell(std.testing.allocator, child.pid));
 }
 
 test "a login that became the user's shell gives them their settings once" {

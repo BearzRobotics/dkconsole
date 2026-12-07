@@ -239,9 +239,19 @@ pub fn processUid(allocator: std.mem.Allocator, pid: c_int) ?u32 {
     return null;
 }
 
-/// The user of a child of `parent` that began a session of its own, as the shell login starts does;
-/// null when there is none. A helper that login or PAM runs on the way does not.
-pub fn sessionChildUid(allocator: std.mem.Allocator, parent: c_int) ?u32 {
+/// Whether `pid` was started as a login shell: its name begins with a dash, as `login` gives it.
+pub fn isLoginShell(allocator: std.mem.Allocator, pid: c_int) bool {
+    var pb: [48]u8 = undefined;
+    const path = std.fmt.bufPrint(&pb, "/proc/{d}/cmdline", .{pid}) catch return false;
+    const text = readFile(allocator, path, 64 << 10) catch return false;
+    defer allocator.free(text);
+    return text.len > 0 and text[0] == '-';
+}
+
+/// Who the shell that `login` (process `parent`) started belongs to; null when there is none yet.
+/// A child that is not root's is the user's shell, whatever it calls itself. A root child is the
+/// shell only if started as one, which a helper that login or PAM runs on the way is not.
+pub fn shellChildUid(allocator: std.mem.Allocator, parent: c_int) ?u32 {
     const proc = std.c.opendir("/proc") orelse return null;
     defer _ = std.c.closedir(proc);
     while (std.c.readdir(proc)) |entry| {
@@ -251,15 +261,14 @@ pub fn sessionChildUid(allocator: std.mem.Allocator, parent: c_int) ?u32 {
         const path = std.fmt.bufPrint(&pb, "/proc/{d}/stat", .{pid}) catch continue;
         const text = readFile(allocator, path, 4096) catch continue;
         defer allocator.free(text);
-        // "pid (name) state ppid pgrp session ...": the name may hold spaces and brackets.
+        // "pid (name) state ppid ...": the name may hold spaces and brackets.
         const after = std.mem.lastIndexOfScalar(u8, text, ')') orelse continue;
         var it = std.mem.tokenizeScalar(u8, text[after + 1 ..], ' ');
         _ = it.next(); // state
         const ppid = std.fmt.parseInt(c_int, it.next() orelse continue, 10) catch continue;
         if (ppid != parent) continue;
-        _ = it.next(); // process group
-        const session = std.fmt.parseInt(c_int, it.next() orelse continue, 10) catch continue;
-        if (session == pid) return processUid(allocator, pid);
+        const uid = processUid(allocator, pid) orelse continue;
+        if (uid != 0 or isLoginShell(allocator, pid)) return uid;
     }
     return null;
 }
