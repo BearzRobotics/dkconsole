@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Dragging works in programs that use the mouse (tmux pane borders and selection, vim): the drag was never reported to them.
 - A joined emoji (a program that turns on grapheme clustering, mode 2027) draws its first picture instead of all of them on top of each other.
 - The key help says how to use copy mode.
 - A crash while the console reads its settings now counts towards the fallback. Before, it was never recorded, so the service manager gave up and the VT had no login.

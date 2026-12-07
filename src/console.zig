@@ -418,6 +418,8 @@ pub const Console = struct {
     pointer_y: i32 = 0,
     pointer_shown_rows: ?[2]u32 = null,
     selecting: bool = false,
+    /// The button a program was last told is down, for its drag reports.
+    held_button: vt.input.MouseButton = .left,
     /// Keyboard copy mode: a cursor (cm_x, cm_y in the visible rows) that the keys move; `v` starts a
     /// selection from there, `V` selects whole lines, Enter or `y` copies. No key reaches the program.
     copy_mode: bool = false,
@@ -2138,7 +2140,7 @@ pub const Console = struct {
         const shift = self.decoder.shiftHeld();
         if (self.term.flags.mouse_event != .none and !shift) {
             if (self.term.flags.mouse_event == .any or (self.term.flags.mouse_event == .button and self.selecting))
-                self.sendMouse(.motion, null);
+                self.sendMouse(.motion, if (self.selecting) self.held_button else null);
             return;
         }
         if (!self.selecting) return;
@@ -2404,6 +2406,7 @@ pub const Console = struct {
         const shift = self.decoder.shiftHeld();
         if (self.term.flags.mouse_event != .none and !shift) {
             self.selecting = pressed;
+            if (pressed) self.held_button = button;
             self.sendMouse(if (pressed) .press else .release, button);
             return;
         }
@@ -3614,4 +3617,36 @@ test "copy mode: V takes whole lines, w and b move by words, Esc leaves without 
     tapKey(c, 1, &dirty);
     try std.testing.expect(!c.copy_mode);
     try std.testing.expectEqualStrings("kept", c.primary.items);
+}
+
+test "a program is told which button a drag holds" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 640, 384);
+    try c.buildLayout();
+    c.keymap = kbd.Keymap.init(std.testing.allocator);
+    defer c.keymap.deinit();
+    c.decoder = kbd.Decoder.init(&c.keymap);
+    c.settings.login_program = "/bin/sh";
+    c.startLogin();
+    // The terminal asks for drag reports in the SGR form; cat then shows what arrives.
+    c.send(&.{"stty raw -echo; printf '\\033[?1002h\\033[?1006h'; exec cat -v\r"});
+    var dirty = false;
+    var tries: u32 = 0;
+    while (c.term.flags.mouse_event != .button and tries < 500) : (tries += 1) {
+        c.readPty(&dirty);
+        _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 10_000_000 }, null);
+    }
+    c.pointer_x = 2;
+    c.pointer_y = 2;
+    c.handleButton(evdev.BTN_LEFT, true, &dirty);
+    c.pointer_x = 82;
+    c.pointerMoved(&dirty);
+    c.handleButton(evdev.BTN_LEFT, false, &dirty);
+    tries = 0;
+    while (!try screenHas(c, "[<0;11;1m") and tries < 500) : (tries += 1) {
+        c.readPty(&dirty);
+        _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 10_000_000 }, null);
+    }
+    try std.testing.expect(try screenHas(c, "[<0;1;1M^[[<32;11;1M^[[<0;11;1m"));
 }
