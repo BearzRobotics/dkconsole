@@ -220,6 +220,14 @@ pub const Decoder = struct {
         };
     }
 
+    /// A key that was already down when the keyboard was opened: remember it if it is a modifier.
+    pub fn noteHeld(self: *Decoder, code: u16) void {
+        if (code == KEY_LEFTMETA) self.meta_left = true;
+        if (code == KEY_RIGHTMETA) self.meta_right = true;
+        const plain = self.km.get(0, code);
+        if (plain >> 8 == KT_SHIFT and (plain & 0xff) < NR_SHIFT) self.held[plain & 0xff] +|= 1;
+    }
+
     /// Takes over the kernel's lock keys, as `KDGKBLED` reports them.
     pub fn setLocks(self: *Decoder, flags: u8) void {
         self.num = flags & LED_NUM != 0;
@@ -581,4 +589,17 @@ test "Caps Lock takes a letter from the keymap's other Shift level" {
     var d = Decoder.init(&km);
     _ = typed(&d, 58);
     try testing.expectEqualStrings("\u{DD}", typed(&d, 23));
+}
+
+test "modifiers already down when the VT is shown are known, and end when let go" {
+    var km = try testKeymap(testing.allocator);
+    defer km.deinit();
+    var d = Decoder.init(&km);
+    d.noteHeld(29);
+    d.noteHeld(56);
+    d.noteHeld(30); // a letter is not a modifier
+    try testing.expect(d.ctrlHeld() and d.altHeld() and !d.shiftHeld());
+    _ = d.feed(29, 0);
+    _ = d.feed(56, 0);
+    try testing.expect(!d.ctrlHeld() and !d.altHeld());
 }

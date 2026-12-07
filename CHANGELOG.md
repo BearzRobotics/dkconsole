@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Ctrl or Alt still held after switching to a console are known there.
 - Caps Lock uses the keymap's Shift level for letters, as the kernel does.
 - Keymaps' lock and sticky modifiers, CapsShift, and characters placed on Ctrl or Alt combinations work.
 - All of the kernel's dead keys work (macron, caron, ring, ogonek and the rest), and a second dead key no longer drops the first.

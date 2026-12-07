@@ -38,6 +38,7 @@ const KEY_MAX = 0x2ff;
 
 const EVIOCGREP: c_ulong = 0x80084503;
 const EVIOCSREP: c_ulong = 0x40084503;
+const EVIOCGKEY: c_ulong = 0x80204518; // 32 bytes: the codes a keymap can hold
 pub const BTN_LEFT = 0x110;
 pub const BTN_RIGHT = 0x111;
 pub const BTN_MIDDLE = 0x112;
@@ -156,6 +157,18 @@ pub const Input = struct {
         }
         var n: u32 = 0;
         while (n < 64) : (n += 1) self.tryOpen(n);
+    }
+
+    /// Calls `down` for each key now held on a keyboard.
+    pub fn eachHeldKey(self: *const Input, context: anytype, down: fn (@TypeOf(context), u16) void) void {
+        for (self.devices.items) |d| {
+            if (d.kind != .keyboard) continue;
+            var bits: [32]u8 = @splat(0);
+            if (sys.ioctl(d.fd, EVIOCGKEY, &bits) < 0) continue;
+            for (0..256) |code| {
+                if (bits[code / 8] & (@as(u8, 1) << @intCast(code % 8)) != 0) down(context, @intCast(code));
+            }
+        }
     }
 
     /// Sets the key repeat the settings ask for on every keyboard now open.

@@ -979,6 +979,8 @@ pub const Console = struct {
             self.keymap.deinit();
             self.keymap = km;
         } else |e| log.warn("acquire: cannot read the keymap ({s}); keeping the previous one", .{@errorName(e)});
+        // Ctrl and Alt are usually still down from the keys that switched here.
+        self.input.eachHeldKey(&self.decoder, kbd.Decoder.noteHeld);
         log.debug("acquire: {d} input device(s)", .{self.input.devices.items.len});
         self.display_failures = 0;
         self.takeDisplay();
