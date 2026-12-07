@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A display device that goes away (a GPU driver replacing simpledrm, a reload) is opened again.
 - After a VT switch or mode change a late page-flip event is no longer taken for a new one, and a refused flip is tried again.
 - The settings menu fits 80 columns, and the font picker is no longer cut off on large terminals.
 - The menu no longer cuts values longer than 256 bytes when editing them.

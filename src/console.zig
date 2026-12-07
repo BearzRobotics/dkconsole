@@ -1099,6 +1099,14 @@ pub const Console = struct {
 
     fn takeDisplay(self: *Console) void {
         self.display_retry_at = null;
+        // After a failure, open the card afresh: the one held may be gone (a GPU driver taking over
+        // from simpledrm, or being reloaded).
+        if (self.display_failures > 0) {
+            if (drm.Device.openFirst(self.allocator, self.settings.display)) |fresh| {
+                if (self.dev) |*old| old.close();
+                self.dev = fresh;
+            } else |e| log.warn("acquire: cannot open a display device again ({s})", .{@errorName(e)});
+        }
         const d = &(self.dev orelse return);
         log.debug("acquire: taking the display", .{});
         d.setMaster();
