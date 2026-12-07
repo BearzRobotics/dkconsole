@@ -3513,7 +3513,8 @@ test "a user's file is read with their rights, and applies only while they are l
     defer destroyTestConsole(c);
     const uid = std.c.getuid();
     const gid = std.c.getgid();
-    const path = "/tmp/dkconsole-user-settings-test.toml";
+    var path_name: [96]u8 = undefined;
+    const path = sys.testPath(&path_name, "user-settings-test.toml");
     {
         var pb: [std.fs.max_path_bytes]u8 = undefined;
         if (sys.pathZ(&pb, path)) |z| _ = sys.unlink(z.ptr);
@@ -3551,7 +3552,8 @@ test "a typo in the user's file keeps their last good settings; a deleted file c
     defer destroyTestConsole(c);
     const uid = std.c.getuid();
     const gid = std.c.getgid();
-    const path = "/tmp/dkconsole-user-typo-test.toml";
+    var path_name: [96]u8 = undefined;
+    const path = sys.testPath(&path_name, "user-typo-test.toml");
     var pb: [std.fs.max_path_bytes]u8 = undefined;
     const z = sys.pathZ(&pb, path).?;
     _ = sys.unlink(z.ptr);
@@ -3592,7 +3594,7 @@ test "the user's layer goes away at logout" {
     try std.testing.expect(!std.mem.eql(u8, c.settings.status_bar, "bottom"));
 }
 
-test "screenshots go to the user's home, Pictures, or where they chose, and to /var/tmp with nobody in" {
+test "the screenshot directory is the user's home, Pictures, or where they chose" {
     var b: [128]u8 = undefined;
     try std.testing.expectEqualStrings("/var/tmp", screenshotDir(&b, "", null, false).?);
     try std.testing.expectEqualStrings("/home/ann", screenshotDir(&b, "", "/home/ann", false).?);
@@ -4096,7 +4098,8 @@ test "background-image shows behind the text and not behind coloured cells" {
     c.resizeTerminal();
     const png = try @import("png.zig").encodeRgb(a, 1, 1, &.{ 0, 0, 255 });
     defer a.free(png);
-    const path = "/tmp/dkconsole-test-background.png";
+    var path_name: [96]u8 = undefined;
+    const path = sys.testPath(&path_name, "test-background.png");
     try sys.writeFileAtomic(path, png);
     defer _ = std.c.unlink(path);
 
@@ -4305,7 +4308,8 @@ extern fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_
 extern fn unsetenv(name: [*:0]const u8) c_int;
 
 test "padding and size limits apply as soon as the settings change" {
-    const path = "/tmp/dkconsole-test-layout.toml";
+    var path_name: [96]u8 = undefined;
+    const path = sys.testPath(&path_name, "test-layout.toml");
     _ = sys.unlink(path);
     try sys.writePrivateFile(path, "[console]\n");
     defer _ = sys.unlink(path);
@@ -4354,13 +4358,15 @@ test "the fallback font list is bounded, and a file named twice is read once" {
     const c = try testConsole(a);
     defer destroyTestConsole(c);
     setTestOutput(c, 1024, 768);
-    const path = "/tmp/dkconsole-test-fallback.psf";
+    var path_name: [96]u8 = undefined;
+    const path = sys.testPath(&path_name, "test-fallback.psf");
     _ = sys.unlink(path);
     try sys.writePrivateFile(path, psf.builtin_data[0].data);
     defer _ = sys.unlink(path);
     try c.buildLayout();
     const without = c.fonts.fonts.items.len;
-    c.settings.fallback_fonts = path ++ " " ++ path ++ " " ++ path;
+    var thrice: [320]u8 = undefined;
+    c.settings.fallback_fonts = try std.fmt.bufPrint(&thrice, "{s} {s} {s}", .{ path, path, path });
     try c.buildLayout();
     try std.testing.expectEqual(without + 1, c.fonts.fonts.items.len);
     var many: std.ArrayList(u8) = .empty;
@@ -4382,25 +4388,30 @@ extern fn symlink(target: [*:0]const u8, link: [*:0]const u8) c_int;
 test "only changes to settings files reload, a linked one is followed, and logout ends the watch" {
     const c = try testConsole(std.testing.allocator);
     defer destroyTestConsole(c);
-    const dir = "/tmp/dkconsole-test-watch";
-    const real = "/tmp/dkconsole-test-watch-real";
-    const link = dir ++ "/config.toml";
-    for ([_][*:0]const u8{ link, dir ++ "/other", real ++ "/mine.toml" }) |p| _ = sys.unlink(p);
+    var dir_name: [96]u8 = undefined;
+    const dir = sys.testPath(&dir_name, "test-watch");
+    var real_name: [96]u8 = undefined;
+    const real = sys.testPath(&real_name, "test-watch-real");
+    var names: [3][128]u8 = undefined;
+    const link = try std.fmt.bufPrintSentinel(&names[0], "{s}/config.toml", .{dir}, 0);
+    const other = try std.fmt.bufPrintSentinel(&names[1], "{s}/other", .{dir}, 0);
+    const mine = try std.fmt.bufPrintSentinel(&names[2], "{s}/mine.toml", .{real}, 0);
+    for ([_][*:0]const u8{ link, other, mine }) |p| _ = sys.unlink(p);
     _ = mkdir(dir, 0o700);
     _ = mkdir(real, 0o700);
     defer {
-        for ([_][*:0]const u8{ link, dir ++ "/other", real ++ "/mine.toml" }) |p| _ = sys.unlink(p);
+        for ([_][*:0]const u8{ link, other, mine }) |p| _ = sys.unlink(p);
         _ = rmdir(dir);
         _ = rmdir(real);
     }
-    try sys.writePrivateFile(real ++ "/mine.toml", "[console]\n");
-    try std.testing.expectEqual(@as(c_int, 0), symlink(real ++ "/mine.toml", link));
+    try sys.writePrivateFile(mine, "[console]\n");
+    try std.testing.expectEqual(@as(c_int, 0), symlink(mine, link));
     c.conf_watch = inotify_init1(sys.O_CLOEXEC | sys.O_NONBLOCK);
     defer _ = sys.close(c.conf_watch);
     c.watchUserFile(link);
-    try sys.writePrivateFile(dir ++ "/other", "x");
+    try sys.writePrivateFile(other, "x");
     try std.testing.expect(!c.settingsFilesChanged());
-    _ = sys.unlink(real ++ "/mine.toml"); // deleted where the link leads
+    _ = sys.unlink(mine); // deleted where the link leads
     try std.testing.expect(c.settingsFilesChanged());
     _ = sys.unlink(link);
     try std.testing.expect(c.settingsFilesChanged());

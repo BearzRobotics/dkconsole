@@ -64,5 +64,5 @@ pub fn build(b: *std.Build) void {
     const filters = b.option([]const []const u8, "test-filter", "Only run tests whose name contains this") orelse &.{};
     tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod, .filters = filters })).step);
     // A module runs only its own tests.
-    tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = truetype })).step);
+    tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = truetype, .filters = filters })).step);
 }

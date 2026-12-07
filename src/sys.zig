@@ -702,7 +702,8 @@ test "a gzip-compressed font file is unpacked, and a limit is kept" {
 extern fn mkfifo(path: [*:0]const u8, mode: c_uint) c_int;
 
 test "a FIFO in the place of a file is refused at once, not waited on" {
-    const path = "/tmp/dkconsole-fifo-test";
+    var path_name: [96]u8 = undefined;
+    const path = testPath(&path_name, "fifo-test");
     var pb: [std.fs.max_path_bytes]u8 = undefined;
     const z = pathZ(&pb, path).?;
     _ = unlink(z.ptr);

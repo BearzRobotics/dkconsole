@@ -267,7 +267,8 @@ extern fn chmod(path: [*:0]const u8, mode: c_uint) c_int;
 
 test "records closed to the caller are not reported as absent" {
     if (std.c.getuid() == 0) return error.SkipZigTest;
-    const dir = "/tmp/dkconsole-test-denied";
+    var dir_name: [96]u8 = undefined;
+    const dir = sys.testPath(&dir_name, "test-denied");
     _ = mkdir(dir, 0o700);
     defer {
         _ = chmod(dir, 0o700);

@@ -593,7 +593,8 @@ test "change sets, replaces and removes a value, and says why it refuses" {
 
 test "the audit finds a bad value and a file that is not TOML, and passes a good one" {
     const a = std.testing.allocator;
-    const path = "/tmp/dkconsole-audit-test.toml";
+    var path_name: [96]u8 = undefined;
+    const path = sys.testPath(&path_name, "audit-test.toml");
     defer {
         var pb: [std.fs.max_path_bytes]u8 = undefined;
         if (sys.pathZ(&pb, path)) |z| _ = sys.unlink(z.ptr);
@@ -616,7 +617,8 @@ test "the audit finds a bad value and a file that is not TOML, and passes a good
 
 test "the audit names misspelled settings and tables, and suggests the setting meant" {
     const a = std.testing.allocator;
-    const path = "/tmp/dkconsole-audit-names-test.toml";
+    var path_name: [96]u8 = undefined;
+    const path = sys.testPath(&path_name, "audit-names-test.toml");
     var pb: [std.fs.max_path_bytes]u8 = undefined;
     const z = sys.pathZ(&pb, path).?;
     _ = sys.unlink(z.ptr);
@@ -658,7 +660,8 @@ test "a file name is saved as one the console can use" {
 
 test "a file broken in these ways is not passed, and an older name is a user's to set" {
     const a = std.testing.allocator;
-    const path = "/tmp/dkconsole-test-audit-more.toml";
+    var path_name: [96]u8 = undefined;
+    const path = sys.testPath(&path_name, "test-audit-more.toml");
     var buf: [1024]u8 = undefined;
     for ([_][]const u8{ "console = 5\n", "[console]\ncolors = \"neon\"\n", "[vt.02]\nfont-size = 16\n" }) |text| {
         _ = sys.unlink(path);

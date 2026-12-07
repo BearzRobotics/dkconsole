@@ -89,7 +89,7 @@ test "every setting has help and a known group, and every entry is a setting" {
 
 test "the manual page describes every setting" {
     const sys = @import("sys.zig");
-    const page = sys.readFile(testing.allocator, "man/dkconsole.toml.5", 1 << 20) catch return error.SkipZigTest;
+    const page = try sys.readFile(testing.allocator, "man/dkconsole.toml.5", 1 << 20);
     defer testing.allocator.free(page);
     for (&config.keys) |*k| {
         // roff writes the hyphen of a name as \-: the page has ".B font\-size" on a line of its own
