@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Typing repaints the rows that changed, not the whole screen.
 - The sysvinit example covers tty1 to tty6; `tty-check.sh` and `resource-compare.sh` no longer pick the wrong tool or version.
 - With more than 64 pictures, the ones on top are the ones drawn.
 - Mouse movement is reported when the pointer changes cell, not for every movement.

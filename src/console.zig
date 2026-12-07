@@ -1783,7 +1783,8 @@ pub const Console = struct {
         }
 
         // What the renderer says changed, plus the cursor's old and new rows.
-        if (self.state.dirty != .false) {
+        // `partial` says that only the rows flagged changed.
+        if (self.state.dirty == .full) {
             self.markAll();
         } else {
             const row_data = self.state.row_data.slice();
@@ -4563,4 +4564,24 @@ test "drawing: blanking is black, and the key help comes and goes" {
     c.markAll();
     screen.frame();
     try std.testing.expect(std.mem.allEqual(u8, screen.shown(), 0));
+}
+
+test "drawing: typing repaints only the rows that changed" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 640, 384);
+    try c.buildLayout();
+    c.resizeTerminal();
+    var screen = try TestScreen.init(c, 640, 384);
+    defer screen.deinit();
+    screen.frame();
+    screen.frame();
+    // A mark far from the cursor survives unless its row is painted again.
+    const at = (10 * c.renderer.cell_h * 640 + 5) * 4;
+    for (screen.pixels) |p| p[at] = 0x5a;
+    c.stream.nextSlice("x");
+    screen.frame();
+    screen.frame();
+    try std.testing.expectEqual(@as(u8, 0x5a), screen.shown()[at]);
 }
