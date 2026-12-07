@@ -94,9 +94,21 @@ def png(src, dst):
                           + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
-def lit(path):
+# Rows at the top and bottom where a status bar may be.
+BAR = 32
+
+
+def inside(path):
+    """The screen without the rows a status bar may take, so neither the bar nor its clock counts."""
     w, h, px = ppm(path)
-    bg = px[:3]
+    return w, h - 2 * BAR, px[BAR * w * 3:(h - BAR) * w * 3]
+
+
+def lit(path):
+    """Pixels between the bar rows that differ from the terminal's background."""
+    w, h, px = inside(path)
+    mid = (h // 2) * w * 3 + (w - 1) * 3
+    bg = px[mid:mid + 3]
     return sum(1 for i in range(0, len(px), 3) if px[i:i + 3] != bg)
 
 
@@ -139,8 +151,10 @@ def main():
         print(lit(args[0]))
     elif cmd == "band":
         print(band(args[0], int(args[1]), int(args[2])))
-    elif cmd == "same":
-        sys.exit(0 if open(args[0], "rb").read() == open(args[1], "rb").read() else 1)
+    elif cmd in ("same", "differ"):
+        # Between the bar rows only. A missing screenshot fails both, never passes.
+        equal = inside(args[0]) == inside(args[1])
+        sys.exit(0 if equal == (cmd == "same") else 1)
     else:
         sys.exit(__doc__)
 

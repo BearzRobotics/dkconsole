@@ -65,7 +65,7 @@ setup() {
 boot() { # boot [extra qemu args...]
     stop
     cd "$CACHE" || exit 1
-    rm -f mon.sock serial.log
+    rm -f mon.sock serial.log ./*.ppm    # an old screenshot must not stand in for a new one
     local vmlinuz; vmlinuz=$(ls root/boot/vmlinuz-* | head -1)
     # /dev/kvm can exist and still be unusable (WSL, nested VMs), so ask QEMU.
     local accel=""
@@ -128,7 +128,7 @@ tests() {
     check "root logged in through the console's pty" wait_serial "root login on" 60
     settle 5; shot s2_before
     $TOOLS type 'echo AB1\n'; settle 4; shot s2_typed
-    check "typing changed the screen"      bash -c "! $TOOLS same '$CACHE/s2_before.ppm' '$CACHE/s2_typed.ppm'"
+    check "typing changed the screen"      $TOOLS differ "$CACHE/s2_before.ppm" "$CACHE/s2_typed.ppm"
 
     echo "== memory"
     $TOOLS type 'rssof 1\n'; wait_serial "VmRSS" 60
@@ -148,8 +148,9 @@ tests() {
     check "the default bar can be turned off"         wait_count 'columns x [0-9]* rows' $((n + 1)) 30
     rows0=$(grep -o 'columns x [0-9]* rows' serial.log | tail -1 | grep -o '[0-9]*' | tail -1)
     n0=$(count "columns x $rows0 rows")
+    n1=$(count "columns x $((rows0 - 1)) rows")
     $TOOLS type 'dkconsole config set status-bar top\n'
-    check "the terminal gives up one row for the bar" wait_count "columns x $((rows0 - 1)) rows" 1 30
+    check "the terminal gives up one row for the bar" wait_count "columns x $((rows0 - 1)) rows" $((n1 + 1)) 30
     settle 3; shot b1_top
     check "the top row is the bar"                    bash -c "[ \$($TOOLS band $CACHE/b1_top.ppm 0 16) -gt 50 ]"
     check "and the bottom row is not"                 bash -c "[ \$($TOOLS band $CACHE/b1_top.ppm -16 0) -lt 20 ]"
@@ -171,7 +172,7 @@ tests() {
         check "the console switched to the TrueType font" wait_count 'tty1.*layout: TrueType font' 1 30
         check "the new font size was applied"             wait_count 'tty1.*layout: TrueType font, cell [0-9]*x20,' 1 30
         settle 3; shot t1_ttf
-        check "the screen changed after the font did"     bash -c "! $TOOLS same '$CACHE/t0_psf.ppm' '$CACHE/t1_ttf.ppm'"
+        check "the screen changed after the font did"     $TOOLS differ "$CACHE/t0_psf.ppm" "$CACHE/t1_ttf.ppm"
         check "TrueType text is on the screen"            wait_lit t1_ttf 200 10
         $TOOLS type 'dkconsole config set font-size 0\n'; settle 4
     fi
@@ -181,7 +182,8 @@ tests() {
     check "the report finished"                   wait_serial "REPORT-DONE" 60
     check "the report names the driver"           grep -q 'driver .* [0-9]*\.[0-9]*\.[0-9]*' serial.log
     check "the report lists a connected display"  bash -c "grep -q 'connector [0-9]* .*: connected' serial.log && grep -q '  mode [0-9]*x[0-9]*@' serial.log"
-    check "the report includes the console log"   bash -c "grep -q 'run/dkconsole/tty1.log' serial.log && grep -q 'login started' serial.log"
+    # Only what the report printed after naming the log: the console's own lines are in serial.log too.
+    check "the report includes the console log"   bash -c "sed -n '/--- .*run\/dkconsole\/tty1.log/,/REPORT-DONE/p' serial.log | grep -q 'login started'"
     check "the report lists the settings"         grep -q 'issue-file = ' serial.log
     check "recovery status answers"               bash -c "grep -q 'tty1: 0 failure(s) in the last 60 s; the console will start normally' serial.log"
 
@@ -196,7 +198,7 @@ tests() {
     check "a display name that matches nothing is warned about" wait_serial "no connected display is named HDMI-A-9" 60
     wait_serial "DISPLAY-DONE" 60
     shot m2_before; $TOOLS type 'echo STILL-HERE\n'; settle 4; shot m2_after
-    check "and the console still draws"           bash -c "! $TOOLS same '$CACHE/m2_before.ppm' '$CACHE/m2_after.ppm'"
+    check "and the console still draws"           $TOOLS differ "$CACHE/m2_before.ppm" "$CACHE/m2_after.ppm"
     $TOOLS type 'dkconsole config set display ""; sleep 2\n'; settle 4
 
     echo "== logout and a new login, with TERM=linux"
@@ -219,14 +221,14 @@ tests() {
     shot v1_tty1
     $TOOLS mon "sendkey ctrl-alt-f2"; settle 4; shot v2_tty2
     check "tty2 shows its own console"     wait_lit v2_tty2 200 30
-    check "tty2 differs from tty1"         bash -c "! $TOOLS same '$CACHE/v1_tty1.ppm' '$CACHE/v2_tty2.ppm'"
+    check "tty2 differs from tty1"         $TOOLS differ "$CACHE/v1_tty1.ppm" "$CACHE/v2_tty2.ppm"
     $TOOLS mon "sendkey ctrl-alt-f1"; settle 4; shot v3_tty1
     check "tty1 comes back unchanged"      $TOOLS same "$CACHE/v1_tty1.ppm" "$CACHE/v3_tty1.ppm"
 
     echo "== kill -9 recovery"
     $TOOLS mon "sendkey alt-right"; settle 4; shot v4_next
     $TOOLS mon "sendkey alt-left"; settle 4; shot v5_previous
-    check "Alt+Right goes to the next tty"      bash -c "! $TOOLS same '$CACHE/v3_tty1.ppm' '$CACHE/v4_next.ppm'"
+    check "Alt+Right goes to the next tty"      $TOOLS differ "$CACHE/v3_tty1.ppm" "$CACHE/v4_next.ppm"
     check "Alt+Left comes back"                 $TOOLS same "$CACHE/v3_tty1.ppm" "$CACHE/v5_previous.ppm"
     $TOOLS mon "sendkey ctrl-alt-delete"
     check "Ctrl+Alt+Del asks init to reboot"    wait_serial "init: asked to reboot" 30
@@ -236,6 +238,9 @@ tests() {
     check "the new console started a login" wait_count 'tty1.*login started' 3 30
     settle 6; $TOOLS mon "sendkey ctrl-alt-f1"; settle 4
     check "tty1 shows a login again"       wait_lit k1_restart 200 60
+    n=$(count 'root login on')
+    $TOOLS type 'root\n'
+    check "and that login takes what is typed" wait_count 'root login on' $((n + 1)) 30
 
     echo "== fallback after repeated crashes"
     $TOOLS mon "sendkey ctrl-alt-f2"; settle 3
@@ -243,10 +248,14 @@ tests() {
     check "console gave tty1 to the plain getty" wait_serial "too many recent crashes" 60
     settle 5; $TOOLS mon "sendkey ctrl-alt-f1"; settle 4
     check "tty1 shows a readable text login"     wait_lit k2_getty 50 60
+    $TOOLS type 'root\n'
+    check "and the getty there logs root in"     wait_serial "root login on.*tty1" 30
 
     echo "== no display device"
     boot -vga none
     check "falls back when there is no display"  wait_serial "no usable display (see the drm lines above); using the plain getty" 120
+    settle 8; $TOOLS type 'root\n'
+    check "the getty really runs there"          wait_serial "root login on.*tty1" 60
     stop
 }
 
