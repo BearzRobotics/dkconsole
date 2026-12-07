@@ -621,6 +621,15 @@ pub const App = struct {
     }
 
     /// Draws the whole screen: `cols` by `rows` characters, ANSI.
+    /// Columns the tabs from `first` to `last` take.
+    fn tabsWidth(self: *const App, first: usize, last: usize) usize {
+        var n: usize = 0;
+        for (help.groups[first .. last + 1], first..) |g, i| if (self.groupSize(i) > 0) {
+            n += g.len + 2;
+        };
+        return n;
+    }
+
     pub fn render(self: *const App, w: *std.Io.Writer, cols: usize, rows: usize) !void {
         const width = @max(cols, 40);
         const height = @max(rows, 12);
@@ -639,8 +648,17 @@ pub const App = struct {
         try w.writeAll("\x1b[0m\r\n");
         if (self.saved) try w.writeAll("\x1b[s\x1b[1;" ++ "1H\x1b[7;32m \u{2713} saved \x1b[0m\x1b[u");
         // Groups.
+        var first: usize = 0;
+        while (first < self.group and self.tabsWidth(first, self.group) > width -| 2) first += 1;
+        var used: usize = 0;
+        if (first > 0) try w.writeAll("<");
         for (help.groups, 0..) |g, i| {
-            if (self.groupSize(i) == 0) continue;
+            if (i < first or self.groupSize(i) == 0) continue;
+            used += g.len + 2;
+            if (i > self.group and used > width -| 2) {
+                try w.writeAll(">");
+                break;
+            }
             if (i == self.group) try w.print("\x1b[7m {s} \x1b[0m", .{g}) else try w.print(" {s} ", .{g});
         }
         try w.writeAll("\r\n\r\n");
@@ -690,14 +708,19 @@ pub const App = struct {
             try w.writeAll(self.message[0..@min(self.message_len, width)]);
             try w.writeAll("\x1b[0m");
         }
-        // Keys.
+        // Keys. The short line fits 80 columns.
         try w.print("\x1b[{d};1H\x1b[7m", .{height});
-        try padded(w, if (self.editing)
-            " type the value   Left/Right/Home/End: move   Backspace/Delete: erase   Enter: save   Esc: cancel"
-        else if (self.user)
-            " Up/Down: move  Left/Right: group  Enter: change  r: default  S: system settings (sudo)  q: quit   grey: administrator only"
-        else
-            " Up/Down: move   Left/Right: group   Enter: change (font: choose)   r: default   q: quit   * set in the file", width);
+        const keys: [2][]const u8 = if (self.editing) .{
+            " type the value   Left/Right/Home/End: move   Backspace/Delete: erase   Enter: save   Esc: cancel",
+            " Enter: save   Esc: cancel   arrows, Home, End: move   Backspace, Delete",
+        } else if (self.user) .{
+            " Up/Down: move  Left/Right: group  Enter: change  r: default  S: system settings (sudo)  q: quit   grey: administrator only",
+            " Arrows: move  Enter: change  r: default  S: system (sudo)  q: quit",
+        } else .{
+            " Up/Down: move   Left/Right: group   Enter: change (font: choose)   r: default   q: quit   * set in the file",
+            " Arrows: move  Enter: change  r: default  q: quit  *: set in the file",
+        };
+        try padded(w, if (keys[0].len <= width) keys[0] else keys[1], width);
         try w.writeAll("\x1b[0m");
     }
 };
@@ -738,9 +761,11 @@ fn size() struct { cols: usize, rows: usize } {
     return .{ .cols = 80, .rows = 24 };
 }
 
+/// One screen of output: enough for a terminal of 500 by 200 characters.
+var screen_buf: [512 << 10]u8 = undefined;
+
 fn drawNow(app: *App) void {
-    var out: [16384]u8 = undefined;
-    var w: std.Io.Writer = .fixed(&out);
+    var w: std.Io.Writer = .fixed(&screen_buf);
     const sz = size();
     app.render(&w, sz.cols, sz.rows) catch {};
     sys.writeAllFd(1, w.buffered()) catch {};
@@ -776,12 +801,11 @@ fn session(allocator: std.mem.Allocator, vt: u32, user: bool) ?u8 {
     var app = App.init(allocator, vt, user);
     defer app.deinit();
     app.redraw = &drawNow;
-    var out: [16384]u8 = undefined;
     var inbuf: [64]u8 = undefined;
     // The start of a key whose end has not arrived yet.
     var held: usize = 0;
     while (!app.quit) {
-        var w: std.Io.Writer = .fixed(&out);
+        var w: std.Io.Writer = .fixed(&screen_buf);
         const sz = size();
         app.render(&w, sz.cols, sz.rows) catch {};
         sys.writeAllFd(1, w.buffered()) catch return 1;
@@ -1069,4 +1093,29 @@ test "a long value is edited whole" {
         };
     }
     return error.NoSuchRow;
+}
+
+test "the menu fits 80 columns, whichever group is chosen" {
+    var app: App = .{ .allocator = testing.allocator, .vt = 0, .user = true, .mine = ini.Document.init(testing.allocator), .etc = ini.Document.init(testing.allocator), .defaults = ini.Document.init(testing.allocator) };
+    defer app.deinit();
+    var buf: [16384]u8 = undefined;
+    for (0..help.groups.len) |g| {
+        app.group = g;
+        var w: std.Io.Writer = .fixed(&buf);
+        try app.render(&w, 80, 24);
+        const out = w.buffered();
+        try testing.expect(std.mem.indexOf(u8, out, "q: quit") != null);
+        try testing.expect(std.mem.indexOf(u8, out, help.groups[g]) != null);
+        // The tab line, without its colour codes.
+        const start = std.mem.indexOf(u8, out, "\r\n").? + 2;
+        const end = std.mem.indexOfPos(u8, out, start, "\r\n").?;
+        var columns: usize = 0;
+        var escape = false;
+        for (out[start..end]) |ch| {
+            if (ch == 0x1b) escape = true;
+            if (!escape) columns += 1;
+            if (escape and std.ascii.isAlphabetic(ch)) escape = false;
+        }
+        try testing.expect(columns <= 80);
+    }
 }
