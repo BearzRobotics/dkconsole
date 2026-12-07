@@ -8,9 +8,7 @@
 //! booleans, whole numbers are integers, everything else is a string.
 //!
 //! Groups: `console` is the table `[console]`; `vt:2` is the table `[vt.2]`.
-//! Unknown keys and tables are kept when the file is written back. Comments
-//! are not (toml-zig does not preserve them; see its SPEC), which is why the
-//! documented defaults live in `config.example.toml`, not in /etc.
+//! Unknown keys, tables and comments are kept when the file is written back.
 
 const std = @import("std");
 const toml = @import("toml");

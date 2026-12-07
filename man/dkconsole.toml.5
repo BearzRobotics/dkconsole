@@ -13,13 +13,16 @@ that sets it winning:
 .IP 1. 3
 the value compiled in (the default shown below);
 .IP 2. 3
+.IR /usr/share/dkconsole/config.example.toml ,
+the defaults as installed, which a distribution may change;
+.IP 3. 3
 the system file, table
 .BR [console] ;
-.IP 3. 3
+.IP 4. 3
 the system file, table
 .BR [vt.N] ,
 for the console on virtual terminal N only;
-.IP 4. 3
+.IP 5. 3
 for the look\-and\-feel settings the administrator has not
 .BR locked ,
 the logged\-in user's own file, which applies while that user is logged in on a console and is
@@ -27,14 +30,17 @@ taken off at logout.
 .PP
 Only the keys that are set need to be in a file. Changes reach running consoles at once, except
 .BR fallback ,
-which is read when a console starts. A file with a mistake (an unknown key, a wrong type, a value out of range) is
-reported by
+which is read when a console starts. Mistakes do not stop the console, and
 .B dkconsole config check
-and does not stop the console: the last good settings stay in effect.
+reports them. A value that cannot be used (a wrong type, out of range) is passed over, and the one
+from the layer below applies. A file that cannot be read at all (not TOML) leaves the settings last
+read from it in effect.
 .PP
 Users may set only how the console looks and feels (status bar and clock, colours, cursor, scrollbar,
 padding, font\-size, scale, visual\-bell, blank\-timeout, key repeat, mouse, scrollback\-lines, font,
-fallback\-fonts, mode, display, osc52, screenshot\-dir). Settings that choose a program to run or a file to show
+fallback\-fonts, mode, display, osc52, screenshot\-dir, background\-image, background\-opacity). Files a user
+names (fonts, a background picture) are read with that user's rights. Settings that choose a program to run
+or a file read with the console's rights
 (login\-program, issue\-file, term, colorterm, fallback, locked, image\-memory, image\-max\-megapixels, log\-level,
 login\-preserve\-env) are the administrator's. The key
 .B locked
@@ -114,12 +120,12 @@ A line of text on the top or bottom row of the screen, outside the terminal's ro
 .B status\-left
 (default {host}  tty{vt}  {help})
 .br
-What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} follows date\-format, {time} is HH:MM (see clock\-24h), and {help} is a reminder of the help key, Shift+F1. Anything else is shown as written; each is cut off at 200 bytes.
+What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} follows date\-format, {time} is HH:MM (see clock\-24h), and {help} is a reminder of the help key, Shift+F1. Anything else is shown as written; each is 200 bytes at most, and a longer one is refused.
 .TP
 .B status\-right
 (default {date}  {time})
 .br
-What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} follows date\-format, {time} is HH:MM (see clock\-24h), and {help} is a reminder of the help key, Shift+F1. Anything else is shown as written; each is cut off at 200 bytes.
+What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} follows date\-format, {time} is HH:MM (see clock\-24h), and {help} is a reminder of the help key, Shift+F1. Anything else is shown as written; each is 200 bytes at most, and a longer one is refused.
 .TP
 .B clock\-24h
 (default false)
@@ -289,7 +295,7 @@ Flash a frame around the screen when a program rings the bell (BEL).
 .B locked
 (default (empty))
 .br
-Every user may keep their own settings in ~/.config/dkconsole/config.toml (same keys, a [console] table and [vt.N] tables); they apply while that user is logged in on a console and are taken off at logout. This file stays the default. A user may set only how the console looks and feels (the status bar and clock, colors, cursor, scrollbar, padding, font\-size, scale, visual\-bell, blank\-timeout, key repeat, mouse, scrollback\-lines, font, fallback\-fonts, mode, display, osc52, screenshot\-dir); never a program to run or a file to show. `locked` takes settings away from users as well: locked = "status\-bar, blank\-timeout" `dkconsole config tui` run without sudo edits the user's own file.
+Every user may keep their own settings in ~/.config/dkconsole/config.toml (same keys, a [console] table and [vt.N] tables); they apply while that user is logged in on a console and are taken off at logout. This file stays the default. A user may set only how the console looks and feels (the status bar and clock, colors, cursor, scrollbar, padding, font\-size, scale, visual\-bell, blank\-timeout, key repeat, mouse, scrollback\-lines, font, fallback\-fonts, mode, display, osc52, screenshot\-dir, background\-image, background\-opacity); never a program to run. `locked` takes settings away from users as well: locked = "status\-bar, blank\-timeout" `dkconsole config tui` run without sudo edits the user's own file.
 .SH FILES
 .TP
 .I /etc/dkconsole/config.toml

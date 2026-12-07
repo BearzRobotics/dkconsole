@@ -53,7 +53,7 @@ colorterm = "truecolor"
 status-bar = "top"
 # What the bar shows at its left and right ends. {host} is the host name, {vt}
 # the VT number, {date} follows date-format, {time} is HH:MM (see clock-24h), and {help} is a reminder of the help key, Shift+F1. Anything
-# else is shown as written; each is cut off at 200 bytes.
+# else is shown as written; each is 200 bytes at most.
 status-left = "{host}  tty{vt}  {help}"
 status-right = "{date}  {time}"
 # {time} on a 24-hour clock (true), or 12-hour with AM/PM (false).
@@ -165,7 +165,8 @@ visual-bell = false
 # may set only how the console looks and feels (the status bar and clock, colors,
 # cursor, scrollbar, padding, font-size, scale, visual-bell, blank-timeout, key
 # repeat, mouse, scrollback-lines, font, fallback-fonts, mode, display, osc52,
-# screenshot-dir); never a program to run or a file to show. `locked` takes settings
+# screenshot-dir, background-image, background-opacity); never a program to run.
+# Files a user names are read with that user's rights. `locked` takes settings
 # away from users as well:
 #   locked = "status-bar, blank-timeout"
 # `dkconsole config tui` run without sudo edits the user's own file.

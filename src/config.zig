@@ -137,7 +137,7 @@ pub fn check(key: *const Key, value: []const u8) ?[]const u8 {
                 var it = std.mem.tokenizeAny(u8, value, ", ");
                 while (it.next()) |name| if (find(name) == null) return "expected setting names separated by commas";
             }
-            if (std.mem.eql(u8, key.name, "screenshot-dir") and (value.len > 200 or (value.len > 0 and value[0] != '/' and !(value[0] == '~' and (value.len == 1 or value[1] == '/'))))) return "expected an absolute directory path, or one starting with ~/ (empty: your home, or /var/tmp)";
+            if (std.mem.eql(u8, key.name, "screenshot-dir") and (value.len > 200 or (value.len > 0 and value[0] != '/' and !(value[0] == '~' and (value.len == 1 or value[1] == '/'))))) return "expected an absolute directory path, or one starting with ~/ (empty: your Pictures folder, or your home)";
             if (isColorKey(key.name) and value.len > 0 and parseColor(value) == null) return "expected a colour as #rrggbb";
             if (std.mem.eql(u8, key.name, "palette")) {
                 var n: usize = 0;
