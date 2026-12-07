@@ -126,12 +126,15 @@ fn readInChild(allocator: std.mem.Allocator, uid: u32, gid: u32, path: []const u
     var ends: [2]i32 = undefined;
     if (linux.errno(linux.pipe2(&ends, .{ .CLOEXEC = true })) != .SUCCESS) return error.Failed;
     defer _ = close(ends[0]);
-    const forked = linux.fork();
-    if (linux.errno(forked) != .SUCCESS) {
+    // libc's fork, not the system call: musl must learn the child's thread id, or abort() there
+    // signals the parent.
+    const forked = std.c.fork();
+    if (forked < 0) {
         _ = close(ends[1]);
         return error.Failed;
     }
     if (forked == 0) {
+        @import("vt.zig").forgetTaken();
         if (builtin.is_test and stall_for_test) while (true) {
             _ = linux.pause();
         };

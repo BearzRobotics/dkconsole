@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Security: in the static binary, a picture that crashed the sandboxed decoder ended the console too (0.4.0 and earlier).
 - Typing repaints the rows that changed, not the whole screen.
 - The sysvinit example covers tty1 to tty6; `tty-check.sh` and `resource-compare.sh` no longer pick the wrong tool or version.
 - With more than 64 pictures, the ones on top are the ones drawn.

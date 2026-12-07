@@ -38,6 +38,20 @@ pub const SIGUSR2 = 12; // the VT is ours again
 /// The VT this process has taken, for `restoreAfterPanic`.
 var taken_fd: c_int = -1;
 
+/// For a forked child: the VT is the parent's, and a panic here must not touch it.
+pub fn forgetTaken() void {
+    taken_fd = -1;
+}
+
+/// For tests.
+pub fn pretendTaken(fd: c_int) void {
+    taken_fd = fd;
+}
+
+pub fn hasTaken() bool {
+    return taken_fd >= 0;
+}
+
 /// A panic runs no cleanup, and a VT left taken has a dead keyboard until
 /// something restarts the console. Only ioctls: safe in any state.
 pub fn restoreAfterPanic() void {

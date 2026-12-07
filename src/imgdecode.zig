@@ -135,6 +135,7 @@ fn finish(allocator: std.mem.Allocator, dim: Dim, buf: []const u8) Error!Decoded
 
 const can_isolate = builtin.os.tag == .linux;
 const linux = std.os.linux;
+const vt = @import("vt.zig");
 
 /// What a decoding child leaves for its parent, in shared memory, ahead of the
 /// pixels. `state` is written last.
@@ -202,9 +203,12 @@ fn runIsolated(allocator: std.mem.Allocator, pixel_bytes: usize, input: []const 
 
     // The child inherits everything the program has mapped, and its memory limit counts that too.
     const inherited = mappedBytes();
-    const forked = linux.fork();
-    if (linux.errno(forked) != .SUCCESS) return error.NoChild;
+    // libc's fork, not the system call: musl must learn the child's thread id, or abort() there
+    // signals the parent.
+    const forked = std.c.fork();
+    if (forked < 0) return error.NoChild;
     if (forked == 0) {
+        vt.forgetTaken();
         // The child. Nothing here returns: exit_group skips every handler the
         // parent installed. Its stderr is closed so a panic's trace is not
         // shown; the parent reports what happened.
@@ -541,4 +545,15 @@ test "with no child for the decoder the picture is refused, not parsed here" {
         }
     };
     try std.testing.expectError(error.OutOfMemory, run(std.testing.allocator, 1, "", Work.one));
+}
+
+fn takenWork(_: []const u8, _: []u8) Error!Dim {
+    return if (vt.hasTaken()) error.Unsupported else error.TooBig;
+}
+
+test "the child has no VT to hand back when it crashes" {
+    if (!can_isolate) return error.SkipZigTest;
+    vt.pretendTaken(1000);
+    defer vt.forgetTaken();
+    try std.testing.expectError(error.TooBig, run(std.testing.allocator, 2, "", takenWork));
 }
