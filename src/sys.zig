@@ -441,6 +441,22 @@ pub fn parseLevel(text: []const u8) std.log.Level {
     return .info;
 }
 
+/// Replaces control characters: a settings value or file name can hold them, and in a log they forge
+/// lines and drive the terminal that shows it. Tabs stay, and newlines if asked.
+pub fn scrub(text: []u8, keep_newlines: bool) void {
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        const ch = text[i];
+        if (ch == '\t' or (ch == '\n' and keep_newlines)) continue;
+        if (ch < 0x20 or ch == 0x7f) text[i] = '?';
+        // U+0080 to U+009F, the 8-bit controls, as UTF-8.
+        if (ch == 0xC2 and i + 1 < text.len and text[i + 1] >= 0x80 and text[i + 1] <= 0x9F) {
+            text[i] = '?';
+            text[i + 1] = '?';
+        }
+    }
+}
+
 /// `std_options.logFn`: `dkconsole[tty1] [   12.345] info(drm): message`.
 /// The time is seconds since boot, as in dmesg, so lines can be lined up with
 /// the kernel's.
@@ -460,8 +476,10 @@ pub fn logFn(
     w.print(" [{d:>6}.{d:0>3}] {s}", .{ @as(u64, @intCast(ts.sec)), @as(u64, @intCast(@divTrunc(ts.nsec, 1_000_000))), @tagName(level) }) catch {};
     if (scope != .default) w.print("({s})", .{@tagName(scope)}) catch {};
     w.print(": " ++ fmt ++ "\n", args) catch {};
-    writeAllFd(2, w.buffered()) catch {};
-    appendToLog(w.buffered());
+    const line = w.buffered();
+    scrub(line[0 .. line.len - @intFromBool(std.mem.endsWith(u8, line, "\n"))], false);
+    writeAllFd(2, line) catch {};
+    appendToLog(line);
 }
 
 const testing = std.testing;
@@ -591,4 +609,13 @@ test "reading a file that is a terminal does not make it the process's controlli
     var status: i32 = 0;
     _ = linux.waitpid(@intCast(pid), &status, 0);
     try std.testing.expectEqual(@as(i32, 0), status);
+}
+
+test "text from a setting cannot forge a line or drive the terminal that shows the log" {
+    var text = "a\x1b]52;c;x\x07\nforged\tkeep \xc2\x9b2J \xc3\xa9".*;
+    scrub(&text, false);
+    try std.testing.expectEqualStrings("a?]52;c;x??forged\tkeep ??2J \xc3\xa9", &text);
+    var lines = "one\ntwo\x1b".*;
+    scrub(&lines, true);
+    try std.testing.expectEqualStrings("one\ntwo?", &lines);
 }

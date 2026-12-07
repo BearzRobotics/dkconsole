@@ -39,6 +39,7 @@ fn showFile(allocator: std.mem.Allocator, path: []const u8, max_lines: usize) vo
         return;
     };
     defer allocator.free(text);
+    sys.scrub(@constCast(tailLines(text, max_lines)), true);
     sys.print(out, "--- {s}{s}\n{s}\n", .{ path, if (tailLines(text, max_lines).len < std.mem.trimEnd(u8, text, "\n").len) " (last lines)" else "", tailLines(text, max_lines) });
 }
 
