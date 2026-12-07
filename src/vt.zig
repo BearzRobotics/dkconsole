@@ -89,6 +89,22 @@ pub const Vt = struct {
         return true;
     }
 
+    /// Puts the keyboard in Unicode mode and returns the mode it was in. In any other mode the
+    /// kernel answers `KDGKBENT` with "no key" for every character outside Latin-1.
+    pub fn unicodeKeys(self: *const Vt) c_int {
+        var mode: c_int = K_OFF;
+        _ = sys.ioctl(self.fd, KDGKBMODE, &mode);
+        _ = sys.ioctl(self.fd, KDSKBMODE, @as(c_ulong, K_UNICODE));
+        return mode;
+    }
+
+    /// Goes back to `mode`, dropping what the kernel queued on the VT meanwhile: it is not for us.
+    pub fn restoreKeys(self: *const Vt, mode: c_int) void {
+        if (sys.ioctl(self.fd, KDSKBMODE, @as(c_ulong, @intCast(mode))) != 0)
+            log.warn("tty{d}: cannot restore the keyboard mode (errno {d})", .{ self.num, sys.errno() });
+        _ = tcflush(self.fd, 0); // TCIFLUSH
+    }
+
     /// Whether this VT is the one on screen.
     pub fn isActive(self: *const Vt) bool {
         var st: VtState = undefined;
@@ -141,6 +157,7 @@ test "Alt+Left and Right go to the next open VT, wrapping" {
 // ---- signals through a pipe -----------------------------------------------------
 
 extern fn signal(sig: c_int, handler: *const fn (c_int) callconv(.c) void) ?*anyopaque;
+extern fn tcflush(fd: c_int, queue: c_int) c_int;
 extern fn pipe2(fds: *[2]c_int, flags: c_int) c_int;
 
 var pipe_write: c_int = -1;

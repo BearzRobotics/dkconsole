@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keymap characters outside Latin-1 (the euro sign, Greek, Cyrillic, Polish and others) can be typed; they typed nothing.
 - Changes to `padding`, `max-columns` and `max-rows` apply at once, and at login and logout.
 - A picture drawn through placeholder cells (`kitten icat --unicode-placeholder`, tmux) no longer redraws the screen continuously.
 - Pressing Shift or Ctrl alone no longer jumps out of the scrollback.

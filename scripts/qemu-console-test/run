@@ -44,13 +44,14 @@ setup() {
     fi
     echo "== building dkconsole (static musl, ReleaseSafe)"
     (cd "$REPO" && zig build -Dtarget=x86_64-linux-musl -Doptimize=ReleaseSafe --prefix "$CACHE/out") || exit 1
+    (cd "$REPO" && zig cc -target x86_64-linux-musl -static -O2 -o "$CACHE/eurokey" scripts/qemu-console-test/eurokey.c) || exit 1
     echo "== making the initramfs"
     rm -rf initrd && mkdir -p initrd/{bin,sbin,etc/dkconsole,proc,sys,dev,run,tmp,root,usr/bin}
     cp root/usr/bin/busybox initrd/bin/busybox 2>/dev/null || cp root/bin/busybox initrd/bin/busybox
     cp out/bin/dkconsole initrd/usr/bin/
     for a in sh mount ls cat login getty sleep echo ps kill grep; do ln -sf busybox "initrd/bin/$a"; done
     ln -sf ../bin/busybox initrd/sbin/getty
-    cp "$HERE/init" initrd/init; cp "$HERE/killcon" "$HERE/rssof" initrd/bin/
+    cp "$HERE/init" initrd/init; cp "$HERE/killcon" "$HERE/rssof" eurokey initrd/bin/
     printf 'root::0:0:root:/root:/bin/sh\n' > initrd/etc/passwd
     printf 'root:x:0:\n' > initrd/etc/group; printf '/bin/sh\n' > initrd/etc/shells
     printf '\\n \\s \\r (\\l)\nwelcome to dkconsole test\n\n' > initrd/etc/issue
@@ -129,6 +130,9 @@ tests() {
     settle 5; shot s2_before
     $TOOLS type 'echo AB1\n'; settle 4; shot s2_typed
     check "typing changed the screen"      $TOOLS differ "$CACHE/s2_before.ppm" "$CACHE/s2_typed.ppm"
+
+    $TOOLS type 'echo EURO='; $TOOLS mon "sendkey backslash"; $TOOLS type ' > /dev/ttyS0\n'
+    check "a keymap's character outside Latin-1 is typed (the euro sign)" wait_serial "EURO=€" 30
 
     echo "== memory"
     $TOOLS type 'rssof 1\n'; wait_serial "VmRSS" 60

@@ -970,7 +970,10 @@ pub const Console = struct {
         self.have_input = true;
         self.last_input_ms = nowMs();
         self.blanked = false;
-        if (kbd.Keymap.load(self.allocator, self.vtdev.fd)) |km| {
+        const key_mode = self.vtdev.unicodeKeys();
+        const loaded = kbd.Keymap.load(self.allocator, self.vtdev.fd);
+        self.vtdev.restoreKeys(key_mode);
+        if (loaded) |km| {
             // The decoder reads the keymap through a pointer, and keeps its
             // lock keys.
             self.keymap.deinit();
