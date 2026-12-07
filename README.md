@@ -140,7 +140,7 @@ bind-blank = "none"                         # no key
 ```
 
 The names are `bind-copy`, `bind-paste`, `bind-copy-mode`, `bind-help`, `bind-blank`,
-`bind-screenshot`, `bind-scroll-up`, `bind-scroll-down`, `bind-scroll-top` and `bind-scroll-bottom`;
+`bind-screenshot`, `bind-record`, `bind-scroll-up`, `bind-scroll-down`, `bind-scroll-top` and `bind-scroll-bottom`;
 dkconsole.toml(5) lists the keys that can be named. A key that types needs Ctrl, Alt or Super.
 Switching tty, Scroll Lock and Ctrl+Alt+Del follow the kernel's keymap. Edits to a settings file take
 effect when it is saved; there is nothing to reload.
@@ -157,6 +157,19 @@ above the text, scaled to fit, and scroll with it. Only the first frame of an an
 A picture is decoded by a helper that has no rights and no open files, is limited to `image-max-megapixels` (default 50: an 8K
 screen is 33), 5 seconds of CPU and a bounded amount of memory; after a slow one the next pictures are refused for
 a while, so a program cannot keep the console busy with them.
+
+## Recording
+
+If ffmpeg is installed, Shift+F4 starts a video of the screen and Shift+F4 ends it. It goes to
+`record-dir` (by default your `~/Videos`, or your home) as `dkconsole-ttyN-YYYYMMDD-HHMMSS.mkv`,
+readable by you only. A red REC at the top right shows it is running; the mark is not in the video.
+
+- It works only inside a login, and ffmpeg runs with that user's rights. Logging out ends it.
+- Switching to another tty or blanking the screen pauses the picture; the video holds the last frame.
+- It stops after `record-max-minutes` (60).
+- There is no sound. Passwords that are not shown on screen are not in the video.
+
+Without ffmpeg the key says so and nothing else changes.
 
 ## Background picture
 

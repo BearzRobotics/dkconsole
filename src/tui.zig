@@ -184,7 +184,7 @@ pub const App = struct {
     /// What `f` browses for, for the settings that name a file or a folder.
     fn browses(name: []const u8) ?@TypeOf(@as(App, undefined).picker_kind) {
         if (std.mem.eql(u8, name, "background-image")) return .picture;
-        if (std.mem.eql(u8, name, "screenshot-dir")) return .folder;
+        if (std.mem.eql(u8, name, "screenshot-dir") or std.mem.eql(u8, name, "record-dir")) return .folder;
         return null;
     }
 

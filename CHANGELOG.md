@@ -4,6 +4,7 @@
 
 ### New
 
+- **Screen recording:** Shift+F4 records the screen to a video when ffmpeg is installed (`record-dir`, `record-max-minutes`).
 - **Your own keys:** the `bind-*` settings move or remove the console's keys (copy, paste, copy mode, help, blank, screenshot, scrolling). The help box and `{help}` in the status bar show the keys in force. Letters now follow the keyboard layout in these shortcuts, as they already did in copy mode.
 
 ## 0.5.0

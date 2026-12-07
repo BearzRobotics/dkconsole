@@ -88,6 +88,7 @@ test {
     _ = @import("vt.zig");
     _ = @import("fallback.zig");
     _ = @import("render.zig");
+    _ = @import("record.zig");
     _ = @import("console.zig");
 }
 

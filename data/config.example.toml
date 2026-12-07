@@ -140,6 +140,15 @@ image-max-megapixels = 50
 # for a user's own directory. At most one screenshot a second.
 screenshot-dir = ""
 
+# Shift+F4 starts and stops a video of the screen, if ffmpeg is installed (/usr/bin, /usr/local/bin
+# or /bin). It is saved here as dkconsole-ttyN-YYYYMMDD-HHMMSS.mkv, readable by its owner only, and
+# ffmpeg runs with that user's rights. The directory must exist. Empty: the user's ~/Videos (their
+# home if there is none). Only inside a login; logging out ends it. A red REC at the top right shows
+# it is running. Nothing is recorded while another VT is shown or the screen is blank.
+record-dir = ""
+# A recording stops by itself after this many minutes.
+record-max-minutes = 60
+
 # ---- Input -------------------------------------------------------------------
 # Key repeat on every keyboard: milliseconds before a held key repeats, and
 # repeats per second. 0 keeps the keyboard's own (the kernel's 250 ms and 33/s).
@@ -163,6 +172,7 @@ bind-copy-mode = "ctrl+shift+space, ctrl+shift+x"
 bind-help = "shift+f1, ctrl+alt+h"
 bind-blank = "shift+f2"
 bind-screenshot = "printscreen, shift+f3"
+bind-record = "shift+f4"
 bind-scroll-up = "shift+pageup"
 bind-scroll-down = "shift+pagedown"
 bind-scroll-top = "shift+home"
@@ -183,7 +193,8 @@ visual-bell = false
 # may set only how the console looks and feels (the status bar and clock, colors,
 # cursor, scrollbar, padding, font-size, scale, visual-bell, blank-timeout, key
 # repeat, mouse, scrollback-lines, font, fallback-fonts, mode, display, osc52,
-# screenshot-dir, background-image, background-opacity, bind-*); never a program to run.
+# screenshot-dir, record-dir, record-max-minutes, background-image, background-opacity,
+# bind-*); never a program to run.
 # Files a user names are read with that user's rights. `locked` takes settings
 # away from users as well:
 #   locked = "status-bar, blank-timeout"

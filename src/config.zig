@@ -90,6 +90,9 @@ pub const keys = [_]Key{
     .{ .name = "visual-bell", .kind = .boolean, .default = "false" },
     // Where Print Screen (or Shift+F3) saves a PNG of the screen.
     .{ .name = "screenshot-dir", .kind = .string, .default = "" },
+    // Where Shift+F4 saves a video, when ffmpeg is installed, and how long one may get.
+    .{ .name = "record-dir", .kind = .string, .default = "" },
+    .{ .name = "record-max-minutes", .kind = .int, .default = "60", .min = 1, .max = 1440 },
     // The console's own keys (binds.zig): "ctrl+shift+c", up to four separated by commas, or "none".
     .{ .name = "bind-copy", .kind = .list, .default = binds.defaults[0] },
     .{ .name = "bind-paste", .kind = .list, .default = binds.defaults[1] },
@@ -97,10 +100,11 @@ pub const keys = [_]Key{
     .{ .name = "bind-help", .kind = .list, .default = binds.defaults[3] },
     .{ .name = "bind-blank", .kind = .list, .default = binds.defaults[4] },
     .{ .name = "bind-screenshot", .kind = .list, .default = binds.defaults[5] },
-    .{ .name = "bind-scroll-up", .kind = .list, .default = binds.defaults[6] },
-    .{ .name = "bind-scroll-down", .kind = .list, .default = binds.defaults[7] },
-    .{ .name = "bind-scroll-top", .kind = .list, .default = binds.defaults[8] },
-    .{ .name = "bind-scroll-bottom", .kind = .list, .default = binds.defaults[9] },
+    .{ .name = "bind-record", .kind = .list, .default = binds.defaults[6] },
+    .{ .name = "bind-scroll-up", .kind = .list, .default = binds.defaults[7] },
+    .{ .name = "bind-scroll-down", .kind = .list, .default = binds.defaults[8] },
+    .{ .name = "bind-scroll-top", .kind = .list, .default = binds.defaults[9] },
+    .{ .name = "bind-scroll-bottom", .kind = .list, .default = binds.defaults[10] },
     // Settings a user may not change in their own file, separated by commas (see `user_keys`).
     .{ .name = "locked", .kind = .list, .default = "" },
     .{ .name = "image-memory", .kind = .int, .default = "256", .min = 0, .max = 4096 },
@@ -149,7 +153,7 @@ pub fn check(key: *const Key, value: []const u8) ?[]const u8 {
                 var it = std.mem.tokenizeAny(u8, value, ", ");
                 while (it.next()) |name| if (find(name) == null) return "expected setting names separated by commas";
             }
-            if (std.mem.eql(u8, key.name, "screenshot-dir") and (value.len > 200 or (value.len > 0 and value[0] != '/' and !(value[0] == '~' and (value.len == 1 or value[1] == '/'))))) return "expected an absolute directory path, or one starting with ~/ (empty: your Pictures folder, or your home)";
+            if ((std.mem.eql(u8, key.name, "screenshot-dir") or std.mem.eql(u8, key.name, "record-dir")) and (value.len > 200 or (value.len > 0 and value[0] != '/' and !(value[0] == '~' and (value.len == 1 or value[1] == '/'))))) return "expected an absolute directory path, or one starting with ~/ (empty: your Pictures or Videos folder, or your home)";
             if (std.mem.startsWith(u8, key.name, "bind-")) return binds.why(value);
             if (isColorKey(key.name) and value.len > 0 and parseColor(value) == null) return "expected a colour as #rrggbb";
             if (std.mem.eql(u8, key.name, "palette")) {
@@ -215,15 +219,16 @@ pub const Layers = struct {
 /// program, reads a file or reaches the hardware for root (login-program, fonts, issue-file, mode,
 /// display, screenshot-dir, osc52, image-memory, term).
 pub const user_keys = [_][]const u8{
-    "status-bar",    "status-left",      "status-right",      "clock-24h",
-    "clock-seconds", "date-format",      "status-foreground", "status-background",
-    "color-scheme",  "foreground",       "background",        "cursor-color",
-    "palette",       "bold-bright",      "cursor-style",      "cursor-blink",
-    "scrollbar",     "scrollback-lines", "padding",           "max-columns",
-    "max-rows",      "font-size",        "scale",             "visual-bell",
-    "blank-timeout", "key-repeat-delay", "key-repeat-rate",   "mouse",
-    "font",          "fallback-fonts",   "mode",              "display",
-    "osc52",         "screenshot-dir",   "background-image",  "background-opacity",
+    "status-bar",    "status-left",        "status-right",      "clock-24h",
+    "clock-seconds", "date-format",        "status-foreground", "status-background",
+    "color-scheme",  "foreground",         "background",        "cursor-color",
+    "palette",       "bold-bright",        "cursor-style",      "cursor-blink",
+    "scrollbar",     "scrollback-lines",   "padding",           "max-columns",
+    "max-rows",      "font-size",          "scale",             "visual-bell",
+    "blank-timeout", "key-repeat-delay",   "key-repeat-rate",   "mouse",
+    "font",          "fallback-fonts",     "mode",              "display",
+    "osc52",         "screenshot-dir",     "background-image",  "background-opacity",
+    "record-dir",    "record-max-minutes",
 } ++ binds.setting_names;
 
 /// A path as a shell writes it (`My\ File.jpg`, or in quotes) made plain, in `buf`.
@@ -358,6 +363,8 @@ pub const Settings = struct {
     image_memory_mb: u32,
     image_max_megapixels: u32,
     screenshot_dir: []const u8,
+    record_dir: []const u8,
+    record_max_minutes: u32,
     key_repeat_delay: u32,
     key_repeat_rate: u32,
     mouse: bool,
@@ -424,6 +431,8 @@ pub const Settings = struct {
             .image_memory_mb = L.int(layers, vt, "image-memory"),
             .image_max_megapixels = L.int(layers, vt, "image-max-megapixels"),
             .screenshot_dir = L.get(layers, vt, "screenshot-dir"),
+            .record_dir = L.get(layers, vt, "record-dir"),
+            .record_max_minutes = L.int(layers, vt, "record-max-minutes"),
             .key_repeat_delay = L.int(layers, vt, "key-repeat-delay"),
             .key_repeat_rate = L.int(layers, vt, "key-repeat-rate"),
             .mouse = ini.parseBool(L.get(layers, vt, "mouse")) orelse true,

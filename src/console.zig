@@ -26,6 +26,7 @@ const png_mod = @import("png.zig");
 const terminfo = @import("terminfo.zig");
 const keycompat = @import("keycompat.zig");
 const binds = @import("binds.zig");
+const record = @import("record.zig");
 const status = @import("status.zig");
 const vtmod = @import("vt.zig");
 
@@ -124,12 +125,14 @@ fn decodePng(gpa: std.mem.Allocator, data: []const u8) vt.sys.DecodeError!vt.sys
 
 extern "c" fn tcgetpgrp(fd: c_int) c_int;
 
-/// Where a screenshot goes. `configured` is the setting: a path, `~` or `~/...` (the user's home), or
-/// empty (the user's Pictures directory if there is one, else their home; with nobody logged in, /var/tmp).
-fn screenshotDir(buf: []u8, configured: []const u8, home: ?[]const u8, has_pictures: bool) ?[]const u8 {
+/// Where a screenshot or a video goes. `configured` is the setting: a path, `~` or `~/...` (the
+/// user's home), or empty (the directory `usual` in their home if there is one, else their home; with
+/// nobody logged in, /var/tmp).
+fn saveDir(buf: []u8, configured: []const u8, home: ?[]const u8, usual: []const u8) ?[]const u8 {
     if (configured.len == 0) {
         const h = home orelse return "/var/tmp";
-        return std.fmt.bufPrint(buf, "{s}{s}", .{ h, if (has_pictures) "/Pictures" else "" }) catch null;
+        const wanted = std.fmt.bufPrint(buf, "{s}/{s}", .{ h, usual }) catch return null;
+        return if (sys.exists(wanted)) wanted else wanted[0..h.len];
     }
     if (configured[0] == '~') {
         const h = home orelse return "/var/tmp";
@@ -137,6 +140,9 @@ fn screenshotDir(buf: []u8, configured: []const u8, home: ?[]const u8, has_pictu
     }
     return configured;
 }
+
+/// How long a few words about recording stay on the screen.
+const notice_ms = 3000;
 
 /// The shortest time between two screenshots.
 const screenshot_gap_ms = 1000;
@@ -161,7 +167,7 @@ const HelpLine = struct { keys: []const u8, text: []const u8 };
 /// Columns taken by the keys, and the space after them.
 const help_key_cols = 27;
 const help_gap = 3;
-const max_help_lines = 16;
+const max_help_lines = 17;
 
 const Help = struct {
     lines: [max_help_lines]HelpLine = undefined,
@@ -183,7 +189,7 @@ const Help = struct {
     }
 
     /// The key help: keys on the left, what they do on the right, with room between them.
-    fn fill(self: *Help, table: *const binds.Table) void {
+    fn fill(self: *Help, table: *const binds.Table, can_record: bool) void {
         self.len = 0;
         _ = self.bound(table, &.{ .scroll_up, .scroll_down }, "scroll back and forward");
         _ = self.bound(table, &.{ .scroll_top, .scroll_bottom }, "oldest line / newest line");
@@ -203,6 +209,7 @@ const Help = struct {
         _ = self.bound(table, &.{.help}, "this help (any key closes)");
         _ = self.bound(table, &.{.blank}, "blank the screen (any key wakes)");
         _ = self.bound(table, &.{.screenshot}, "save a screenshot (PNG)");
+        if (can_record) _ = self.bound(table, &.{.record}, "start or stop recording");
         self.add("Settings", "dkconsole config tui");
     }
 };
@@ -392,6 +399,17 @@ pub const Console = struct {
     /// Whose settings `user_doc` holds; a reload keeps them when the file cannot be read or parsed.
     user_doc_uid: ?u32 = null,
     session_uid: ?u32 = null,
+    recorder: record.Recorder = .{},
+    /// Earlier recordings whose ffmpeg is still finishing.
+    endings: [4]record.Ending = @splat(.{}),
+    record_began: i64 = 0,
+    record_frame_at: i64 = 0,
+    /// The screen changed since the last frame recorded.
+    record_changed: bool = false,
+    ffmpeg: ?[:0]const u8 = null,
+    /// A few words about recording at the top right, until `notice_until`.
+    notice: []const u8 = "",
+    notice_until: ?i64 = null,
     /// Who logged in has been seen (it may be root, with no settings of its own): nobody who comes
     /// along later in the session, through `su` for one, changes it.
     session_known: bool = false,
@@ -598,6 +616,7 @@ pub const Console = struct {
             return 1;
         };
         self.startLogin();
+        self.ffmpeg = record.find();
 
         if (!self.vtdev.take()) log.err("could not take the VT; running anyway", .{});
         if (self.vtdev.isActive()) {
@@ -638,6 +657,7 @@ pub const Console = struct {
     }
 
     fn shutdown(self: *Console) void {
+        self.stopRecording("recording saved");
         self.releaseDisplayResources();
         self.input.deinit();
         self.keymap.deinit();
@@ -1541,6 +1561,8 @@ pub const Console = struct {
     /// shell itself.
     fn loginExited(self: *Console) void {
         log.info("login ended; starting it again", .{});
+        // First: nothing of what follows belongs in that user's video.
+        self.stopRecording("recording saved");
         const quick = self.login_started_at != 0 and nowMs() - self.login_started_at < quick_login_ms;
         self.pty.deinit();
         self.pty_resume_at = null;
@@ -1588,6 +1610,8 @@ pub const Console = struct {
             n += 1;
             const drm_i = n;
             fds[n] = .{ .fd = if (self.have_display and self.flip_pending) self.dev.?.fd else -1, .events = evdev.POLLIN, .revents = 0 };
+            n += 1;
+            fds[n] = .{ .fd = if (self.recorder.pending()) self.recorder.fd else -1, .events = evdev.POLLOUT, .revents = 0 };
             n += 1;
             const input_i = n;
             if (self.have_input) n += self.input.pollFds(fds[n..]);
@@ -1640,6 +1664,14 @@ pub const Console = struct {
                 dirty = true;
             };
             self.sessionCheck(nowMs(), &dirty);
+            if (self.notice_until) |t| if (nowMs() >= t) {
+                self.notice_until = null;
+                self.markAll();
+                dirty = true;
+            };
+            if (dirty) self.record_changed = true;
+            // Sends what is left of a frame, or the next one when it is due.
+            self.recordTick(nowMs());
             if (dirty) self.draw(now);
         }
     }
@@ -1674,7 +1706,15 @@ pub const Console = struct {
             const left = @max(0, t - nowMs());
             ms = if (ms < 0) left else @min(ms, left);
         }
-        for ([_]?i64{ self.session_check_at, self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at, self.flip_retry_at }) |deadline| {
+        var frame_due: ?i64 = null;
+        if (self.recorder.active() and !self.recorder.pending()) {
+            // Hidden or blank, only the time limit matters.
+            frame_due = if (self.have_display and !self.blanked and self.hold_until == null)
+                self.record_frame_at + @as(i64, if (self.record_changed) record.frame_ms else record.idle_frame_ms)
+            else
+                self.record_began + @as(i64, self.settings.record_max_minutes) * 60_000;
+        }
+        for ([_]?i64{ self.session_check_at, self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at, self.flip_retry_at, self.notice_until, frame_due }) |deadline| {
             const left = @max(0, (deadline orelse continue) - nowMs());
             ms = if (ms < 0) left else @min(ms, left);
         }
@@ -1703,8 +1743,9 @@ pub const Console = struct {
                     self.onAcquire();
                     dirty.* = true;
                 },
-                vtmod.SIGCHLD => if (self.login_running) {
-                    if (self.pty.poll() != null) {
+                vtmod.SIGCHLD => {
+                    for (&self.endings) |*e| _ = e.reap();
+                    if (self.login_running and self.pty.poll() != null) {
                         self.loginExited();
                         dirty.* = true;
                     }
@@ -1884,6 +1925,7 @@ pub const Console = struct {
         if (!self.blanked) {
             self.drawStatusBar(buf);
             self.drawScrollbar(buf);
+            self.drawNotice(buf);
             if (self.help_open) self.drawHelp(buf);
             if (self.bell_until != null) self.drawBellFrame(buf);
         }
@@ -2088,6 +2130,13 @@ pub const Console = struct {
             dirty.* = true;
             return;
         }
+        if (bound == .record and !self.help_open) {
+            if (ev.action == .press) {
+                self.toggleRecording();
+                dirty.* = true;
+            }
+            return;
+        }
         if (ev.action == .press and bound == .blank) {
             self.blanked = true;
             self.markAll();
@@ -2121,7 +2170,7 @@ pub const Console = struct {
                     });
                     dirty.* = true;
                 },
-                .screenshot, .blank => {},
+                .screenshot, .blank, .record => {},
             }
             return;
         }
@@ -2627,9 +2676,7 @@ pub const Console = struct {
                 }
             }
         };
-        var pictures_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const pictures = if (home) |h| (std.fmt.bufPrint(&pictures_buf, "{s}/Pictures", .{h}) catch null) else null;
-        const dir = screenshotDir(&dir_buf, self.settings.screenshot_dir, home, if (pictures) |p| sys.exists(p) else false) orelse return;
+        const dir = saveDir(&dir_buf, self.settings.screenshot_dir, home, "Pictures") orelse return;
         // A user's session with no home to be found: writing as root where their settings say is no answer.
         if (home == null and self.session_uid != null) {
             log.warn("screenshot: user {d} has no passwd entry; none taken", .{self.session_uid.?});
@@ -2691,6 +2738,126 @@ pub const Console = struct {
         }
     }
 
+    // ---- recording --------------------------------------------------------------------
+
+    fn say(self: *Console, text: []const u8) void {
+        log.info("{s}", .{text});
+        self.notice = text;
+        self.notice_until = nowMs() + notice_ms;
+        self.markAll();
+    }
+
+    fn toggleRecording(self: *Console) void {
+        if (self.recorder.active()) return self.stopRecording("recording saved");
+        const ffmpeg = self.ffmpeg orelse return self.say("recording needs ffmpeg");
+        // Only inside a login: a recording started at the prompt would take in whoever logs in next.
+        if (!self.session_known) return self.say("log in to record");
+        const w = self.out.width();
+        const h = self.out.height();
+        if (!self.have_display or w == 0 or h == 0) return;
+
+        const uid = self.session_uid orelse 0;
+        const pw = std.c.getpwuid(uid) orelse return self.say("cannot record: no passwd entry");
+        var home_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const home_text = if (pw.dir) |d| std.mem.span(d) else "";
+        if (home_text.len == 0 or home_text.len >= home_buf.len) return self.say("cannot record: no home directory");
+        @memcpy(home_buf[0..home_text.len], home_text);
+        const home = home_buf[0..home_text.len];
+        const gid: u32 = pw.gid;
+
+        var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path = path: {
+            // Looked at with the user's rights, as ffmpeg will write.
+            const saved = sys.enterFsUser(uid, gid);
+            defer sys.leaveFsUser(saved);
+            const dir = saveDir(&dir_buf, self.settings.record_dir, home, "Videos") orelse return;
+            break :path self.freeVideoName(&path_buf, dir) orelse return self.say("cannot record: no free file name");
+        };
+
+        // Room for another ending when this one stops.
+        for (&self.endings) |*e| _ = e.reap();
+        for (&self.endings) |*e| {
+            if (e.pid <= 0) break;
+        } else self.endings[0].kill();
+
+        self.recorder.start(self.allocator, .{ .ffmpeg = ffmpeg, .out = path, .width = w, .height = h, .uid = uid, .gid = gid }) catch
+            return self.say("cannot start ffmpeg");
+        log.info("recording to {s}", .{path});
+        self.record_began = nowMs();
+        self.record_frame_at = 0;
+        self.record_changed = true;
+        self.notice_until = null;
+        self.markAll();
+    }
+
+    fn freeVideoName(self: *const Console, buf: []u8, dir: []const u8) ?[:0]const u8 {
+        var host: [65]u8 = undefined;
+        const t = status.now(&host, self.vt_num, .{});
+        var n: u32 = 1;
+        while (n < 100) : (n += 1) {
+            var suffix_buf: [8]u8 = undefined;
+            const suffix = if (n == 1) "" else std.fmt.bufPrint(&suffix_buf, "-{d}", .{n}) catch return null;
+            const path = std.fmt.bufPrintSentinel(buf, "{s}/dkconsole-tty{d}-{d:0>4}{d:0>2}{d:0>2}-{d:0>2}{d:0>2}{d:0>2}{s}.mkv", .{ dir, self.vt_num, t.year, t.month, t.day, t.hour, t.minute, t.second, suffix }, 0) catch return null;
+            if (!sys.exists(path)) return path;
+        }
+        return null;
+    }
+
+    fn stopRecording(self: *Console, why: []const u8) void {
+        if (!self.recorder.active()) return;
+        const ending = self.recorder.stop(self.allocator);
+        for (&self.endings) |*e| if (e.pid <= 0) {
+            e.* = ending;
+            break;
+        };
+        self.say(why);
+    }
+
+    /// ffmpeg went by itself: no room, no such directory, or killed.
+    fn recordingFailed(self: *Console) void {
+        self.stopRecording("recording failed (see the log)");
+    }
+
+    /// Sends the next frame when one is due. Nothing is recorded while another VT is shown or the
+    /// screen is blank: the video holds the last picture.
+    fn recordTick(self: *Console, now: i64) void {
+        if (!self.recorder.active()) return;
+        if (now - self.record_began >= @as(i64, self.settings.record_max_minutes) * 60_000) return self.stopRecording("recording saved (time limit)");
+        if (self.recorder.pending()) {
+            if (!self.recorder.send()) self.recordingFailed();
+            return;
+        }
+        if (!self.have_display or self.blanked or self.hold_until != null) return;
+        if (self.out.width() != self.recorder.width or self.out.height() != self.recorder.height)
+            return self.stopRecording("recording saved (the screen changed)");
+        const wait: i64 = if (self.record_changed) record.frame_ms else record.idle_frame_ms;
+        if (now - self.record_frame_at < wait) return;
+        const w = self.recorder.width;
+        const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = w * 4, .size = self.recorder.frame.len, .width = w, .height = self.recorder.height, .pixels = self.recorder.frame };
+        self.state.update(self.allocator, &self.term) catch return;
+        self.paintScene(&buf);
+        if (self.help_open) self.drawHelp(&buf);
+        if (self.pointer_visible) render.drawPointer(&buf, @intCast(@max(0, self.pointer_x)), @intCast(@max(0, self.pointer_y)));
+        self.recorder.sent = 0;
+        self.record_frame_at = now;
+        self.record_changed = false;
+        if (!self.recorder.send()) self.recordingFailed();
+    }
+
+    /// The mark that says the screen is being recorded, or what just happened to a recording. On
+    /// the screen only, not in the video.
+    fn drawNotice(self: *Console, buf: *const drm.Buffer) void {
+        const recording = self.recorder.active();
+        if (!recording and self.notice_until == null) return;
+        var text_buf: [48]u8 = undefined;
+        const text = std.fmt.bufPrint(&text_buf, " {s} ", .{if (recording) "REC" else self.notice}) catch return;
+        const len: u32 = @intCast(@min(text.len, self.cols));
+        const bg: u32 = if (recording) 0xC00000 else render.pack(self.state.colors.foreground);
+        const fg: u32 = if (recording) 0xFFFFFF else render.pack(self.state.colors.background);
+        self.renderer.drawText(buf, self.origin_x, self.origin_y, self.cols - len, len, text, fg, bg);
+    }
+
     fn drawBellFrame(self: *Console, buf: *const drm.Buffer) void {
         const t: u32 = @max(4, self.renderer.cell_w / 2);
         const fg = render.pack(self.state.colors.foreground);
@@ -2723,7 +2890,7 @@ pub const Console = struct {
     fn drawHelp(self: *Console, buf: *const drm.Buffer) void {
         const w: u32 = @min(self.cols, 2 + help_key_cols + help_gap + 33);
         var help: Help = .{};
-        help.fill(&self.settings.binds);
+        help.fill(&self.settings.binds, self.ffmpeg != null);
         const lines = help.lines[0..help.len];
         const h: u32 = @intCast(lines.len + 4);
         if (w < 40 or self.rows < h) return; // no room: a tiny screen shows nothing rather than a cut-off box
@@ -3632,7 +3799,7 @@ test "the keys that open the help follow the bindings" {
     table = binds.Table.from(moved);
     try std.testing.expectEqualStrings("", helpHint(&buf, &table));
     var help: Help = .{};
-    help.fill(&table);
+    help.fill(&table, false);
     var paste = false;
     for (help.lines[0..help.len]) |l| {
         try std.testing.expect(std.mem.indexOf(u8, l.text, "copy mode") == null);
@@ -3643,13 +3810,21 @@ test "the keys that open the help follow the bindings" {
 }
 
 test "the screenshot directory is the user's home, Pictures, or where they chose" {
-    var b: [128]u8 = undefined;
-    try std.testing.expectEqualStrings("/var/tmp", screenshotDir(&b, "", null, false).?);
-    try std.testing.expectEqualStrings("/home/ann", screenshotDir(&b, "", "/home/ann", false).?);
-    try std.testing.expectEqualStrings("/home/ann/Pictures", screenshotDir(&b, "", "/home/ann", true).?);
-    try std.testing.expectEqualStrings("/home/ann/shots", screenshotDir(&b, "~/shots", "/home/ann", true).?);
-    try std.testing.expectEqualStrings("/var/tmp", screenshotDir(&b, "~/shots", null, false).?);
-    try std.testing.expectEqualStrings("/srv/shots", screenshotDir(&b, "/srv/shots", "/home/ann", true).?);
+    var b: [std.fs.max_path_bytes]u8 = undefined;
+    var home_buf: [64]u8 = undefined;
+    const home = sys.testPath(&home_buf, "home");
+    var pictures_buf: [80]u8 = undefined;
+    const pictures = try std.fmt.bufPrintSentinel(&pictures_buf, "{s}/Pictures", .{home}, 0);
+    sys.makeDir(home);
+    defer _ = std.c.rmdir(home.ptr);
+    try std.testing.expectEqualStrings("/var/tmp", saveDir(&b, "", null, "Pictures").?);
+    try std.testing.expectEqualStrings(home, saveDir(&b, "", home, "Pictures").?);
+    sys.makeDir(pictures);
+    defer _ = std.c.rmdir(pictures.ptr);
+    try std.testing.expectEqualStrings(pictures, saveDir(&b, "", home, "Pictures").?);
+    try std.testing.expectEqualStrings("/home/ann/shots", saveDir(&b, "~/shots", "/home/ann", "Pictures").?);
+    try std.testing.expectEqualStrings("/var/tmp", saveDir(&b, "~/shots", null, "Pictures").?);
+    try std.testing.expectEqualStrings("/srv/shots", saveDir(&b, "/srv/shots", "/home/ann", "Pictures").?);
 }
 
 test "a screenshot is a PNG of the screen, in a file only its owner can read" {
@@ -3871,8 +4046,8 @@ test "a rebound key does the console's work, and the old one goes to the program
     try useShiftCtrlKeymap(c);
     defer c.keymap.deinit();
     var moved = binds.defaults;
-    moved[@intFromEnum(binds.Action.paste)] = "ctrl+alt+v";
-    moved[@intFromEnum(binds.Action.help)] = "none";
+    moved[@backingInt(binds.Action.paste)] = "ctrl+alt+v";
+    moved[@backingInt(binds.Action.help)] = "none";
     c.settings.binds = binds.Table.from(moved);
     c.setPrimary("pasted");
     var pty = try TestPty.init(c);
@@ -3896,6 +4071,66 @@ test "a rebound key does the console's work, and the old one goes to the program
     c.handleKey(42, 0, &dirty);
     try std.testing.expect(!c.help_open);
     try std.testing.expect(pty.typed(&got).len > 0);
+}
+
+test "recording needs ffmpeg and a login, and stops at its limit" {
+    const ffmpeg = record.find() orelse return error.SkipZigTest;
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 640, 384);
+    var screen = try TestScreen.init(c, 640, 384);
+    defer screen.deinit();
+    c.toggleRecording();
+    try std.testing.expectEqualStrings("recording needs ffmpeg", c.notice);
+    c.ffmpeg = ffmpeg;
+    c.toggleRecording();
+    try std.testing.expectEqualStrings("log in to record", c.notice);
+    try std.testing.expect(!c.recorder.active());
+
+    var dir_buf: [64]u8 = undefined;
+    const dir = sys.testPath(&dir_buf, "videos");
+    sys.makeDir(dir);
+    defer _ = std.c.rmdir(dir.ptr);
+    c.session_known = true;
+    c.session_uid = std.c.getuid();
+    c.settings.record_dir = dir;
+    c.toggleRecording();
+    try std.testing.expect(c.recorder.active());
+    var name_buf: [std.fs.max_path_bytes]u8 = undefined;
+    for (0..3) |_| {
+        c.record_changed = true;
+        c.record_frame_at = 0;
+        c.recordTick(nowMs());
+        while (c.recorder.pending()) c.recordTick(nowMs());
+    }
+    c.stopRecording("recording saved");
+    try std.testing.expect(!c.recorder.active());
+    for (0..2000) |_| {
+        if (c.endings[0].reap()) break;
+        _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 5_000_000 }, null);
+    }
+    // One video, of this console, and it is Matroska.
+    const listing = std.c.opendir(dir) orelse return error.NoDirectory;
+    defer _ = std.c.closedir(listing);
+    var videos: usize = 0;
+    while (std.c.readdir(listing)) |entry| {
+        const name = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&entry.name)), 0);
+        if (!std.mem.endsWith(u8, name, ".mkv")) continue;
+        videos += 1;
+        const path = try std.fmt.bufPrintSentinel(&name_buf, "{s}/{s}", .{ dir, name }, 0);
+        defer _ = std.c.unlink(path.ptr);
+        const video = try sys.readFile(std.testing.allocator, path, 4 << 20);
+        defer std.testing.allocator.free(video);
+        try std.testing.expect(std.mem.startsWith(u8, video, "\x1a\x45\xdf\xa3"));
+    }
+    try std.testing.expectEqual(@as(usize, 1), videos);
+
+    // The time limit ends one by itself.
+    c.toggleRecording();
+    c.record_began -= @as(i64, c.settings.record_max_minutes) * 60_000;
+    c.recordTick(nowMs());
+    try std.testing.expect(!c.recorder.active());
+    for (&c.endings) |*e| e.kill();
 }
 
 test "programs set the paste buffer only when allowed to" {

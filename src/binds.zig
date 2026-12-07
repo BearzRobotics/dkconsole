@@ -6,7 +6,7 @@
 
 const std = @import("std");
 
-pub const Action = enum { copy, paste, copy_mode, help, blank, screenshot, scroll_up, scroll_down, scroll_top, scroll_bottom };
+pub const Action = enum { copy, paste, copy_mode, help, blank, screenshot, record, scroll_up, scroll_down, scroll_top, scroll_bottom };
 
 const action_count = @typeInfo(Action).@"enum".field_names.len;
 /// The most bindings one action may have.
@@ -170,15 +170,15 @@ pub fn why(value: []const u8) ?[]const u8 {
 
 /// The settings' names, in the order of `Action`.
 pub const setting_names = [action_count][]const u8{
-    "bind-copy",       "bind-paste",         "bind-copy-mode", "bind-help",
-    "bind-blank",      "bind-screenshot",    "bind-scroll-up", "bind-scroll-down",
-    "bind-scroll-top", "bind-scroll-bottom",
+    "bind-copy",        "bind-paste",      "bind-copy-mode",     "bind-help",
+    "bind-blank",       "bind-screenshot", "bind-record",        "bind-scroll-up",
+    "bind-scroll-down", "bind-scroll-top", "bind-scroll-bottom",
 };
 
 pub const defaults = [action_count][]const u8{
-    "ctrl+shift+c", "ctrl+shift+v, shift+insert", "ctrl+shift+space, ctrl+shift+x", "shift+f1, ctrl+alt+h",
-    "shift+f2",     "printscreen, shift+f3",      "shift+pageup",                   "shift+pagedown",
-    "shift+home",   "shift+end",
+    "ctrl+shift+c",   "ctrl+shift+v, shift+insert", "ctrl+shift+space, ctrl+shift+x", "shift+f1, ctrl+alt+h",
+    "shift+f2",       "printscreen, shift+f3",      "shift+f4",                       "shift+pageup",
+    "shift+pagedown", "shift+home",                 "shift+end",
 };
 
 pub const Table = struct {
