@@ -112,7 +112,10 @@ pub const App = struct {
     audit_len: usize = 0,
     /// The font chooser: every font found, narrowed by what is typed.
     picker_open: bool = false,
-    picker_kind: enum { font, mode, display } = .font,
+    picker_kind: enum { font, mode, display, picture, folder } = .font,
+    /// The directory the file browser is showing.
+    browse_buf: [std.fs.max_path_bytes]u8 = undefined,
+    browse_len: usize = 0,
     fonts: [][]u8 = &.{},
     pick_filter: [48]u8 = undefined,
     pick_filter_len: usize = 0,
@@ -176,6 +179,130 @@ pub const App = struct {
         self.picker_open = true;
     }
 
+    // ---- the file browser ------------------------------------------------------
+
+    /// What `f` browses for, for the settings that name a file or a folder.
+    fn browses(name: []const u8) ?@TypeOf(@as(App, undefined).picker_kind) {
+        if (std.mem.eql(u8, name, "background-image")) return .picture;
+        if (std.mem.eql(u8, name, "screenshot-dir")) return .folder;
+        return null;
+    }
+
+    fn browsing(self: *const App) bool {
+        return self.picker_kind == .picture or self.picker_kind == .folder;
+    }
+
+    fn browseDir(self: *const App) []const u8 {
+        return self.browse_buf[0..self.browse_len];
+    }
+
+    /// Starts where the current value is, or else in the home directory.
+    fn openBrowser(self: *App) void {
+        const key = self.selected();
+        const kind = browses(key.name) orelse return;
+        if (self.refused()) return;
+        if (self.locked()) return self.say(true, "{s}: the administrator has locked this setting", .{key.name});
+        const home = sys.env("HOME") orelse "/";
+        var full: [std.fs.max_path_bytes]u8 = undefined;
+        var value: []const u8 = self.current(key).text;
+        if (std.mem.eql(u8, value, "~") or std.mem.startsWith(u8, value, "~/")) {
+            value = std.fmt.bufPrint(&full, "{s}{s}", .{ home, value[1..] }) catch "";
+        }
+        // A picture's value names the file in the folder to show.
+        if (kind == .picture) value = if (std.mem.lastIndexOfScalar(u8, value, '/')) |i| value[0..@max(i, 1)] else "";
+        self.picker_kind = kind;
+        if (value.len == 0 or value[0] != '/' or !printable(value) or !isDirectory(value)) value = home;
+        self.message_len = 0;
+        self.showDirectory(value);
+        self.picker_open = true;
+    }
+
+    /// Only names the terminal can be shown as they are: no control characters, and valid UTF-8.
+    fn printable(name: []const u8) bool {
+        for (name) |c| if (c < 32 or c == 127) return false;
+        var it = (std.unicode.Utf8View.init(name) catch return false).iterator();
+        while (it.nextCodepoint()) |c| if (c >= 0x80 and c < 0xA0) return false;
+        return true;
+    }
+
+    fn isDirectory(name: []const u8) bool {
+        var b: [std.fs.max_path_bytes]u8 = undefined;
+        const z = sys.pathZ(&b, name) orelse return false;
+        const dir = std.c.opendir(z.ptr) orelse return false;
+        _ = std.c.closedir(dir);
+        return true;
+    }
+
+    fn isPicture(name: []const u8) bool {
+        for ([_][]const u8{ ".png", ".jpg", ".jpeg" }) |end| if (std.ascii.endsWithIgnoreCase(name, end)) return true;
+        return false;
+    }
+
+    /// `./` (this folder, when a folder is wanted), `../`, the folders, then the pictures.
+    fn showDirectory(self: *App, name: []const u8) void {
+        var keep: [std.fs.max_path_bytes]u8 = undefined;
+        const n = @min(name.len, keep.len);
+        @memcpy(keep[0..n], name[0..n]);
+        @memcpy(self.browse_buf[0..n], keep[0..n]);
+        self.browse_len = n;
+        self.freeFonts();
+        self.pick_filter_len = 0;
+        self.pick_row = 0;
+
+        var list: std.ArrayList([]u8) = .empty;
+        if (self.picker_kind == .folder) addChoice(self.allocator, &list, "./");
+        if (!std.mem.eql(u8, self.browseDir(), "/")) addChoice(self.allocator, &list, "../");
+        const fixed = list.items.len;
+        var zb: [std.fs.max_path_bytes]u8 = undefined;
+        if (sys.pathZ(&zb, self.browseDir())) |z| if (std.c.opendir(z.ptr)) |dir| {
+            defer _ = std.c.closedir(dir);
+            while (std.c.readdir(dir)) |e| {
+                if (list.items.len >= 5000) break;
+                const entry = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&e.name)), 0);
+                if (std.mem.eql(u8, entry, ".") or std.mem.eql(u8, entry, "..") or !printable(entry)) continue;
+                var full: [std.fs.max_path_bytes]u8 = undefined;
+                const p = std.fmt.bufPrint(&full, "{s}/{s}", .{ self.browseDir(), entry }) catch continue;
+                // A link, or a filesystem that does not say: look.
+                const folder = e.type == std.c.DT.DIR or ((e.type == std.c.DT.LNK or e.type == std.c.DT.UNKNOWN) and isDirectory(p));
+                if (folder) {
+                    var named: [300]u8 = undefined;
+                    addChoice(self.allocator, &list, std.fmt.bufPrint(&named, "{s}/", .{entry}) catch continue);
+                } else if (self.picker_kind == .picture and isPicture(entry)) addChoice(self.allocator, &list, entry);
+            }
+        };
+        std.mem.sort([]u8, list.items[fixed..], {}, struct {
+            fn less(_: void, a: []u8, b: []u8) bool {
+                const a_folder = std.mem.endsWith(u8, a, "/");
+                if (a_folder != std.mem.endsWith(u8, b, "/")) return a_folder;
+                return std.ascii.lessThanIgnoreCase(a, b);
+            }
+        }.less);
+        self.fonts = list.toOwnedSlice(self.allocator) catch &.{};
+        // Start on the first thing in the folder, not on the way out of it.
+        if (self.picker_kind == .picture and fixed > 0 and self.pickCount() > fixed) self.pick_row = fixed;
+    }
+
+    fn browseUp(self: *App) void {
+        const dir = self.browseDir();
+        const i = std.mem.lastIndexOfScalar(u8, dir, '/') orelse return;
+        self.showDirectory(dir[0..@max(i, 1)]);
+    }
+
+    /// Enter or Right on an entry: into a folder, or take the file.
+    fn browseChoose(self: *App, chosen: []const u8, take: bool) void {
+        if (std.mem.eql(u8, chosen, "../")) return self.browseUp();
+        var full: [std.fs.max_path_bytes]u8 = undefined;
+        const sep: []const u8 = if (std.mem.eql(u8, self.browseDir(), "/")) "" else "/";
+        const name = std.mem.trimEnd(u8, chosen, "/");
+        const p = if (std.mem.eql(u8, chosen, "./")) self.browseDir() else std.fmt.bufPrint(&full, "{s}{s}{s}", .{ self.browseDir(), sep, name }) catch return;
+        if (!std.mem.eql(u8, chosen, "./") and std.mem.endsWith(u8, chosen, "/")) return self.showDirectory(p);
+        if (!take) return;
+        var value: [std.fs.max_path_bytes]u8 = undefined;
+        @memcpy(value[0..p.len], p);
+        self.picker_open = false;
+        self.apply(value[0..p.len]);
+    }
+
     /// The modes or connector names the display hardware reports. A user who may not open /dev/dri/card*
     /// (it is root:video) gets the same from /sys/class/drm, which anyone may read; it has no refresh rate.
     fn listDisplays(self: *App, modes: bool, list: *std.ArrayList([]u8)) void {
@@ -235,6 +362,10 @@ pub const App = struct {
     }
 
     fn pickMatches(self: *const App, name: []const u8) bool {
+        // Hidden files are shown only when the search starts with a dot.
+        if (self.browsing() and name.len > 0 and name[0] == '.' and !std.mem.eql(u8, name, "./") and !std.mem.eql(u8, name, "../")) {
+            if (self.pick_filter_len == 0 or self.pick_filter[0] != '.') return false;
+        }
         if (self.pick_filter_len == 0) return true;
         const needle = self.pick_filter[0..self.pick_filter_len];
         if (name.len < needle.len) return false;
@@ -269,7 +400,15 @@ pub const App = struct {
             .down => self.pick_row = @min(self.pick_row + 1, self.pickCount() -| 1),
             .page_up => self.pick_row -|= 10,
             .page_down => self.pick_row = @min(self.pick_row + 10, self.pickCount() -| 1),
+            .left => if (self.browsing()) self.browseUp(),
+            .right => if (self.browsing()) {
+                if (self.pickAt(self.pick_row)) |chosen| self.browseChoose(chosen, false);
+            },
             .enter => {
+                if (self.browsing()) {
+                    if (self.pickAt(self.pick_row)) |chosen| self.browseChoose(chosen, true);
+                    return;
+                }
                 const chosen = self.pickAt(self.pick_row) orelse return;
                 self.picker_open = false;
                 // `apply` reads `fonts`, and checks the file loads before it writes anything.
@@ -279,6 +418,7 @@ pub const App = struct {
                 self.apply(copy[0..n]);
             },
             .backspace => {
+                if (self.browsing() and self.pick_filter_len == 0) return self.browseUp();
                 while (self.pick_filter_len > 0) {
                     self.pick_filter_len -= 1;
                     if (self.pick_filter[self.pick_filter_len] & 0xC0 != 0x80) break;
@@ -366,6 +506,18 @@ pub const App = struct {
             if (n == index) return i;
             n += 1;
         };
+        unreachable;
+    }
+
+    /// Puts the menu on the setting called `name` (for tests).
+    fn selectName(self: *App, name: []const u8) void {
+        for (help.groups, 0..) |_, g| {
+            self.group = g;
+            for (0..self.groupSize(g)) |r| {
+                self.row = r;
+                if (std.mem.eql(u8, self.rowInfo(r).name, name)) return;
+            }
+        }
         unreachable;
     }
 
@@ -553,6 +705,7 @@ pub const App = struct {
                 ' ' => self.activate(),
                 'e' => if (self.selected().kind != .boolean and self.selected().choices.len == 0) self.startEditing() else self.activate(),
                 'r', 'd' => self.apply(null),
+                'f' => self.openBrowser(),
                 's', 'S' => if (self.user) {
                     self.elevate = true;
                     self.quit = true;
@@ -597,8 +750,14 @@ pub const App = struct {
             .font => " Choose a font   (PSF and monospace TrueType found on this system)",
             .mode => " Choose a display mode   (what the connected display reports)",
             .display => " Choose a display   (the connected ones)",
+            .picture => " Choose a picture   (PNG and JPEG)",
+            .folder => " Choose a folder",
         }, width);
-        try w.print("\x1b[0m\r\n Search: {s}_\r\n\r\n", .{self.pick_filter[0..self.pick_filter_len]});
+        // A long path shows its end, from a whole character.
+        var from = self.browse_len -| (width -| 2);
+        while (from < self.browse_len and self.browse_buf[from] & 0xC0 == 0x80) from += 1;
+        const where: []const u8 = if (self.browsing()) self.browse_buf[from..self.browse_len] else "";
+        try w.print("\x1b[0m\r\n Search: {s}_\r\n {s}\r\n", .{ self.pick_filter[0..self.pick_filter_len], where });
         const list_h = height - 6;
         const count = self.pickCount();
         const top = if (self.pick_row < list_h) 0 else self.pick_row - list_h + 1;
@@ -612,15 +771,20 @@ pub const App = struct {
             const sel = i == self.pick_row;
             if (sel) try w.writeAll("\x1b[7m");
             try w.writeAll(if (sel) "> " else "  ");
-            const label = if (name.len == 0) (if (self.picker_kind == .font) "(the built-in font)" else "(the default)") else name;
-            try padded(w, label[0..@min(label.len, width - 3)], width - 2);
+            const label = if (name.len == 0) (if (self.picker_kind == .font) "(the built-in font)" else "(the default)") else if (self.picker_kind == .folder and std.mem.eql(u8, name, "./")) "./   (use this folder)" else name;
+            var end = @min(label.len, width - 3);
+            while (end > 0 and end < label.len and label[end] & 0xC0 == 0x80) end -= 1;
+            try padded(w, label[0..end], width - 2);
             if (sel) try w.writeAll("\x1b[0m");
             try w.writeAll("\r\n");
         }
         if (count == 0) try w.writeAll("  nothing matches\r\n");
-        try w.print("\x1b[{d};1H\x1b[2m {d} of {d}\x1b[0m", .{ height - 1, count, self.fonts.len });
+        // In the browser the whole list includes the hidden files, so only what is shown is counted.
+        if (self.browsing()) {
+            try w.print("\x1b[{d};1H\x1b[2m {d} shown\x1b[0m", .{ height - 1, count });
+        } else try w.print("\x1b[{d};1H\x1b[2m {d} of {d}\x1b[0m", .{ height - 1, count, self.fonts.len });
         try w.print("\x1b[{d};1H\x1b[7m", .{height});
-        try padded(w, " type: search   Up/Down: move   Enter: use this   Esc: cancel", width);
+        try padded(w, if (self.browsing()) " type: search  Up/Down: move  Right: open  Left: back  Enter: use  Esc: cancel" else " type: search   Up/Down: move   Enter: use this   Esc: cancel", width);
         try w.writeAll("\x1b[0m");
     }
 
@@ -717,6 +881,12 @@ pub const App = struct {
         const keys: [2][]const u8 = if (self.editing) .{
             " type the value   Left/Right/Home/End: move   Backspace/Delete: erase   Enter: save   Esc: cancel",
             " Enter: save   Esc: cancel   arrows, Home, End: move   Backspace, Delete",
+        } else if (browses(self.selected().name) != null and !self.adminOnly(self.selected().name)) if (self.user) .{
+            " Up/Down: move   Left/Right: group   Enter: type it   f: browse   r: default   S: system settings (sudo)   q: quit",
+            " Arrows: move  Enter: type it  f: browse  r: default  S: system (sudo)  q: quit",
+        } else .{
+            " Up/Down: move   Left/Right: group   Enter: type it   f: browse   r: default   q: quit",
+            " Arrows: move  Enter: type it  f: browse  r: default  q: quit",
         } else if (self.user) .{
             " Up/Down: move  Left/Right: group  Enter: change  r: default  S: system settings (sudo)  q: quit   grey: administrator only",
             " Arrows: move  Enter: change  r: default  S: system (sudo)  q: quit",
@@ -1155,4 +1325,91 @@ test "leaving the menu looks at the file, and stays while a value in it is bad" 
     try sys.writeFileAtomic(path, "[console]\nscale = 2\n");
     app.handle(.{ .char = 'q' });
     try testing.expect(app.quit);
+}
+
+test "the file browser shows folders and pictures, walks them, and saves the one chosen" {
+    const a = testing.allocator;
+    var nb: [64]u8 = undefined;
+    const root = sys.testPath(&nb, "browse");
+    var b: [8][128]u8 = undefined;
+    const sub = try std.fmt.bufPrintSentinel(&b[0], "{s}/more", .{root}, 0);
+    const hidden = try std.fmt.bufPrintSentinel(&b[1], "{s}/.hidden.png", .{root}, 0);
+    const picture = try std.fmt.bufPrintSentinel(&b[2], "{s}/a.png", .{root}, 0);
+    const text = try std.fmt.bufPrintSentinel(&b[3], "{s}/notes.txt", .{root}, 0);
+    const hostile = try std.fmt.bufPrintSentinel(&b[4], "{s}/\x1b]0;x.png", .{root}, 0);
+    const deep = try std.fmt.bufPrintSentinel(&b[5], "{s}/more/B.JPG", .{root}, 0);
+    const settings = try std.fmt.bufPrintSentinel(&b[6], "{s}/config.toml", .{root}, 0);
+    sys.makeDir(root);
+    sys.makeDir(sub);
+    defer {
+        for ([_][:0]const u8{ hidden, picture, text, hostile, deep, settings }) |p| _ = sys.unlink(p.ptr);
+        _ = std.os.linux.rmdir(sub.ptr);
+        _ = std.os.linux.rmdir(root.ptr);
+    }
+    for ([_][:0]const u8{ hidden, picture, text, hostile }) |p| try sys.writeFileAtomic(p, "x");
+    // The smallest real picture: the setting refuses a file that is none.
+    try sys.writeFileAtomic(deep, @import("imgdecode.zig").test_png);
+
+    var app: App = .{ .allocator = a, .vt = 0, .etc = ini.Document.init(a), .defaults = ini.Document.init(a) };
+    defer app.deinit();
+    @memcpy(app.path_buf[0..settings.len], settings);
+    app.path_len = settings.len;
+    app.picker_kind = .picture;
+    app.picker_open = true;
+    app.showDirectory(root);
+    try testing.expectEqual(@as(usize, 3), app.pickCount());
+    try testing.expectEqualStrings("../", app.pickAt(0).?);
+    try testing.expectEqualStrings("more/", app.pickAt(1).?);
+    try testing.expectEqualStrings("a.png", app.pickAt(2).?);
+    var screen: [8192]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&screen);
+    try app.render(&w, 80, 24);
+    try testing.expect(std.mem.indexOf(u8, w.buffered(), "Choose a picture") != null);
+    try testing.expect(std.mem.indexOf(u8, w.buffered(), "\x1b]0;") == null);
+
+    app.handle(.{ .char = '.' }); // hidden files, when asked for
+    var found = false;
+    for (0..app.pickCount()) |i| {
+        if (std.mem.eql(u8, app.pickAt(i).?, ".hidden.png")) found = true;
+    }
+    try testing.expect(found);
+    app.handle(.backspace);
+    app.pick_row = 1;
+    app.handle(.right);
+    try testing.expectEqualStrings(sub, app.browseDir());
+    app.handle(.left);
+    try testing.expectEqualStrings(root, app.browseDir());
+    app.pick_row = 1;
+    app.handle(.enter);
+    try testing.expectEqualStrings(sub, app.browseDir());
+    try testing.expectEqualStrings("B.JPG", app.pickAt(app.pick_row).?);
+    app.selectName("background-image");
+    app.handle(.enter);
+    try testing.expect(!app.picker_open);
+    var problem: configtool.Problem = .{};
+    var doc = try configtool.loadDoc(a, settings, &problem);
+    defer doc.deinit();
+    try testing.expectEqualStrings(deep, doc.get("console", "background-image").?);
+}
+
+test "f browses only for the settings that name a file or a folder" {
+    const a = testing.allocator;
+    var app: App = .{ .allocator = a, .vt = 0, .etc = ini.Document.init(a), .defaults = ini.Document.init(a) };
+    defer app.deinit();
+    app.selectName("status-left");
+    app.handle(.{ .char = 'f' });
+    try testing.expect(!app.picker_open);
+    app.selectName("screenshot-dir");
+    app.handle(.{ .char = 'f' });
+    try testing.expect(app.picker_open);
+    try testing.expectEqualStrings("./", app.pickAt(0).?);
+    var screen: [16384]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&screen);
+    try app.render(&w, 80, 24);
+    try testing.expect(std.mem.indexOf(u8, w.buffered(), "use this folder") != null);
+    app.handle(.esc);
+    try testing.expect(!app.picker_open);
+    var w2: std.Io.Writer = .fixed(&screen);
+    try app.render(&w2, 80, 24);
+    try testing.expect(std.mem.indexOf(u8, w2.buffered(), "f: browse") != null);
 }
