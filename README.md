@@ -208,6 +208,11 @@ scripts/qemu-console-test/run           # set up if needed, then run every check
 
 ## Roadmap
 
+For 0.5.0:
+
+- **A background picture**: `background-image` (PNG or JPEG) and `background-opacity`, how strongly it
+  shows through the background colour.
+
 Packaging, so that it can be installed without building by hand:
 
 - **AUR** (Arch Linux): a `PKGBUILD` built from the vendored release tarball.
@@ -216,12 +221,12 @@ Packaging, so that it can be installed without building by hand:
 
 ## Not done
 
-See the spec's open questions: image protocols, launching a Wayland session from the console
+See the spec's open questions: launching a Wayland session from the console
 (a required experiment, not a supported workflow) and the stable DKTermCore API.
 
 ## Status
 
-A release candidate (see `CHANGELOG.md`). It has run on real hardware under systemd and dinit; there
+0.4.0 (see `CHANGELOG.md`). It has run on real hardware under systemd and dinit; there
 is also a QEMU test (`scripts/qemu-console-test/run`). To try it on your machine, start with
 `docs/HARDWARE-TESTING.md`.
 

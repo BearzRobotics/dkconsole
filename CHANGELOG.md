@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
+
+Changes since rc3. For everything since 0.3.1, read the three release candidates below too.
 
 - A picture's z-index is honoured: below zero it goes under the text, far below zero also under coloured cell backgrounds, so a program's menus can sit over a picture. Before, every picture covered the text.
 - Dragging works in programs that use the mouse (tmux pane borders and selection, vim): the drag was never reported to them.
