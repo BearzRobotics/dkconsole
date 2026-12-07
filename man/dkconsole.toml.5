@@ -38,7 +38,7 @@ read from it in effect.
 .PP
 Users may set only how the console looks and feels (status bar and clock, colours, cursor, scrollbar,
 padding, font\-size, scale, visual\-bell, blank\-timeout, key repeat, mouse, scrollback\-lines, font,
-fallback\-fonts, mode, display, osc52, screenshot\-dir, background\-image, background\-opacity). Files a user
+fallback\-fonts, mode, display, osc52, screenshot\-dir, background\-image, background\-opacity, bind\-*). Files a user
 names (fonts, a background picture) are read with that user's rights. Settings that choose a program to run
 or a file read with the console's rights
 (login\-program, issue\-file, term, colorterm, fallback, locked, image\-memory, image\-max\-megapixels, log\-level,
@@ -282,6 +282,56 @@ Key repeat on every keyboard: milliseconds before a held key repeats, and repeat
 .br
 false ignores mice and touchpads: no pointer, no selecting, no wheel.
 .TP
+.B bind\-copy
+(default ctrl+shift+c)
+.br
+Copy the selection. The keys of the console are written as modifiers (ctrl, shift, alt, super) and then one key: a to z, 0 to 9, f1 to f12, printscreen, pause, insert, delete, home, end, pageup, pagedown, up, down, left, right, space, enter, tab, escape or backspace. Up to four, separated by commas; none for no key. A key that types needs ctrl, alt or super. A bound key never reaches the program. Letters follow the keyboard layout. Switching tty, Scroll Lock and Ctrl+Alt+Del follow the kernel's keymap and win over these.
+.TP
+.B bind\-paste
+(default ctrl+shift+v, shift+insert)
+.br
+Paste what was copied. See bind\-copy for how keys are written.
+.TP
+.B bind\-copy\-mode
+(default ctrl+shift+space, ctrl+shift+x)
+.br
+Start copy mode. See bind\-copy for how keys are written.
+.TP
+.B bind\-help
+(default shift+f1, ctrl+alt+h)
+.br
+List the keys. See bind\-copy for how keys are written.
+.TP
+.B bind\-blank
+(default shift+f2)
+.br
+Blank the screen at once. See bind\-copy for how keys are written.
+.TP
+.B bind\-screenshot
+(default printscreen, shift+f3)
+.br
+Save a screenshot. See bind\-copy for how keys are written.
+.TP
+.B bind\-scroll\-up
+(default shift+pageup)
+.br
+Scroll back a screen. See bind\-copy for how keys are written.
+.TP
+.B bind\-scroll\-down
+(default shift+pagedown)
+.br
+Scroll forward a screen. See bind\-copy for how keys are written.
+.TP
+.B bind\-scroll\-top
+(default shift+home)
+.br
+Go to the oldest line kept. See bind\-copy for how keys are written.
+.TP
+.B bind\-scroll\-bottom
+(default shift+end)
+.br
+Go to the newest line. See bind\-copy for how keys are written.
+.TP
 .B blank\-timeout
 (default 0)
 .br
@@ -295,7 +345,7 @@ Flash a frame around the screen when a program rings the bell (BEL).
 .B locked
 (default (empty))
 .br
-Every user may keep their own settings in ~/.config/dkconsole/config.toml (same keys, a [console] table and [vt.N] tables); they apply while that user is logged in on a console and are taken off at logout. This file stays the default. A user may set only how the console looks and feels (the status bar and clock, colors, cursor, scrollbar, padding, font\-size, scale, visual\-bell, blank\-timeout, key repeat, mouse, scrollback\-lines, font, fallback\-fonts, mode, display, osc52, screenshot\-dir, background\-image, background\-opacity); never a program to run. `locked` takes settings away from users as well: locked = "status\-bar, blank\-timeout" `dkconsole config tui` run without sudo edits the user's own file.
+Every user may keep their own settings in ~/.config/dkconsole/config.toml (same keys, a [console] table and [vt.N] tables); they apply while that user is logged in on a console and are taken off at logout. This file stays the default. A user may set only how the console looks and feels (the status bar and clock, colors, cursor, scrollbar, padding, font\-size, scale, visual\-bell, blank\-timeout, key repeat, mouse, scrollback\-lines, font, fallback\-fonts, mode, display, osc52, screenshot\-dir, background\-image, background\-opacity, bind\-*); never a program to run. `locked` takes settings away from users as well: locked = "status\-bar, blank\-timeout" `dkconsole config tui` run without sudo edits the user's own file.
 .SH FILES
 .TP
 .I /etc/dkconsole/config.toml

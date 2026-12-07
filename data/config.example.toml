@@ -150,6 +150,24 @@ key-repeat-rate = 0
 mouse = true
 # The keymap is the kernel's: load it with loadkeys or localectl.
 
+# ---- Keys --------------------------------------------------------------------
+# The console's own keys. Write modifiers (ctrl, shift, alt, super) and then one key: a to z,
+# 0 to 9, f1 to f12, printscreen, pause, insert, delete, home, end, pageup, pagedown, up, down,
+# left, right, space, enter, tab, escape, backspace. Up to four, separated by commas; "none" for no
+# key. A key that types needs ctrl, alt or super, so that it cannot be taken from programs by
+# accident. A bound key never reaches the program. Switching tty, Scroll Lock and Ctrl+Alt+Del
+# follow the kernel's keymap instead, and win over these.
+bind-copy = "ctrl+shift+c"
+bind-paste = "ctrl+shift+v, shift+insert"
+bind-copy-mode = "ctrl+shift+space, ctrl+shift+x"
+bind-help = "shift+f1, ctrl+alt+h"
+bind-blank = "shift+f2"
+bind-screenshot = "printscreen, shift+f3"
+bind-scroll-up = "shift+pageup"
+bind-scroll-down = "shift+pagedown"
+bind-scroll-top = "shift+home"
+bind-scroll-bottom = "shift+end"
+
 # ---- Power and bell ----------------------------------------------------------
 # Seconds without input before the screen goes black (0: never). Any key or
 # click wakes it and is not passed on; Shift+F2 blanks at once. The screen is
@@ -165,7 +183,7 @@ visual-bell = false
 # may set only how the console looks and feels (the status bar and clock, colors,
 # cursor, scrollbar, padding, font-size, scale, visual-bell, blank-timeout, key
 # repeat, mouse, scrollback-lines, font, fallback-fonts, mode, display, osc52,
-# screenshot-dir, background-image, background-opacity); never a program to run.
+# screenshot-dir, background-image, background-opacity, bind-*); never a program to run.
 # Files a user names are read with that user's rights. `locked` takes settings
 # away from users as well:
 #   locked = "status-bar, blank-timeout"

@@ -61,6 +61,8 @@ pub const Fields = struct {
     /// 0 is Sunday.
     weekday: u32 = 0,
     style: Style = .{},
+    /// What `{help}` says; the console puts the bound keys here.
+    help: []const u8 = "Shift+F1 or Ctrl+Alt+H: help",
 };
 
 /// The host name goes into `host_buf`; the time is the local time.
@@ -114,7 +116,7 @@ fn expandTo(w: *std.Io.Writer, template: []const u8, f: Fields) !void {
         } else if (std.mem.eql(u8, name, "vt")) {
             try w.print("{d}", .{f.vt});
         } else if (std.mem.eql(u8, name, "help")) {
-            try w.writeAll("Shift+F1 or Ctrl+Alt+H: help");
+            try w.writeAll(f.help);
         } else if (std.mem.eql(u8, name, "date")) {
             try writeDate(w, f);
         } else if (std.mem.eql(u8, name, "time")) {

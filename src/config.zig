@@ -9,6 +9,7 @@ const toml = @import("toml");
 const ini = @import("tomlcfg.zig");
 const drm = @import("drm.zig");
 const terminfo = @import("terminfo.zig");
+const binds = @import("binds.zig");
 
 pub const group = "console";
 
@@ -89,6 +90,17 @@ pub const keys = [_]Key{
     .{ .name = "visual-bell", .kind = .boolean, .default = "false" },
     // Where Print Screen (or Shift+F3) saves a PNG of the screen.
     .{ .name = "screenshot-dir", .kind = .string, .default = "" },
+    // The console's own keys (binds.zig): "ctrl+shift+c", up to four separated by commas, or "none".
+    .{ .name = "bind-copy", .kind = .list, .default = binds.defaults[0] },
+    .{ .name = "bind-paste", .kind = .list, .default = binds.defaults[1] },
+    .{ .name = "bind-copy-mode", .kind = .list, .default = binds.defaults[2] },
+    .{ .name = "bind-help", .kind = .list, .default = binds.defaults[3] },
+    .{ .name = "bind-blank", .kind = .list, .default = binds.defaults[4] },
+    .{ .name = "bind-screenshot", .kind = .list, .default = binds.defaults[5] },
+    .{ .name = "bind-scroll-up", .kind = .list, .default = binds.defaults[6] },
+    .{ .name = "bind-scroll-down", .kind = .list, .default = binds.defaults[7] },
+    .{ .name = "bind-scroll-top", .kind = .list, .default = binds.defaults[8] },
+    .{ .name = "bind-scroll-bottom", .kind = .list, .default = binds.defaults[9] },
     // Settings a user may not change in their own file, separated by commas (see `user_keys`).
     .{ .name = "locked", .kind = .list, .default = "" },
     .{ .name = "image-memory", .kind = .int, .default = "256", .min = 0, .max = 4096 },
@@ -138,6 +150,7 @@ pub fn check(key: *const Key, value: []const u8) ?[]const u8 {
                 while (it.next()) |name| if (find(name) == null) return "expected setting names separated by commas";
             }
             if (std.mem.eql(u8, key.name, "screenshot-dir") and (value.len > 200 or (value.len > 0 and value[0] != '/' and !(value[0] == '~' and (value.len == 1 or value[1] == '/'))))) return "expected an absolute directory path, or one starting with ~/ (empty: your Pictures folder, or your home)";
+            if (std.mem.startsWith(u8, key.name, "bind-")) return binds.why(value);
             if (isColorKey(key.name) and value.len > 0 and parseColor(value) == null) return "expected a colour as #rrggbb";
             if (std.mem.eql(u8, key.name, "palette")) {
                 var n: usize = 0;
@@ -211,7 +224,7 @@ pub const user_keys = [_][]const u8{
     "blank-timeout", "key-repeat-delay", "key-repeat-rate",   "mouse",
     "font",          "fallback-fonts",   "mode",              "display",
     "osc52",         "screenshot-dir",   "background-image",  "background-opacity",
-};
+} ++ binds.setting_names;
 
 /// A path as a shell writes it (`My\ File.jpg`, or in quotes) made plain, in `buf`.
 pub fn unshell(buf: []u8, text: []const u8) []const u8 {
@@ -351,6 +364,7 @@ pub const Settings = struct {
     blank_timeout: u32,
     visual_bell: bool,
     log_level: []const u8,
+    binds: binds.Table,
 
     pub fn resolve(layers: Layers, vt: u32) Settings {
         const L = struct {
@@ -362,7 +376,10 @@ pub const Settings = struct {
             }
         };
         const shared = sharedOptions(L.get(layers, vt, "color-scheme"), L.get(layers, vt, "cursor-style"), L.int(layers, vt, "scrollback-lines"), ini.parseBool(L.get(layers, vt, "osc52")) orelse false);
+        var bound: [binds.setting_names.len][]const u8 = undefined;
+        for (&bound, binds.setting_names) |*b, name| b.* = L.get(layers, vt, name);
         return .{
+            .binds = binds.Table.from(bound),
             .font = L.get(layers, vt, "font"),
             .font_from_user = lookup(layers, vt, find("font").?).source == .user,
             .fallback_from_user = lookup(layers, vt, find("fallback-fonts").?).source == .user,

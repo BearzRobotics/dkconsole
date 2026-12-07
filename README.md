@@ -128,6 +128,23 @@ program is using the mouse. Shift+F1 (or Ctrl+Alt+H) shows a box listing the con
 The kernel console's own keys work as before: Alt+F1 to F12 (or Ctrl+Alt) switch tty, Alt+Left and Right
 go to the previous or next one, Scroll Lock holds the output and Ctrl+Alt+Del reboots.
 
+## Your own keys
+
+The console's keys can be changed in either settings file, or in the menu under Keys:
+
+```toml
+[console]
+bind-paste = "ctrl+shift+v, shift+insert"   # up to four
+bind-copy-mode = "ctrl+alt+space"
+bind-blank = "none"                         # no key
+```
+
+The names are `bind-copy`, `bind-paste`, `bind-copy-mode`, `bind-help`, `bind-blank`,
+`bind-screenshot`, `bind-scroll-up`, `bind-scroll-down`, `bind-scroll-top` and `bind-scroll-bottom`;
+dkconsole.toml(5) lists the keys that can be named. A key that types needs Ctrl, Alt or Super.
+Switching tty, Scroll Lock and Ctrl+Alt+Del follow the kernel's keymap. Edits to a settings file take
+effect when it is saved; there is nothing to reload.
+
 ## Screenshots and pictures
 
 Print Screen (or Shift+F3) saves a PNG of the screen, with the status bar and any pictures, to

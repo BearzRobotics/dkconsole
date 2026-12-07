@@ -14,9 +14,19 @@ pub const Info = struct {
 };
 
 /// The order the menu shows its groups in.
-pub const groups = [_][]const u8{ "Display", "Fonts", "Colors", "Layout", "Status bar", "Terminal", "Input", "Power and bell", "Login", "Logging", "Users" };
+pub const groups = [_][]const u8{ "Display", "Fonts", "Colors", "Layout", "Status bar", "Terminal", "Input", "Keys", "Power and bell", "Login", "Logging", "Users" };
 
 pub const table = [_]Info{
+    .{ .name = "bind-copy", .group = "Keys", .help = "Copy the selection. Such as ctrl+shift+c or shift+f1, commas between several, or none." },
+    .{ .name = "bind-paste", .group = "Keys", .help = "Paste what was copied. Such as ctrl+shift+c or shift+f1, commas between several, or none." },
+    .{ .name = "bind-copy-mode", .group = "Keys", .help = "Select with the keyboard. Such as ctrl+shift+c or shift+f1, commas between several, or none." },
+    .{ .name = "bind-help", .group = "Keys", .help = "List the keys. Such as ctrl+shift+c or shift+f1, commas between several, or none." },
+    .{ .name = "bind-blank", .group = "Keys", .help = "Blank the screen at once. Such as ctrl+shift+c or shift+f1, commas between several, or none." },
+    .{ .name = "bind-screenshot", .group = "Keys", .help = "Save a screenshot. Such as ctrl+shift+c or shift+f1, commas between several, or none." },
+    .{ .name = "bind-scroll-up", .group = "Keys", .help = "Scroll back a screen. Such as ctrl+shift+c or shift+f1, commas between several, or none." },
+    .{ .name = "bind-scroll-down", .group = "Keys", .help = "Scroll forward a screen. Such as ctrl+shift+c or shift+f1, commas between several, or none." },
+    .{ .name = "bind-scroll-top", .group = "Keys", .help = "Go to the oldest line. Such as ctrl+shift+c or shift+f1, commas between several, or none." },
+    .{ .name = "bind-scroll-bottom", .group = "Keys", .help = "Go to the newest line. Such as ctrl+shift+c or shift+f1, commas between several, or none." },
     .{ .name = "mode", .group = "Display", .help = "Display mode, e.g. 1920x1080 or 1920x1080@60. Empty: the display's preferred mode." },
     .{ .name = "display", .group = "Display", .help = "Connector to use, e.g. HDMI-A-1 (see `dkconsole report`). Empty: the first connected one." },
     .{ .name = "scale", .group = "Display", .help = "1, or 2 to double every pixel on very dense screens." },

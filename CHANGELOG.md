@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- **Your own keys:** the `bind-*` settings move or remove the console's keys (copy, paste, copy mode, help, blank, screenshot, scrolling). The help box and `{help}` in the status bar show the keys in force. Letters now follow the keyboard layout in these shortcuts, as they already did in copy mode.
+
 ## 0.5.0
 
 A release from a full bug hunt over the code and its tests. **If you run 0.4.0, upgrade:** a program

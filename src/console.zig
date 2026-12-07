@@ -25,6 +25,7 @@ const imgdecode = @import("imgdecode.zig");
 const png_mod = @import("png.zig");
 const terminfo = @import("terminfo.zig");
 const keycompat = @import("keycompat.zig");
+const binds = @import("binds.zig");
 const status = @import("status.zig");
 const vtmod = @import("vt.zig");
 
@@ -157,24 +158,55 @@ const font_file_max = 32 << 20;
 
 const HelpLine = struct { keys: []const u8, text: []const u8 };
 
-/// The key help: keys on the left, what they do on the right, with room between them.
-const help_lines = [_]HelpLine{
-    .{ .keys = "Shift+PageUp / PageDown", .text = "scroll back and forward" },
-    .{ .keys = "Shift+Home / End", .text = "oldest line / newest line" },
-    .{ .keys = "Drag, left button", .text = "select (copies on release)" },
-    .{ .keys = "Right click / Ctrl+Shift+C", .text = "copy the selection" },
-    .{ .keys = "Ctrl+Shift+V / Shift+Ins", .text = "paste (middle click too)" },
-    .{ .keys = "Ctrl+Shift+Space / X", .text = "copy mode, without a mouse:" },
-    .{ .keys = "", .text = "  arrows move, v or V selects" },
-    .{ .keys = "", .text = "  y copies, Esc leaves" },
-    .{ .keys = "Alt+F1 to F12", .text = "switch tty (Ctrl+Alt+F too)" },
-    .{ .keys = "Alt+Left / Right", .text = "previous / next tty" },
-    .{ .keys = "Scroll Lock / Ctrl+Alt+Del", .text = "hold output / reboot" },
-    .{ .keys = "Shift+F1 / Ctrl+Alt+H", .text = "this help (any key closes)" },
-    .{ .keys = "Shift+F2", .text = "blank the screen (any key wakes)" },
-    .{ .keys = "Print Screen / Shift+F3", .text = "save a screenshot (PNG)" },
-    .{ .keys = "Settings", .text = "dkconsole config tui" },
+/// Columns taken by the keys, and the space after them.
+const help_key_cols = 27;
+const help_gap = 3;
+const max_help_lines = 16;
+
+const Help = struct {
+    lines: [max_help_lines]HelpLine = undefined,
+    len: usize = 0,
+    /// Where the bound keys are written; `lines` point into it.
+    text: [max_help_lines][help_key_cols]u8 = undefined,
+
+    fn add(self: *Help, keys: []const u8, text: []const u8) void {
+        self.lines[self.len] = .{ .keys = keys, .text = text };
+        self.len += 1;
+    }
+
+    /// A line for the keys bound to `actions`; none when nothing is bound to them.
+    fn bound(self: *Help, table: *const binds.Table, actions: []const binds.Action, text: []const u8) bool {
+        const keys = table.describe(&self.text[self.len], actions);
+        if (keys.len == 0) return false;
+        self.add(keys, text);
+        return true;
+    }
+
+    /// The key help: keys on the left, what they do on the right, with room between them.
+    fn fill(self: *Help, table: *const binds.Table) void {
+        self.len = 0;
+        _ = self.bound(table, &.{ .scroll_up, .scroll_down }, "scroll back and forward");
+        _ = self.bound(table, &.{ .scroll_top, .scroll_bottom }, "oldest line / newest line");
+        self.add("Drag, left button", "select (copies on release)");
+        const click = "Right click / ";
+        const copy = table.describe(self.text[self.len][click.len..], &.{.copy});
+        @memcpy(self.text[self.len][0..click.len], click);
+        self.add(self.text[self.len][0..if (copy.len == 0) click.len - 3 else click.len + copy.len], "copy the selection");
+        if (!self.bound(table, &.{.paste}, "paste (middle click too)")) self.add("Middle click", "paste");
+        if (self.bound(table, &.{.copy_mode}, "copy mode, without a mouse:")) {
+            self.add("", "  arrows move, v or V selects");
+            self.add("", "  y copies, Esc leaves");
+        }
+        self.add("Alt+F1 to F12", "switch tty (Ctrl+Alt+F too)");
+        self.add("Alt+Left / Right", "previous / next tty");
+        self.add("Scroll Lock / Ctrl+Alt+Del", "hold output / reboot");
+        _ = self.bound(table, &.{.help}, "this help (any key closes)");
+        _ = self.bound(table, &.{.blank}, "blank the screen (any key wakes)");
+        _ = self.bound(table, &.{.screenshot}, "save a screenshot (PNG)");
+        self.add("Settings", "dkconsole config tui");
+    }
 };
+
 /// Which of the four colors a key combination gets.
 fn helpTint(piece: []const u8) usize {
     if (std.mem.startsWith(u8, piece, "Ctrl+Alt")) return 0;
@@ -205,9 +237,19 @@ fn pickContrast(tint: u32, plain: u32, bg: u32) u32 {
     return if (contrastRatio(tint, bg) >= 4.5) tint else plain;
 }
 
-/// Columns taken by the keys, and the space after them.
-const help_key_cols = 27;
-const help_gap = 3;
+/// What the status bar's `{help}` says: how to open the key help, if any key does.
+fn helpHint(out: []u8, table: *const binds.Table) []const u8 {
+    var w: std.Io.Writer = .fixed(out);
+    for (table.combos(.help), 0..) |_, i| {
+        var one = table.*;
+        one.lists[@backingInt(binds.Action.help)].combos[0] = table.combos(.help)[i];
+        one.lists[@backingInt(binds.Action.help)].len = 1;
+        var piece: [32]u8 = undefined;
+        w.print("{s}{s}", .{ if (i == 0) "" else " or ", one.describe(&piece, &.{.help}) }) catch break;
+    }
+    if (w.end > 0) w.writeAll(": help") catch {};
+    return w.buffered();
+}
 
 /// Shift, Ctrl, Alt, AltGr and Meta, which do not close the help box on their own.
 fn isModifierKey(code: u16) bool {
@@ -1003,7 +1045,9 @@ pub const Console = struct {
     fn drawStatusBar(self: *Console, buf: *const drm.Buffer) void {
         const y = self.bar_y orelse return;
         var host: [65]u8 = undefined;
-        const fields = status.now(&host, self.vt_num, self.statusStyle());
+        var fields = status.now(&host, self.vt_num, self.statusStyle());
+        var hint_buf: [96]u8 = undefined;
+        fields.help = helpHint(&hint_buf, &self.settings.binds);
         var left_buf: [256]u8 = undefined;
         var right_buf: [256]u8 = undefined;
         const left = status.expand(&left_buf, self.settings.status_left, fields);
@@ -2037,13 +2081,14 @@ pub const Console = struct {
             };
             return;
         };
-        // Print Screen, or Shift+F3: a screenshot.
-        if (ev.action == .press and (code == 99 or (code == 61 and ev.shift and !ev.ctrl and !ev.alt)) and self.have_display) {
+        const bound = self.settings.binds.match(code, ev.unshifted, ev.ctrl, ev.shift, ev.alt, ev.super);
+        // These two work over the help box and in copy mode.
+        if (ev.action == .press and bound == .screenshot and self.have_display) {
             self.takeScreenshot();
             dirty.* = true;
             return;
         }
-        if (ev.action == .press and code == 60 and ev.shift and !ev.ctrl and !ev.alt) { // Shift+F2
+        if (ev.action == .press and bound == .blank) {
             self.blanked = true;
             self.markAll();
             dirty.* = true;
@@ -2054,55 +2099,31 @@ pub const Console = struct {
             if (ev.action == .press and !isModifierKey(code)) self.setHelp(false, dirty);
             return;
         }
-        // Ctrl+Shift+Space or Ctrl+Shift+X: keyboard copy mode.
-        if (!self.copy_mode and ev.action == .press and ev.shift and ev.ctrl and !ev.alt and (code == 57 or code == 45)) {
-            self.copyModeStart(dirty);
-            return;
-        }
         if (self.copy_mode) {
             if (ev.action != .release and !isModifierKey(code)) self.copyModeKey(copyCode(code, ev.unshifted), ev.shift, ev.ctrl, dirty);
             return;
         }
-        // Shift+F1, or Ctrl+Alt+H for keyboards where Fn is needed for F1.
-        if (ev.action == .press and ((code == 59 and ev.shift and !ev.ctrl and !ev.alt) or (code == 35 and ev.ctrl and ev.alt and !ev.shift))) {
-            self.setHelp(true, dirty);
-            return;
-        }
-        // Ctrl+Shift+C and Ctrl+Shift+V, as in most terminal emulators.
-        if (ev.shift and ev.ctrl and !ev.alt and (code == 46 or code == 47)) {
-            if (ev.action == .press) {
-                if (code == 46) self.copySelection() else self.pasteText(self.primary.items);
+        // A bound key never reaches the program, its repeats and release included.
+        if (bound) |action| {
+            const press = ev.action == .press;
+            switch (action) {
+                .copy => if (press) self.copySelection(),
+                .paste => if (press) self.pasteText(self.primary.items),
+                .copy_mode => if (press) self.copyModeStart(dirty),
+                .help => if (press) self.setHelp(true, dirty),
+                .scroll_up, .scroll_down, .scroll_top, .scroll_bottom => if (ev.action != .release) {
+                    const page = @as(isize, self.rows) - 1;
+                    self.term.scrollViewport(switch (action) {
+                        .scroll_up => .{ .delta = -page },
+                        .scroll_down => .{ .delta = page },
+                        .scroll_top => .top,
+                        else => .bottom,
+                    });
+                    dirty.* = true;
+                },
+                .screenshot, .blank => {},
             }
             return;
-        }
-        if (ev.action != .release and ev.shift and !ev.ctrl and !ev.alt) {
-            switch (code) {
-                104 => { // Shift+PageUp
-                    self.term.scrollViewport(.{ .delta = -@as(isize, self.rows) + 1 });
-                    dirty.* = true;
-                    return;
-                },
-                109 => { // Shift+PageDown
-                    self.term.scrollViewport(.{ .delta = @as(isize, self.rows) - 1 });
-                    dirty.* = true;
-                    return;
-                },
-                102 => { // Shift+Home: the oldest line kept
-                    self.term.scrollViewport(.top);
-                    dirty.* = true;
-                    return;
-                },
-                107 => { // Shift+End: back to the newest
-                    self.term.scrollViewport(.bottom);
-                    dirty.* = true;
-                    return;
-                },
-                110 => { // Shift+Insert
-                    if (ev.action == .press) self.pasteText(self.primary.items);
-                    return;
-                },
-                else => {},
-            }
         }
         if (!self.login_running) return;
 
@@ -2701,7 +2722,10 @@ pub const Console = struct {
 
     fn drawHelp(self: *Console, buf: *const drm.Buffer) void {
         const w: u32 = @min(self.cols, 2 + help_key_cols + help_gap + 33);
-        const h: u32 = @intCast(help_lines.len + 4);
+        var help: Help = .{};
+        help.fill(&self.settings.binds);
+        const lines = help.lines[0..help.len];
+        const h: u32 = @intCast(lines.len + 4);
         if (w < 40 or self.rows < h) return; // no room: a tiny screen shows nothing rather than a cut-off box
         const fg = render.pack(self.state.colors.foreground);
         const bg = render.mix(render.pack(self.state.colors.background), fg, 40);
@@ -2718,12 +2742,12 @@ pub const Console = struct {
             pickContrast(render.pack(self.state.colors.palette[11]), fg, bg),
             pickContrast(render.pack(self.state.colors.palette[13]), fg, bg),
         };
-        var blanks: [help_lines.len + 2][]const u8 = undefined;
+        var blanks: [max_help_lines + 2][]const u8 = undefined;
         @memset(&blanks, "");
-        self.renderer.drawPanel(buf, self.origin_x, self.origin_y, col, row, w, &blanks, fg, bg);
+        self.renderer.drawPanel(buf, self.origin_x, self.origin_y, col, row, w, blanks[0 .. lines.len + 2], fg, bg);
         const y0 = self.origin_y + (row + 1) * self.renderer.cell_h;
         self.renderer.drawText(buf, self.origin_x, y0, col + 1, w - 2, "dkconsole keys", title_fg, bg);
-        for (help_lines, 0..) |l, i| {
+        for (lines, 0..) |l, i| {
             const y = y0 + @as(u32, @intCast(i + 2)) * self.renderer.cell_h;
             var x: u32 = col + 1;
             var tint: u32 = fg;
@@ -3310,6 +3334,7 @@ fn useShiftCtrlKeymap(c: *Console) !void {
     table.* = @splat(0);
     table[42] = (7 << 8) | 0;
     table[29] = (7 << 8) | 2;
+    table[56] = (7 << 8) | 3;
     table[30] = (11 << 8) | 'a'; // a letter, so that tests can see what is typed
     c.keymap.tables[0] = table;
     c.decoder = kbd.Decoder.init(&c.keymap);
@@ -3596,6 +3621,27 @@ test "the user's layer goes away at logout" {
     try std.testing.expect(!std.mem.eql(u8, c.settings.status_bar, "bottom"));
 }
 
+test "the keys that open the help follow the bindings" {
+    var table = binds.Table.from(binds.defaults);
+    var buf: [96]u8 = undefined;
+    try std.testing.expectEqualStrings("Shift+F1 or Ctrl+Alt+H: help", helpHint(&buf, &table));
+    var moved = binds.defaults;
+    moved[@backingInt(binds.Action.help)] = "none";
+    moved[@backingInt(binds.Action.copy_mode)] = "none";
+    moved[@backingInt(binds.Action.paste)] = "ctrl+alt+v";
+    table = binds.Table.from(moved);
+    try std.testing.expectEqualStrings("", helpHint(&buf, &table));
+    var help: Help = .{};
+    help.fill(&table);
+    var paste = false;
+    for (help.lines[0..help.len]) |l| {
+        try std.testing.expect(std.mem.indexOf(u8, l.text, "copy mode") == null);
+        try std.testing.expect(std.mem.indexOf(u8, l.text, "this help") == null);
+        if (std.mem.eql(u8, l.keys, "Ctrl+Alt+V")) paste = true;
+    }
+    try std.testing.expect(paste);
+}
+
 test "the screenshot directory is the user's home, Pictures, or where they chose" {
     var b: [128]u8 = undefined;
     try std.testing.expectEqualStrings("/var/tmp", screenshotDir(&b, "", null, false).?);
@@ -3817,6 +3863,39 @@ test "right click and Ctrl+Shift+C copy the selection, Ctrl+Shift+V pastes it" {
     c.setPrimary("kept");
     c.handleButton(evdev.BTN_RIGHT, true, &dirty);
     try std.testing.expectEqualStrings("kept", c.primary.items);
+}
+
+test "a rebound key does the console's work, and the old one goes to the program" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    try useShiftCtrlKeymap(c);
+    defer c.keymap.deinit();
+    var moved = binds.defaults;
+    moved[@intFromEnum(binds.Action.paste)] = "ctrl+alt+v";
+    moved[@intFromEnum(binds.Action.help)] = "none";
+    c.settings.binds = binds.Table.from(moved);
+    c.setPrimary("pasted");
+    var pty = try TestPty.init(c);
+    defer pty.deinit();
+    var got: [64]u8 = undefined;
+    var dirty = false;
+    c.handleKey(29, 1, &dirty); // Ctrl
+    c.handleKey(56, 1, &dirty); // Alt
+    c.handleKey(47, 1, &dirty); // V
+    c.handleKey(47, 0, &dirty);
+    c.handleKey(56, 0, &dirty);
+    c.handleKey(29, 0, &dirty);
+    try std.testing.expectEqualStrings("pasted", pty.typed(&got));
+    // Shift+Insert is no longer the console's: the program gets its sequence.
+    c.handleKey(42, 1, &dirty);
+    c.handleKey(110, 1, &dirty);
+    c.handleKey(110, 0, &dirty);
+    try std.testing.expectEqualStrings("\x1b[2;2~", pty.typed(&got));
+    c.handleKey(59, 1, &dirty); // Shift+F1, unbound
+    c.handleKey(59, 0, &dirty);
+    c.handleKey(42, 0, &dirty);
+    try std.testing.expect(!c.help_open);
+    try std.testing.expect(pty.typed(&got).len > 0);
 }
 
 test "programs set the paste buffer only when allowed to" {
