@@ -4,6 +4,7 @@
 //! so setting a value that is already in effect writes nothing.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const termcore = @import("termcore");
 const toml = @import("toml");
 const ini = @import("tomlcfg.zig");
@@ -19,11 +20,12 @@ const out_fd = 1;
 const err_fd = 2;
 
 pub fn etcPath() []const u8 {
-    return sys.env("DKCONSOLE_CONFIG") orelse "/etc/dkconsole/config.toml";
+    // Tests never read this machine's settings.
+    return sys.env("DKCONSOLE_CONFIG") orelse if (builtin.is_test) "/nonexistent/dkconsole/config.toml" else "/etc/dkconsole/config.toml";
 }
 
 pub fn defaultsPath(buf: []u8) []const u8 {
-    const dir = sys.env("DKCONSOLE_DATA_DIR") orelse "/usr/share/dkconsole";
+    const dir = sys.env("DKCONSOLE_DATA_DIR") orelse if (builtin.is_test) "/nonexistent/dkconsole" else "/usr/share/dkconsole";
     return std.fmt.bufPrint(buf, "{s}/config.example.toml", .{dir}) catch "";
 }
 

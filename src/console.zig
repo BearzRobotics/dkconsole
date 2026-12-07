@@ -3586,6 +3586,8 @@ test "the user's layer goes away at logout" {
     c.user_loaded = true;
     c.user_doc_uid = c.session_uid;
     _ = try c.user_doc.set("console", "status-bar", "bottom");
+    c.settings = config.Settings.resolve(.{ .user = &c.user_doc }, 1);
+    try std.testing.expectEqualStrings("bottom", c.settings.status_bar);
     c.loginExited();
     try std.testing.expect(c.session_uid == null);
     try std.testing.expect(c.user_doc.get("console", "status-bar") == null);
