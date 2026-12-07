@@ -134,7 +134,12 @@ pub const Document = struct {
         var full: [3][]const u8 = undefined;
         @memcpy(full[0..base.len], base);
         full[base.len] = key;
-        const v: toml.Value = if (parseBool(value)) |b|
+        // Only a number or switch setting is stored as one: "000000" is a colour and "007" a text.
+        const kind = if (@import("config.zig").find(key)) |k| k.kind else null;
+        const as_written = kind == .string or kind == .list;
+        const v: toml.Value = if (as_written)
+            .{ .string = try d.dupe(value) }
+        else if (parseBool(value)) |b|
             .{ .boolean = b }
         else if (std.fmt.parseInt(i64, value, 10)) |n|
             .{ .integer = n }
@@ -265,4 +270,15 @@ test "the names of tables and settings can be listed" {
     try std.testing.expectEqualStrings("staus-bar", d.keyNames("console")[1]);
     try std.testing.expectEqualStrings("3", d.vtNames()[0]);
     try std.testing.expectEqual(@as(usize, 0), d.keyNames("nothing").len);
+}
+
+test "a text that looks like a number stays text" {
+    var doc = Document.init(std.testing.allocator);
+    defer doc.deinit();
+    for ([_][2][]const u8{ .{ "background", "000000" }, .{ "status-left", "007" }, .{ "status-right", "TRUE" } }) |kv| {
+        _ = try doc.set("console", kv[0], kv[1]);
+        try std.testing.expectEqualStrings(kv[1], doc.get("console", kv[0]).?);
+    }
+    _ = try doc.set("console", "padding", "007");
+    try std.testing.expectEqualStrings("7", doc.get("console", "padding").?);
 }
