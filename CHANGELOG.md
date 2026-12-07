@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `fallback-fonts` is limited to 8 files, each read once: a user's long list could use gigabytes of the console's memory.
 - A user's key repeat no longer stays on the keyboard after logout or on other consoles.
 - Ctrl or Alt still held after switching to a console are known there.
 - Caps Lock uses the keymap's Shift level for letters, as the kernel does.

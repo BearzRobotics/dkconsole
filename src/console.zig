@@ -139,6 +139,8 @@ const session_check_ms = 300;
 
 /// The most pictures drawn in one frame.
 const max_images = 64;
+/// The most files `fallback-fonts` may name.
+const max_fallback_fonts = 8;
 
 const HelpLine = struct { keys: []const u8, text: []const u8 };
 
@@ -811,7 +813,21 @@ pub const Console = struct {
         }
         if (!main_ok) try set.addBuiltin(a, builtin_height orelse if (self.settings.font_size == 0) h / self.settings.scale else self.settings.font_size);
         var it = std.mem.tokenizeAny(u8, self.settings.fallback_fonts, ", ");
-        while (it.next()) |path| _ = self.addFontFile(&set, path, h, self.settings.fallback_from_user);
+        // A user names these, and the memory is the root console's: a few, each once.
+        var taken: usize = 0;
+        while (it.next()) |path| {
+            var earlier = std.mem.tokenizeAny(u8, self.settings.fallback_fonts[0 .. @intFromPtr(path.ptr) - @intFromPtr(self.settings.fallback_fonts.ptr)], ", ");
+            const again = while (earlier.next()) |e| {
+                if (std.mem.eql(u8, e, path)) break true;
+            } else false;
+            if (again) continue;
+            if (taken == max_fallback_fonts) {
+                log.warn("fallback-fonts: only the first {d} are used", .{max_fallback_fonts});
+                break;
+            }
+            taken += 1;
+            _ = self.addFontFile(&set, path, h, self.settings.fallback_from_user);
+        }
         // The built-in fonts of the same size back up a font from disk.
         if (main_ok and set.fonts.items.len > 0) try set.addBuiltin(a, set.fonts.items[0].height);
         if (main_ok and set.fonts.items.len == 0) try set.addBuiltin(a, 16);
@@ -4141,4 +4157,30 @@ test "Shift+F2 stays blank when its keys are let go, and no modifier is stuck or
     c.handleInput(.{ .key = .{ .code = 29, .value = 1 } }, &dirty); // Ctrl wakes it and stays held
     try std.testing.expect(!c.blanked);
     try std.testing.expect(c.decoder.ctrlHeld());
+}
+
+test "the fallback font list is bounded, and a file named twice is read once" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 1024, 768);
+    const path = "/tmp/dkconsole-test-fallback.psf";
+    _ = sys.unlink(path);
+    try sys.writePrivateFile(path, psf.builtin_data[0].data);
+    defer _ = sys.unlink(path);
+    try c.buildLayout();
+    const without = c.fonts.fonts.items.len;
+    c.settings.fallback_fonts = path ++ " " ++ path ++ " " ++ path;
+    try c.buildLayout();
+    try std.testing.expectEqual(without + 1, c.fonts.fonts.items.len);
+    var many: std.ArrayList(u8) = .empty;
+    defer many.deinit(a);
+    for (1..30) |n| {
+        for (0..n) |_| try many.append(a, '/'); // thirty spellings of the same file
+        try many.appendSlice(a, path[1..]);
+        try many.append(a, ' ');
+    }
+    c.settings.fallback_fonts = many.items;
+    try c.buildLayout();
+    try std.testing.expectEqual(without + 8, c.fonts.fonts.items.len);
 }
