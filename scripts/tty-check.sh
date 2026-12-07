@@ -47,9 +47,17 @@ icat=${2:-}
 [ -n "$img" ] || img=$(ls -t "$HOME"/Pictures/*.png 2>/dev/null | head -1)
 if [ -z "$icat" ]; then
     for c in ticat "kitten icat" icat; do
-        command -v "${c%% *}" >/dev/null 2>&1 && { icat=$c; break; }
+        command -v "${c%% *}" >/dev/null 2>&1 || continue
+        # The Sleuth Kit also has an icat, which reads files out of disk images.
+        [ "$c" != icat ] || icat --help 2>&1 | grep -qi 'kitty\|--transmit' || continue
+        icat=$c
+        break
     done
 fi
+# Not every icat can be told to send raw pixels (kitten's cannot).
+raw=
+# shellcheck disable=SC2086
+if [ -n "$icat" ] && $icat --help 2>&1 | grep -q -- '--transmit\b'; then raw=--transmit=raw; fi
 
 step() { printf '\n== %s\n' "$1"; }
 wait_key() { printf '   [Enter to go on] '; read -r _ || true; }
@@ -78,7 +86,7 @@ ask "Is there space at both ends of the status bar (if it is on)?"
 if [ -n "$img" ] && [ -n "$icat" ]; then
     step "4. A picture, sent as raw pixels"
     # shellcheck disable=SC2086
-    $icat --transmit=raw "$img"
+    $icat $raw "$img"
     ask "Is the picture whole and in the right colors?"
 
     step "5. Typing and the cursor over the picture: this writes text on top of it for 8 seconds"
@@ -98,7 +106,7 @@ if [ -n "$img" ] && [ -n "$icat" ]; then
 
     step "8. Five pictures in a row, then idle for 10 seconds (the flicker you saw came after several runs)"
     clear
-    n=0; while [ $n -lt 5 ]; do $icat --transmit=raw "$img"; n=$((n+1)); done
+    n=0; while [ $n -lt 5 ]; do $icat $raw "$img"; n=$((n+1)); done
     printf 'Idle: watch for flashing as the cursor blinks.\n'
     sleep 10
     ask "No flashing or flicker while it idled?"
@@ -108,7 +116,7 @@ if [ -n "$img" ] && [ -n "$icat" ]; then
     n=1; while [ $n -le 30 ]; do printf 'text under the picture, line %s\n' "$n"; n=$((n+1)); done
     printf '\033[H'
     # shellcheck disable=SC2086
-    $icat --transmit=raw "$img"
+    $icat $raw "$img"
     printf '   [Enter to remove the picture] '; read -r _ || true
     $icat --clear 2>/dev/null || printf '\033_Ga=d;\033\\'
     ask "Are the pictures gone, with the 'text under the picture' lines showing where it was?"
@@ -128,8 +136,12 @@ units=${DKCONSOLE_UNIT:-$(systemctl list-units 'dktty*' --state=active --plain -
 unit_args=
 for u in $units; do unit_args="$unit_args -u $u"; done
 unit=${units:-none}
-{ [ -n "$unit_args" ] && journalctl $unit_args --since "-10 min" --no-pager 2>/dev/null | grep -i "picture\|decoder\|kitty\|screenshot\|warn\|error" | tail -15 | cut -c1-220; } \
-    || printf '(no journal access: run `journalctl -u UNIT` yourself, units: %s)\n' "$unit"
+# shellcheck disable=SC2086
+if [ -n "$unit_args" ] && lines=$(journalctl $unit_args --since "-10 min" --no-pager 2>/dev/null); then
+    printf '%s\n' "$lines" | grep -i "picture\|decoder\|kitty\|screenshot\|warn\|error" | tail -15 | cut -c1-220
+else
+    printf '(no journal access: run `journalctl -u UNIT` yourself, units: %s)\n' "$unit"
+fi
 
 step "Your answers"
 cat "$log"

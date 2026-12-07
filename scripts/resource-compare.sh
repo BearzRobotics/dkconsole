@@ -73,7 +73,8 @@ showing
     echo "console: $name"
     echo "date: $(date)"
     echo "kernel: $(uname -r), CPUs: $(grep -c ^processor /proc/cpuinfo)"
-    if [ -n "$dk" ]; then echo "version: $("/proc/$dk/exe" --version 2>/dev/null || dkconsole --version)"; fi
+    # Only the running program can say: another dkconsole on PATH may be a different version.
+    if [ -n "$dk" ]; then echo "version: $("/proc/$dk/exe" --version 2>/dev/null || echo "unknown (run as root to read it)")"; fi
     echo "size (rows cols): $(stty size)"
     echo "idle 20 s: machine CPU $(secs $idle_busy) s, dkconsole CPU $(secs $idle_own) s"
     echo "$RUNS x cat 2 MB: elapsed $load_t s, machine CPU $(secs $load_busy) s, dkconsole CPU $(secs $load_own) s"
