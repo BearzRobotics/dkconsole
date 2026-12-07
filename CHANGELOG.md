@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The menu keeps a long value on its own line.
 - `dkconsole config tui`: press f on `background-image` or `screenshot-dir` to browse for the file or folder. Typing a path still works.
 - Security: in the static binary, a picture that crashed the sandboxed decoder ended the console too (0.4.0 and earlier).
 - Typing repaints the rows that changed, not the whole screen.

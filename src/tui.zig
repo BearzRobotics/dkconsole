@@ -855,10 +855,13 @@ pub const App = struct {
                 try self.renderEdit(w, width -| (name_w + 5));
             } else {
                 const shown_value = if (v.text.len == 0) "(empty)" else v.text;
-                try w.print("{s}", .{shown_value});
                 const mine = if (self.user) v.source == .user else (v.source == .etc or v.source == .vt);
+                const is_locked = self.user and config.isLocked(&self.etc, info.name);
+                const lock_note = "  (locked by the administrator)";
+                const taken = 2 + name_w + (if (mine) @as(usize, 3) else 0) + (if (is_locked) lock_note.len else 0);
+                try oneLine(w, shown_value, width -| taken -| 1);
                 if (mine) try w.writeAll("  *");
-                if (self.user and config.isLocked(&self.etc, info.name)) try w.writeAll("  (locked by the administrator)");
+                if (is_locked) try w.writeAll(lock_note);
             }
             if (sel or grey) try w.writeAll("\x1b[0m");
             try w.writeAll("\x1b[K\r\n");
@@ -898,6 +901,18 @@ pub const App = struct {
         try w.writeAll("\x1b[0m");
     }
 };
+
+/// A value on one line: its end when it is too long (of a path, the file's name says most), and
+/// nothing the terminal would act on.
+fn oneLine(w: *std.Io.Writer, text: []const u8, width: usize) !void {
+    var from: usize = 0;
+    if (text.len > width) {
+        try w.writeAll("..."[0..@min(3, width)]);
+        from = text.len - (width -| 3);
+        while (from < text.len and text[from] & 0xC0 == 0x80) from += 1;
+    }
+    for (text[from..]) |c| try w.writeByte(if (c < 32 or c == 127) '?' else c);
+}
 
 fn padded(w: *std.Io.Writer, text: []const u8, width: usize) !void {
     const n = @min(text.len, width);
@@ -1412,4 +1427,23 @@ test "f browses only for the settings that name a file or a folder" {
     var w2: std.Io.Writer = .fixed(&screen);
     try app.render(&w2, 80, 24);
     try testing.expect(std.mem.indexOf(u8, w2.buffered(), "f: browse") != null);
+}
+
+test "a long or odd value stays on one line in the list" {
+    const a = testing.allocator;
+    var app: App = .{ .allocator = a, .vt = 0, .etc = ini.Document.init(a), .defaults = ini.Document.init(a) };
+    defer app.deinit();
+    _ = try app.etc.set("console", "background-image", "/a" ++ "/x\x1b]0;title\x07/and-a-name-that-goes-on-and-on-and-on-and-on-and-on/last.png");
+    app.selectName("background-image");
+    var screen: [16384]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&screen);
+    try app.render(&w, 80, 24);
+    try testing.expect(std.mem.indexOf(u8, w.buffered(), "\x1b]0;") == null);
+    var lines = std.mem.splitSequence(u8, w.buffered(), "\r\n");
+    while (lines.next()) |line| if (std.mem.indexOf(u8, line, "last.png")) |at| {
+        const from = std.mem.indexOf(u8, line, "background-image").?;
+        try testing.expect(at + "last.png  *".len - from <= 78);
+        return;
+    };
+    return error.NameNotShown;
 }
