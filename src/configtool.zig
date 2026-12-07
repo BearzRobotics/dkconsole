@@ -38,7 +38,8 @@ pub fn userPath(buf: []u8) ?[]const u8 {
 }
 
 /// Why a user may not set `name` in their own file, or null when they may.
-pub fn userRefusal(etc: *const ini.Document, name: []const u8) ?[]const u8 {
+pub fn userRefusal(etc: *const ini.Document, given: []const u8) ?[]const u8 {
+    const name = if (config.find(given)) |k| k.name else given;
     if (!config.userMay(name)) return "users may not set this one; it is for the administrator";
     if (config.isLocked(etc, name)) return "the administrator has locked this setting";
     return null;
@@ -319,13 +320,17 @@ pub fn audit(allocator: std.mem.Allocator, path: []const u8, user: bool, w: *std
     var n: usize = 0;
     // Names that are not settings: a misspelled one is kept in the file and does nothing.
     for (doc.rootNames()) |name| {
-        if (std.mem.eql(u8, name, "console") or std.mem.eql(u8, name, "vt")) continue;
+        if (std.mem.eql(u8, name, "console") or std.mem.eql(u8, name, "vt")) {
+            if (std.mem.eql(u8, name, "vt") or doc.hasGroup(name)) continue;
+        }
         w.print("[{s}]: not a table of settings; they go in [console] or [vt.N]\n", .{name}) catch {};
         n += 1;
     }
     for (doc.vtNames()) |name| {
         const num = std.fmt.parseInt(u32, name, 10) catch 0;
-        if (num >= 1 and num <= 63) continue;
+        // The console reads [vt.2], so [vt.02] is never seen.
+        var digits: [12]u8 = undefined;
+        if (num >= 1 and num <= 63 and std.mem.eql(u8, name, std.fmt.bufPrint(&digits, "{d}", .{num}) catch "")) continue;
         w.print("[vt.{s}]: not a console number (1 to 63)\n", .{name}) catch {};
         n += 1;
     }
@@ -347,22 +352,23 @@ pub fn audit(allocator: std.mem.Allocator, path: []const u8, user: bool, w: *std
     while (vt <= 63) : (vt += 1) {
         const g = groupFor(&gbuf, vt);
         if (!doc.hasGroup(g)) continue;
-        for (&config.keys) |*k| {
-            if (!doc.has(g, k.name)) continue;
-            const text = doc.get(g, k.name) orelse {
-                w.print("[{s}] {s}: not a text, number or on/off value\n", .{ g, k.name }) catch {};
+        for (&config.keys) |*k| for ([_]?[]const u8{ k.name, k.alias }) |maybe| {
+            const written = maybe orelse continue;
+            if (!doc.has(g, written)) continue;
+            const text = doc.get(g, written) orelse {
+                w.print("[{s}] {s}: not a text, number or on/off value\n", .{ g, written }) catch {};
                 n += 1;
                 continue;
             };
             if (deepCheck(allocator, k, text)) |why| {
-                w.print("[{s}] {s} = {s}: {s}\n", .{ g, k.name, text, why }) catch {};
+                w.print("[{s}] {s} = {s}: {s}\n", .{ g, written, text, why }) catch {};
                 n += 1;
             }
             if (user) if (userRefusal(&etc_doc, k.name)) |why| {
-                w.print("[{s}] {s}: ignored, {s}\n", .{ g, k.name, why }) catch {};
+                w.print("[{s}] {s}: ignored, {s}\n", .{ g, written, why }) catch {};
                 n += 1;
             };
-        }
+        };
     }
     return n;
 }
@@ -636,4 +642,20 @@ test "a file name is saved as one the console can use" {
     try std.testing.expectEqualStrings("~/a.png", savedValue(&buf, "background-image", "~/a.png", true));
     try std.testing.expectEqualStrings("no-such-file", savedValue(&buf, "font", "no-such-file", false));
     try std.testing.expectEqualStrings("a b", savedValue(&buf, "status-left", "a b", false));
+}
+
+test "a file broken in these ways is not passed, and an older name is a user's to set" {
+    const a = std.testing.allocator;
+    const path = "/tmp/dkconsole-test-audit-more.toml";
+    var buf: [1024]u8 = undefined;
+    for ([_][]const u8{ "console = 5\n", "[console]\ncolors = \"neon\"\n", "[vt.02]\nfont-size = 16\n" }) |text| {
+        _ = sys.unlink(path);
+        try sys.writePrivateFile(path, text);
+        var w: std.Io.Writer = .fixed(&buf);
+        try std.testing.expect(audit(a, path, false, &w) > 0);
+    }
+    _ = sys.unlink(path);
+    var etc = ini.Document.init(a);
+    defer etc.deinit();
+    try std.testing.expect(userRefusal(&etc, "colors") == null);
 }
