@@ -175,6 +175,14 @@ in `~/.cache/dkconsole-qemu`.
 scripts/qemu-console-test/run           # set up if needed, then run every check
 ```
 
+## Roadmap
+
+Packaging, so that it can be installed without building by hand:
+
+- **AUR** (Arch Linux): a `PKGBUILD` built from the vendored release tarball.
+- **Nix**: a package, and a NixOS module to give VTs to `dkconsole`. The systemd units name
+  `/usr/bin/dkconsole` and the fallback is `/sbin/agetty`; neither path suits NixOS as it is.
+
 ## Not done
 
 See the spec's open questions: image protocols, launching a Wayland session from the console
