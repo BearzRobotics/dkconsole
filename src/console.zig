@@ -33,6 +33,15 @@ extern fn poll(fds: [*]evdev.PollFd, n: c_ulong, timeout: c_int) c_int;
 extern fn clock_gettime(clock: c_int, ts: *Timespec) c_int;
 extern fn inotify_init1(flags: c_int) c_int;
 extern fn inotify_add_watch(fd: c_int, path: [*:0]const u8, mask: u32) c_int;
+extern fn inotify_rm_watch(fd: c_int, wd: c_int) c_int;
+extern fn readlink(path: [*:0]const u8, buf: [*]u8, size: usize) isize;
+
+// IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE: a settings file changing or going.
+const in_file_changes: u32 = 0x8 | 0x40 | 0x80 | 0x200;
+// IN_CREATE | IN_MOVED_TO: a directory appearing.
+const in_appears: u32 = 0x100 | 0x80;
+// IN_MASK_ADD: two watches of one directory must not replace each other's events.
+const in_mask_add: u32 = 0x20000000;
 const Timespec = extern struct { sec: c_long, nsec: c_long };
 
 fn nowSeconds() i64 {
@@ -348,6 +357,12 @@ pub const Console = struct {
     conf_watch: c_int = -1,
     /// The watch is on the parent: the settings directory does not exist yet.
     conf_watch_parent: bool = false,
+    conf_wd: c_int = -1,
+    /// Watches for the session's user, removed when they leave: their directory (or the nearest
+    /// one there is), and where a linked `config.toml` really is.
+    user_wds: [2]c_int = @splat(-1),
+    user_link_name: [256]u8 = undefined,
+    user_link_len: usize = 0,
 
     // kernel interfaces
     vtdev: vtmod.Vt = undefined,
@@ -640,16 +655,71 @@ pub const Console = struct {
         self.user_doc = doc;
     }
 
-    /// Reload when the user's file changes: watch its directory, or the one above while that is missing.
+    /// Reload when the user's file changes: watch its directory, or the nearest one there is while
+    /// that is missing, and where a link leads.
     fn watchUserFile(self: *Console, path: []const u8) void {
         if (self.conf_watch < 0) return;
         var b: [std.fs.max_path_bytes]u8 = undefined;
-        const dir = parentDir(path);
-        const z = sys.pathZ(&b, dir) orelse return;
-        if (inotify_add_watch(self.conf_watch, z.ptr, 0x8 | 0x80) >= 0) return;
+        var dir = parentDir(path);
+        var mask = in_file_changes;
+        for (0..3) |_| {
+            const z = sys.pathZ(&b, dir) orelse break;
+            const wd = inotify_add_watch(self.conf_watch, z.ptr, mask | in_mask_add);
+            if (wd >= 0) {
+                self.user_wds[0] = wd;
+                break;
+            }
+            dir = parentDir(dir);
+            mask = in_appears;
+        }
         var pb: [std.fs.max_path_bytes]u8 = undefined;
-        const pz = sys.pathZ(&pb, parentDir(dir)) orelse return;
-        _ = inotify_add_watch(self.conf_watch, pz.ptr, 0x100 | 0x80);
+        const z = sys.pathZ(&pb, path) orelse return;
+        var target: [std.fs.max_path_bytes]u8 = undefined;
+        const n = readlink(z.ptr, &target, target.len);
+        if (n <= 0) return;
+        const to = target[0..@intCast(n)];
+        var jb: [std.fs.max_path_bytes]u8 = undefined;
+        const full = if (to[0] == '/') to else std.fmt.bufPrint(&jb, "{s}/{s}", .{ parentDir(path), to }) catch return;
+        const name = std.fs.path.basename(full);
+        if (name.len > self.user_link_name.len) return;
+        var db: [std.fs.max_path_bytes]u8 = undefined;
+        const dz = sys.pathZ(&db, parentDir(full)) orelse return;
+        self.user_wds[1] = inotify_add_watch(self.conf_watch, dz.ptr, in_file_changes | in_mask_add);
+        @memcpy(self.user_link_name[0..name.len], name);
+        self.user_link_len = name.len;
+    }
+
+    fn unwatchUser(self: *Console) void {
+        for (&self.user_wds) |*wd| {
+            if (wd.* >= 0 and wd.* != self.conf_wd) _ = inotify_rm_watch(self.conf_watch, wd.*);
+            wd.* = -1;
+        }
+        self.user_link_len = 0;
+    }
+
+    /// Takes the watch events and says whether any is about a settings file or its directory. A
+    /// watched directory can be anything a user links to, and busy.
+    fn settingsFilesChanged(self: *Console) bool {
+        var buf: [4096]u8 align(4) = undefined;
+        var changed = false;
+        const etc = configtool.etcPath();
+        const names = [_][]const u8{ std.fs.path.basename(etc), std.fs.path.basename(parentDir(etc)), "config.toml", "dkconsole", ".config" };
+        while (true) {
+            const n = sys.read(self.conf_watch, &buf, buf.len);
+            if (n <= 0) return changed;
+            var at: usize = 0;
+            while (at + 16 <= @as(usize, @intCast(n))) {
+                const mask = std.mem.readInt(u32, buf[at + 4 ..][0..4], .little);
+                const len = std.mem.readInt(u32, buf[at + 12 ..][0..4], .little);
+                const name = std.mem.sliceTo(buf[at + 16 ..][0..len], 0);
+                at += 16 + len;
+                if (mask & 0x4000 != 0) changed = true; // IN_Q_OVERFLOW: events were lost
+                for (names) |wanted| if (std.mem.eql(u8, name, wanted)) {
+                    changed = true;
+                };
+                if (self.user_link_len > 0 and std.mem.eql(u8, name, self.user_link_name[0..self.user_link_len])) changed = true;
+            }
+        }
     }
 
     /// Who logged in, or null while nobody has. login(1) stays root and runs the shell in a child that
@@ -722,15 +792,15 @@ pub const Console = struct {
         const dir = parentDir(path);
         var b: [std.fs.max_path_bytes]u8 = undefined;
         const z = sys.pathZ(&b, dir) orelse return;
-        // IN_CLOSE_WRITE | IN_MOVED_TO: the tool writes through a rename.
-        if (inotify_add_watch(self.conf_watch, z.ptr, 0x8 | 0x80) >= 0) {
+        self.conf_wd = inotify_add_watch(self.conf_watch, z.ptr, in_file_changes | in_mask_add);
+        if (self.conf_wd >= 0) {
             self.conf_watch_parent = false;
             return;
         }
         var pb: [std.fs.max_path_bytes]u8 = undefined;
         const pz = sys.pathZ(&pb, parentDir(dir)) orelse return;
-        // IN_CREATE | IN_MOVED_TO: the directory appearing.
-        self.conf_watch_parent = inotify_add_watch(self.conf_watch, pz.ptr, 0x100 | 0x80) >= 0;
+        self.conf_wd = inotify_add_watch(self.conf_watch, pz.ptr, in_appears | in_mask_add);
+        self.conf_watch_parent = self.conf_wd >= 0;
         if (!self.conf_watch_parent) log.warn("{s}: cannot watch for changes", .{dir});
     }
 
@@ -1417,6 +1487,7 @@ pub const Console = struct {
         // Back at the prompt: the user's settings go with the user.
         if (self.session_uid != null) {
             self.session_uid = null;
+            self.unwatchUser();
             var changed = false;
             self.reloadConfig(&changed);
         }
@@ -1462,7 +1533,7 @@ pub const Console = struct {
             var dirty = false;
             if (fds[sig_i].revents != 0) self.handleSignals(&dirty);
             if (self.quit) break;
-            if (fds[conf_i].revents != 0) self.reloadConfig(&dirty);
+            if (fds[conf_i].revents != 0 and self.settingsFilesChanged()) self.reloadConfig(&dirty);
             if (fds[pty_i].revents & evdev.POLLOUT != 0 and self.login_running) self.flushInput();
             if (fds[pty_i].revents & ~@as(c_short, evdev.POLLOUT) != 0) self.readPty(&dirty);
             if (fds[drm_i].revents != 0) {
@@ -4203,4 +4274,39 @@ test "the fallback font list is bounded, and a file named twice is read once" {
     c.settings.fallback_fonts = many.items;
     try c.buildLayout();
     try std.testing.expectEqual(without + 8, c.fonts.fonts.items.len);
+}
+
+extern fn mkdir(path: [*:0]const u8, mode: c_uint) c_int;
+extern fn rmdir(path: [*:0]const u8) c_int;
+extern fn symlink(target: [*:0]const u8, link: [*:0]const u8) c_int;
+
+test "only changes to settings files reload, a linked one is followed, and logout ends the watch" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    const dir = "/tmp/dkconsole-test-watch";
+    const real = "/tmp/dkconsole-test-watch-real";
+    const link = dir ++ "/config.toml";
+    for ([_][*:0]const u8{ link, dir ++ "/other", real ++ "/mine.toml" }) |p| _ = sys.unlink(p);
+    _ = mkdir(dir, 0o700);
+    _ = mkdir(real, 0o700);
+    defer {
+        for ([_][*:0]const u8{ link, dir ++ "/other", real ++ "/mine.toml" }) |p| _ = sys.unlink(p);
+        _ = rmdir(dir);
+        _ = rmdir(real);
+    }
+    try sys.writePrivateFile(real ++ "/mine.toml", "[console]\n");
+    try std.testing.expectEqual(@as(c_int, 0), symlink(real ++ "/mine.toml", link));
+    c.conf_watch = inotify_init1(sys.O_CLOEXEC | sys.O_NONBLOCK);
+    defer _ = sys.close(c.conf_watch);
+    c.watchUserFile(link);
+    try sys.writePrivateFile(dir ++ "/other", "x");
+    try std.testing.expect(!c.settingsFilesChanged());
+    _ = sys.unlink(real ++ "/mine.toml"); // deleted where the link leads
+    try std.testing.expect(c.settingsFilesChanged());
+    _ = sys.unlink(link);
+    try std.testing.expect(c.settingsFilesChanged());
+    c.unwatchUser();
+    _ = c.settingsFilesChanged(); // the notice that the watches ended
+    try sys.writePrivateFile(link, "[console]\n");
+    try std.testing.expect(!c.settingsFilesChanged());
 }
