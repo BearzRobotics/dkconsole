@@ -25,6 +25,8 @@ pub const O_RDWR = 2;
 pub const O_CREAT = 0o100;
 pub const O_TRUNC = 0o1000;
 pub const O_NONBLOCK = 0o4000;
+/// Without it a session leader that opens a terminal takes it as its own, and its owner can then signal us.
+pub const O_NOCTTY = 0o400;
 pub const O_CLOEXEC = 0o2000000;
 pub const O_DIRECTORY = 0o200000;
 pub const EINTR = 4;
@@ -62,7 +64,7 @@ pub fn readFile(allocator: std.mem.Allocator, path: []const u8, max: usize) Read
     const z = pathZ(&b, path) orelse return error.Failed;
     // O_NONBLOCK, and only a regular file: opening a FIFO a user left in the way would otherwise
     // hold the whole console until something wrote to it.
-    const fd = open(z.ptr, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    const fd = open(z.ptr, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);
     if (fd < 0) return switch (errno()) {
         2 => error.NotFound,
         EACCES => error.AccessDenied,
@@ -100,7 +102,7 @@ pub fn readFileAs(allocator: std.mem.Allocator, uid: u32, gid: u32, path: []cons
     const old_gid = setfsgid(gid);
     const old_uid = setfsuid(uid);
     // O_NONBLOCK so that a FIFO cannot hold the console; the file type is checked below.
-    const fd = open(z.ptr, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    const fd = open(z.ptr, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);
     const open_errno = errno();
     _ = setfsuid(@intCast(old_uid));
     _ = setfsgid(@intCast(old_gid));
@@ -533,4 +535,35 @@ test "a FIFO in the place of a file is refused at once, not waited on" {
     // Ordinary files, and the files of /proc, still read.
     const v = try readFile(std.testing.allocator, "/proc/version", 4096);
     std.testing.allocator.free(v);
+}
+
+extern "c" fn posix_openpt(flags: c_int) c_int;
+extern "c" fn grantpt(fd: c_int) c_int;
+extern "c" fn unlockpt(fd: c_int) c_int;
+extern "c" fn ptsname_r(fd: c_int, buf: [*]u8, len: usize) c_int;
+extern "c" fn setsid() c_int;
+
+test "reading a file that is a terminal does not make it the process's controlling terminal" {
+    const linux = std.os.linux;
+    const master = posix_openpt(O_RDWR | O_NOCTTY);
+    try std.testing.expect(master >= 0);
+    defer _ = close(master);
+    _ = grantpt(master);
+    _ = unlockpt(master);
+    var name: [64]u8 = @splat(0);
+    try std.testing.expectEqual(@as(c_int, 0), ptsname_r(master, &name, name.len));
+    const slave = std.mem.sliceTo(&name, 0);
+    const uid = std.c.getuid();
+    const gid = std.c.getgid();
+    const pid = linux.fork();
+    if (pid == 0) {
+        // As a service starts: a session leader with no controlling terminal.
+        _ = setsid();
+        if (readFile(std.heap.page_allocator, slave, 16)) |_| {} else |_| {}
+        if (readFileAs(std.heap.page_allocator, uid, gid, slave, 16)) |_| {} else |_| {}
+        linux.exit_group(if (open("/dev/tty", O_RDWR) >= 0) 1 else 0);
+    }
+    var status: i32 = 0;
+    _ = linux.waitpid(@intCast(pid), &status, 0);
+    try std.testing.expectEqual(@as(i32, 0), status);
 }
