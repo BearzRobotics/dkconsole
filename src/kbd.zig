@@ -317,7 +317,8 @@ pub const Decoder = struct {
         _ = self;
         const t = value >> 8;
         if (t == KT_DEAD) {
-            const ret = "`'^~\",";
+            // The kernel's `ret_diacr`: grave, acute, circumflex, tilde, diaeresis, cedilla, macron...
+            const ret = "`'^~\",_U.*=cki#o!?+-)(:n;$@";
             const i = value & 0xff;
             return if (i < ret.len) ret[i] else null;
         }
@@ -327,10 +328,15 @@ pub const Decoder = struct {
 
     fn startDead(self: *Decoder, ev: *Event, diacr: u32) void {
         if (self.dead) |pending| {
-            // Two dead keys in a row type the first one's accent itself.
             self.dead = null;
-            if (pending == diacr) self.emit(ev, @intCast(pending));
-            return;
+            // The same one twice types the accent itself.
+            if (pending == diacr) return self.emit(ev, @intCast(pending));
+            // Another either combines with it, or the first is typed and the second waits.
+            if (self.km.compose(pending, diacr)) |both| {
+                self.dead = both;
+                return;
+            }
+            self.emit(ev, @intCast(pending));
         }
         self.dead = diacr;
     }
@@ -502,4 +508,18 @@ test "ctrl+alt+function switches vt" {
     try testing.expectEqual(@as(?u32, 12), vtSwitch(&f12));
     _ = d.feed(56, 0);
     try testing.expect(vtSwitch(&d.feed(60, 1)) == null);
+}
+
+test "every one of the kernel's dead keys works, and a second does not lose the first" {
+    var km = try testKeymap(testing.allocator);
+    defer km.deinit();
+    km.tables[0].?[39] = K(KT_DEAD, 11); // caron, 'c' to the kernel
+    testing.allocator.free(km.diacr);
+    km.diacr = try testing.allocator.dupe(Diacr, &.{.{ .diacr = 'c', .base = 'e', .result = 0x11B }});
+    var d = Decoder.init(&km);
+    try testing.expectEqualStrings("", typed(&d, 39));
+    try testing.expectEqualStrings("\u{11B}", typed(&d, 18));
+    try testing.expectEqualStrings("", typed(&d, 40)); // acute
+    try testing.expectEqualStrings("'", typed(&d, 41)); // then tilde: the acute is typed
+    try testing.expectEqualStrings("~", typed(&d, 57)); // and the tilde was waiting
 }

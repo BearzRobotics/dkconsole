@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- All of the kernel's dead keys work (macron, caron, ring, ogonek and the rest), and a second dead key no longer drops the first.
 - Shift+F2 stays blank until the next key press (letting its keys go woke the screen), and Shift or Ctrl are no longer stuck or lost on waking.
 - Keymap characters outside Latin-1 (the euro sign, Greek, Cyrillic, Polish and others) can be typed; they typed nothing.
 - Changes to `padding`, `max-columns` and `max-rows` apply at once, and at login and logout.
