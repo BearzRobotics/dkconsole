@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A scroll-bar drag or copy-mode highlight no longer survives a VT switch.
 - A settings reload no longer undoes colours a program set.
 - Input devices numbered 64 and up are opened, and a keyboard plugged in again is not missed.
 - A display device that goes away (a GPU driver replacing simpledrm, a reload) is opened again.

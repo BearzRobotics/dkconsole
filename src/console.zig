@@ -1182,6 +1182,8 @@ pub const Console = struct {
         self.input.closeAll();
         self.decoder.reset();
         self.selecting = false;
+        self.sb_dragging = false;
+        if (self.copy_mode) self.term.screens.active.clearSelection(); // or its highlight stays
         self.copy_mode = false;
         self.cm_marked = false;
         self.dropAnchor();
@@ -1297,6 +1299,7 @@ pub const Console = struct {
         self.hold_until = null;
         if (self.output_held) self.setOutputHeld(false);
         self.selecting = false;
+        self.sb_dragging = false;
         self.copy_mode = false;
         self.cm_marked = false;
         self.anchor = null;
@@ -4351,4 +4354,15 @@ test "colours a program set stay through a reload of the settings" {
     c.reloadConfig(&dirty);
     try std.testing.expectEqual(@as(u8, 255), c.term.colors.background.get().?.r);
     try std.testing.expectEqual(@as(u8, 0), c.term.colors.background.get().?.g);
+}
+
+test "a scroll bar drag does not survive leaving the VT" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    try useShiftCtrlKeymap(c);
+    defer c.keymap.deinit();
+    c.input = evdev.Input.init(c.allocator);
+    c.sb_dragging = true;
+    c.releaseDisplayResources();
+    try std.testing.expect(!c.sb_dragging);
 }
