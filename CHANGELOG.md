@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The cursor no longer disappears on the second half of a wide character, and word movement treats it as one.
 - A scroll-bar drag or copy-mode highlight no longer survives a VT switch.
 - A settings reload no longer undoes colours a program set.
 - Input devices numbered 64 and up are opened, and a keyboard plugged in again is not missed.

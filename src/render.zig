@@ -325,7 +325,8 @@ pub const Renderer = struct {
                 if (pack(colors.bg) != bg_default) fill(buf, cx, py, self.cell_w * wide, self.cell_h, pack(colors.bg));
                 continue;
             }
-            const is_cursor = if (cursor) |c| c.y == y and c.x == x else false;
+            // A cursor on the second half of a wide character is shown on the whole of it.
+            const is_cursor = if (cursor) |c| c.y == y and (c.x == x or (wide == 2 and c.x == x + 1)) else false;
             if (is_cursor and cursor.?.style == .block) {
                 colors.bg = cursor.?.color;
                 colors.fg = state.colors.background;

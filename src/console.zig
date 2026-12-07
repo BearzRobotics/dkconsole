@@ -2157,7 +2157,9 @@ pub const Console = struct {
 
     /// The character at a cell, or a space.
     fn cmChar(self: *Console, x: u16, y: u16) u21 {
-        const pin = self.cmPin(x, y) orelse return ' ';
+        var pin = self.cmPin(x, y) orelse return ' ';
+        // The second half of a wide character belongs to its word.
+        if (x > 0 and pin.rowAndCell().cell.wide == .spacer_tail) pin = self.cmPin(x - 1, y) orelse return ' ';
         const cp = pin.rowAndCell().cell.codepoint();
         return if (cp == 0) ' ' else cp;
     }
@@ -4365,4 +4367,24 @@ test "a scroll bar drag does not survive leaving the VT" {
     c.sb_dragging = true;
     c.releaseDisplayResources();
     try std.testing.expect(!c.sb_dragging);
+}
+
+test "the cursor shows on the second half of a wide character" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 640, 384);
+    try c.buildLayout();
+    c.resizeTerminal();
+    c.stream.nextSlice("\u{4E2D}");
+    try c.state.update(c.allocator, &c.term);
+    const bytes = try c.allocator.alignedAlloc(u8, .fromByteUnits(4096), 640 * 384 * 4);
+    defer c.allocator.free(bytes);
+    @memset(bytes, 0);
+    const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = 640 * 4, .size = bytes.len, .width = 640, .height = 384, .pixels = bytes };
+    c.renderer.drawRow(&buf, 0, 0, &c.state, 0, .{ .x = 1, .y = 0, .style = .block, .color = .{ .r = 1, .g = 2, .b = 3 } });
+    var found = false;
+    for (0..c.renderer.cell_h) |y| for (buf.row(@intCast(y))) |px| {
+        if (px == 0x010203) found = true;
+    };
+    try std.testing.expect(found);
 }
