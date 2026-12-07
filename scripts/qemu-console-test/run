@@ -263,7 +263,9 @@ tests() {
     $TOOLS type 'set -- $(ps | grep "[v]t 2"); kill $1; sleep 0.4; kdmode 2 > /dev/ttyS0\n'
     check "a stopped console exits cleanly"      wait_serial "console 2 exited 0" 30
     check "and leaves its VT in text mode"       wait_serial "KDMODE 2 text" 30
-    settle 3
+    # The next section types at a root shell there: log in on the new console.
+    settle 4; $TOOLS mon "sendkey ctrl-alt-f2"; settle 3; $TOOLS type 'root\n'; settle 5
+    $TOOLS mon "sendkey ctrl-alt-f1"; settle 3
 
     echo "== fallback after repeated crashes"
     $TOOLS mon "sendkey ctrl-alt-f2"; settle 3
