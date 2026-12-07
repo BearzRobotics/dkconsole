@@ -376,6 +376,10 @@ pub const Console = struct {
     frames_drawn: u32 = 0,
     frames_since_ms: i64 = 0,
     flip_pending: bool = false,
+    /// The number of the last flip queued, and when to try again after one was refused.
+    flip_number: u64 = 0,
+    flip_retry_at: ?i64 = null,
+    flip_refusals: u32 = 0,
     damage: [2]Damage = .{ .{}, .{} },
     have_display: bool = false,
     /// The VT is shown and the keyboard read, but taking the display failed:
@@ -1163,6 +1167,7 @@ pub const Console = struct {
     }
 
     fn releaseDisplayResources(self: *Console) void {
+        self.flip_retry_at = null;
         self.freeBuffers();
         self.display_retry_at = null;
         self.have_input = false;
@@ -1543,7 +1548,7 @@ pub const Console = struct {
             if (fds[pty_i].revents & evdev.POLLOUT != 0 and self.login_running) self.flushInput();
             if (fds[pty_i].revents & ~@as(c_short, evdev.POLLOUT) != 0) self.readPty(&dirty);
             if (fds[drm_i].revents != 0) {
-                if (self.dev.?.readEvents() > 0) {
+                if (self.dev.?.readEvents(self.flip_number) > 0) {
                     self.flip_pending = false;
                     self.back ^= 1;
                     dirty = true;
@@ -1571,6 +1576,10 @@ pub const Console = struct {
             if (self.cursor_blink_due(now)) dirty = true;
             if (self.barDue()) dirty = true;
             if (self.powerDue(nowMs())) dirty = true;
+            if (self.flip_retry_at) |at| if (nowMs() >= at) {
+                self.flip_retry_at = null;
+                dirty = true;
+            };
             self.sessionCheck(nowMs(), &dirty);
             if (dirty) self.draw(now);
         }
@@ -1606,7 +1615,7 @@ pub const Console = struct {
             const left = @max(0, t - nowMs());
             ms = if (ms < 0) left else @min(ms, left);
         }
-        for ([_]?i64{ self.session_check_at, self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at }) |deadline| {
+        for ([_]?i64{ self.session_check_at, self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at, self.flip_retry_at }) |deadline| {
             const left = @max(0, (deadline orelse continue) - nowMs());
             ms = if (ms < 0) left else @min(ms, left);
         }
@@ -1829,11 +1838,16 @@ pub const Console = struct {
                 self.frames_since_ms = t;
             }
         }
-        if (self.dev.?.flip(&self.out, buf)) {
+        self.flip_number += 1;
+        if (self.dev.?.flip(&self.out, buf, self.flip_number)) {
             self.flip_pending = true;
+            self.flip_refusals = 0;
         } else {
-            // The flip failed (the display went away?): retry on the next change.
+            // Try again shortly, or the last output stays unseen until something changes; a display
+            // that keeps refusing is left until something does.
             self.markAll();
+            self.flip_refusals +|= 1;
+            if (self.flip_refusals <= 10) self.flip_retry_at = nowMs() + 50;
         }
     }
 

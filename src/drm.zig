@@ -123,6 +123,22 @@ const Version = extern struct {
 const GetCap = extern struct { capability: u64, value: u64 = 0 };
 const Event = extern struct { type: u32, length: u32 };
 
+/// How many of the events in `bytes` say that the flip numbered `wanted` is done. Flips queued before
+/// a VT switch or a mode change report late, and must not pass for the one queued since.
+fn flipsDone(bytes: []const u8, wanted: u64) u32 {
+    var done: u32 = 0;
+    var off: usize = 0;
+    while (off + 8 <= bytes.len) {
+        const kind = std.mem.readInt(u32, bytes[off..][0..4], .little);
+        const length = std.mem.readInt(u32, bytes[off + 4 ..][0..4], .little);
+        if (length < 8 or off + length > bytes.len) break;
+        // A flip event carries the user_data given with the flip right after its header.
+        if (kind == DRM_EVENT_FLIP_COMPLETE and length >= 16 and std.mem.readInt(u64, bytes[off + 8 ..][0..8], .little) == wanted) done += 1;
+        off += length;
+    }
+    return done;
+}
+
 const IOCTL_VERSION = iowr(0x00, Version);
 const IOCTL_GET_CAP = iowr(0x0c, GetCap);
 const IOCTL_SET_MASTER = ioc(IOC_NONE, 0x1e, 0);
@@ -544,26 +560,17 @@ pub const Device = struct {
         if (!call(self.fd, IOCTL_SETCRTC, &crtc)) return error.ModeSetFailed;
     }
 
-    /// Queue a flip to `b`; completion arrives as an event on the fd.
-    pub fn flip(self: *Device, out: *const Output, b: *const Buffer) bool {
-        return call(self.fd, IOCTL_PAGE_FLIP, &PageFlip{ .crtc_id = out.crtc_id, .fb_id = b.fb_id, .flags = DRM_MODE_PAGE_FLIP_EVENT });
+    /// Queue a flip to `b`; completion arrives as an event on the fd, carrying `number`.
+    pub fn flip(self: *Device, out: *const Output, b: *const Buffer, number: u64) bool {
+        return call(self.fd, IOCTL_PAGE_FLIP, &PageFlip{ .crtc_id = out.crtc_id, .fb_id = b.fb_id, .flags = DRM_MODE_PAGE_FLIP_EVENT, .user_data = number });
     }
 
-    /// Read the pending events. Returns how many flips completed.
-    pub fn readEvents(self: *Device) u32 {
+    /// Read the pending events. Returns how many say that flip `wanted` completed.
+    pub fn readEvents(self: *Device, wanted: u64) u32 {
         var buf: [1024]u8 align(8) = undefined;
         const n = sys.read(self.fd, &buf, buf.len);
         if (n <= 0) return 0;
-        var done: u32 = 0;
-        var off: usize = 0;
-        const total: usize = @intCast(n);
-        while (off + @sizeOf(Event) <= total) {
-            const ev: *const Event = @ptrCast(@alignCast(&buf[off]));
-            if (ev.length < @sizeOf(Event)) break;
-            if (ev.type == DRM_EVENT_FLIP_COMPLETE) done += 1;
-            off += ev.length;
-        }
-        return done;
+        return flipsDone(buf[0..@intCast(n)], wanted);
     }
 };
 
@@ -737,4 +744,16 @@ test "connector names follow the kernel's" {
     try testing.expectEqualStrings("eDP-1", connectorName(&b, 14, 1));
     try testing.expectEqualStrings("DP-3", connectorName(&b, 10, 3));
     try testing.expectEqualStrings("Unknown-2", connectorName(&b, 99, 2));
+}
+
+test "only the flip asked about counts as done" {
+    var bytes: [64]u8 = @splat(0);
+    for ([_]u64{ 6, 7 }, 0..) |number, i| {
+        const at = i * 32;
+        std.mem.writeInt(u32, bytes[at..][0..4], DRM_EVENT_FLIP_COMPLETE, .little);
+        std.mem.writeInt(u32, bytes[at + 4 ..][0..4], 32, .little);
+        std.mem.writeInt(u64, bytes[at + 8 ..][0..8], number, .little);
+    }
+    try std.testing.expectEqual(@as(u32, 1), flipsDone(&bytes, 7));
+    try std.testing.expectEqual(@as(u32, 0), flipsDone(bytes[0..32], 7));
 }
