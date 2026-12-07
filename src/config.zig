@@ -32,7 +32,7 @@ pub const color_schemes = termcore.schemes.names;
 pub const keys = [_]Key{
     .{ .name = "font", .kind = .string, .default = "" },
     .{ .name = "fallback-fonts", .kind = .list, .default = "" },
-    .{ .name = "font-size", .kind = .int, .default = "0", .min = 0, .max = 128 },
+    .{ .name = "font-size", .kind = .int, .default = "24", .min = 0, .max = 128 },
     .{ .name = "scale", .kind = .int, .default = "1", .min = 1, .max = 2 },
     // Space around the text, in pixels, and the largest grid to use (0: as large as fits).
     .{ .name = "padding", .kind = .int, .default = "0", .min = 0, .max = 500 },
@@ -48,12 +48,12 @@ pub const keys = [_]Key{
     .{ .name = "colorterm", .kind = .string, .default = "truecolor", .choices = &.{ "truecolor", "24bit", "" } },
     .{ .name = "issue-file", .kind = .string, .default = "/etc/issue" },
     // A line of text at the top or bottom of the screen, outside the terminal's rows.
-    .{ .name = "status-bar", .kind = .string, .default = "off", .choices = &.{ "off", "top", "bottom" } },
+    .{ .name = "status-bar", .kind = .string, .default = "top", .choices = &.{ "off", "top", "bottom" } },
     .{ .name = "status-left", .kind = .string, .default = "{host}  tty{vt}  {help}" },
     .{ .name = "status-right", .kind = .string, .default = "{date}  {time}" },
-    .{ .name = "clock-24h", .kind = .boolean, .default = "true" },
+    .{ .name = "clock-24h", .kind = .boolean, .default = "false" },
     .{ .name = "clock-seconds", .kind = .boolean, .default = "false" },
-    .{ .name = "date-format", .kind = .string, .default = "iso", .choices = &.{ "iso", "us", "eu", "long" } },
+    .{ .name = "date-format", .kind = .string, .default = "us", .choices = &.{ "iso", "us", "eu", "long" } },
     .{ .name = "status-foreground", .kind = .string, .default = "" },
     .{ .name = "status-background", .kind = .string, .default = "" },
     // `color-scheme`, `cursor-style`, `scrollback-lines` and `osc52` are the
@@ -343,7 +343,7 @@ pub const Settings = struct {
             .status_bar = L.get(layers, vt, "status-bar"),
             .status_left = L.get(layers, vt, "status-left"),
             .status_right = L.get(layers, vt, "status-right"),
-            .clock_24h = ini.parseBool(L.get(layers, vt, "clock-24h")) orelse true,
+            .clock_24h = ini.parseBool(L.get(layers, vt, "clock-24h")) orelse false,
             .clock_seconds = ini.parseBool(L.get(layers, vt, "clock-seconds")) orelse false,
             .date_format = L.get(layers, vt, "date-format"),
             .status_foreground = L.get(layers, vt, "status-foreground"),
@@ -557,7 +557,7 @@ test "layout and date settings" {
     const d = Settings.resolve(.{}, 1);
     try testing.expectEqual(@as(u32, 0), d.padding);
     try testing.expectEqual(@as(u32, 0), d.max_columns);
-    try testing.expectEqualStrings("iso", d.date_format);
+    try testing.expectEqualStrings("us", d.date_format);
     try testing.expect(!d.clock_seconds);
     try testing.expect(check(find("max-columns").?, "80") == null);
     try testing.expect(check(find("max-columns").?, "0") == null);
@@ -570,15 +570,16 @@ test "layout and date settings" {
 
 test "status bar settings" {
     const d = Settings.resolve(.{}, 1);
-    try testing.expectEqualStrings("off", d.status_bar);
-    try testing.expect(d.clock_24h);
-    var etc = try ini.Document.parse(testing.allocator, "[console]\nstatus-bar = \"top\"\nclock-24h = false\n[vt.2]\nstatus-bar = \"middle\"\n");
+    try testing.expectEqualStrings("top", d.status_bar);
+    try testing.expect(!d.clock_24h);
+    try testing.expectEqual(@as(u32, 24), d.font_size);
+    var etc = try ini.Document.parse(testing.allocator, "[console]\nstatus-bar = \"bottom\"\nclock-24h = true\n[vt.2]\nstatus-bar = \"middle\"\n");
     defer etc.deinit();
     const s1 = Settings.resolve(.{ .etc = &etc }, 1);
-    try testing.expectEqualStrings("top", s1.status_bar);
-    try testing.expect(!s1.clock_24h);
+    try testing.expectEqualStrings("bottom", s1.status_bar);
+    try testing.expect(s1.clock_24h);
     // A choice that does not exist is skipped, so VT 2 gets the [console] value.
-    try testing.expectEqualStrings("top", Settings.resolve(.{ .etc = &etc }, 2).status_bar);
+    try testing.expectEqualStrings("bottom", Settings.resolve(.{ .etc = &etc }, 2).status_bar);
 }
 
 test "fallback expands the vt number" {

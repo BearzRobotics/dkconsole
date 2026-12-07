@@ -2439,6 +2439,9 @@ fn testConsole(a: std.mem.Allocator) !*Console {
     c.settings = config.Settings.resolve(.{}, 1);
     c.settings.login_program = "/bin/true";
     c.settings.issue_file = "";
+    // The tests' arithmetic is for 8x16 cells and no bar, whatever the shipped defaults are.
+    c.settings.status_bar = "off";
+    c.settings.font_size = 0;
     c.scheme = termcore.schemes.scheme("campbell");
     c.renderer.cell_w = 8;
     c.renderer.cell_h = 16;
@@ -3186,11 +3189,11 @@ test "the user's layer goes away at logout" {
     c.user_doc = @import("tomlcfg.zig").Document.init(a);
     c.user_loaded = true;
     c.user_doc_uid = c.session_uid;
-    _ = try c.user_doc.set("console", "status-bar", "top");
+    _ = try c.user_doc.set("console", "status-bar", "bottom");
     c.loginExited();
     try std.testing.expect(c.session_uid == null);
     try std.testing.expect(c.user_doc.get("console", "status-bar") == null);
-    try std.testing.expect(!std.mem.eql(u8, c.settings.status_bar, "top"));
+    try std.testing.expect(!std.mem.eql(u8, c.settings.status_bar, "bottom"));
 }
 
 test "screenshots go to the user's home, Pictures, or where they chose, and to /var/tmp with nobody in" {

@@ -22,7 +22,7 @@ fallback-fonts = ""
 # keeping at least 80x24 characters. A PSF font (the ones in /usr/share/consolefonts) has a
 # fixed size of its own, so font-size does not change it: choose another font file for
 # another size (CyrSlav-Terminus20x10 is 20 pixels high, for example).
-font-size = 0
+font-size = 24
 # 1, or 2 to double every pixel on very dense screens.
 scale = 1
 # Display mode, WIDTHxHEIGHT or WIDTHxHEIGHT@HZ, for example "1920x1080". Empty,
@@ -50,19 +50,19 @@ colorterm = "truecolor"
 # rows (programs see one row fewer): off, top or bottom. It follows the terminal's
 # colours, swapped, and is redrawn once a minute, only while its VT is on screen;
 # off, the console never wakes for it.
-status-bar = "off"
+status-bar = "top"
 # What the bar shows at its left and right ends. {host} is the host name, {vt}
-# the VT number, {date} is YYYY-MM-DD and {time} is HH:MM (see clock-24h), and {help} is a reminder of the help key, Shift+F1. Anything
+# the VT number, {date} follows date-format, {time} is HH:MM (see clock-24h), and {help} is a reminder of the help key, Shift+F1. Anything
 # else is shown as written; each is cut off at 200 bytes.
 status-left = "{host}  tty{vt}  {help}"
 status-right = "{date}  {time}"
-# {time} on a 24-hour clock, or false for 12-hour with AM/PM.
-clock-24h = true
+# {time} on a 24-hour clock (true), or 12-hour with AM/PM (false).
+clock-24h = false
 # Show seconds in {time}. The bar then wakes once a second, not once a minute.
 clock-seconds = false
 # How {date} is written: iso (2026-12-05), us (12/05/2026), eu (05/12/2026) or
 # long (Sat 5 Dec 2026). The time zone is the system's (/etc/localtime or TZ).
-date-format = "iso"
+date-format = "us"
 # The bar's colours, "#rrggbb"; empty: the terminal's colours, swapped.
 status-foreground = ""
 status-background = ""

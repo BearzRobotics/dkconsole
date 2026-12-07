@@ -72,7 +72,7 @@ Path to a font file: a PSF font (PSF1 or PSF2, plain or gzipped as .psf.gz) or a
 Font files (PSF or TrueType), separated by commas or spaces, for characters the main font lacks.
 .TP
 .B font\-size
-(default 0)
+(default 24)
 .br
 Height of a character cell in pixels. The built\-in font comes in 16, 24, 32 and 64; a TrueType font takes any size. 0 chooses from the screen's physical size, keeping at least 80x24 characters. A PSF font (the ones in /usr/share/consolefonts) has a fixed size of its own, so font\-size does not change it: choose another font file for another size (CyrSlav\-Terminus20x10 is 20 pixels high, for example).
 .TP
@@ -107,24 +107,24 @@ TERM for the login: the terminfo entry programs read this console's capabilities
 COLORTERM for the login: "truecolor" or "24bit" tell programs they may send 24\-bit colours; "" leaves the variable unset. It reaches the shell through login\-preserve\-env below.
 .TP
 .B status\-bar
-(default off)
+(default top)
 .br
 A line of text on the top or bottom row of the screen, outside the terminal's rows (programs see one row fewer): off, top or bottom. It follows the terminal's colours, swapped, and is redrawn once a minute, only while its VT is on screen; off, the console never wakes for it.
 .TP
 .B status\-left
 (default {host}  tty{vt}  {help})
 .br
-What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} is YYYY\-MM\-DD and {time} is HH:MM (see clock\-24h), and {help} is a reminder of the help key, Shift+F1. Anything else is shown as written; each is cut off at 200 bytes.
+What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} follows date\-format, {time} is HH:MM (see clock\-24h), and {help} is a reminder of the help key, Shift+F1. Anything else is shown as written; each is cut off at 200 bytes.
 .TP
 .B status\-right
 (default {date}  {time})
 .br
-What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} is YYYY\-MM\-DD and {time} is HH:MM (see clock\-24h), and {help} is a reminder of the help key, Shift+F1. Anything else is shown as written; each is cut off at 200 bytes.
+What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} follows date\-format, {time} is HH:MM (see clock\-24h), and {help} is a reminder of the help key, Shift+F1. Anything else is shown as written; each is cut off at 200 bytes.
 .TP
 .B clock\-24h
-(default true)
+(default false)
 .br
-{time} on a 24\-hour clock, or false for 12\-hour with AM/PM.
+{time} on a 24\-hour clock (true), or 12\-hour with AM/PM (false).
 .TP
 .B clock\-seconds
 (default false)
@@ -132,7 +132,7 @@ What the bar shows at its left and right ends. {host} is the host name, {vt} the
 Show seconds in {time}. The bar then wakes once a second, not once a minute.
 .TP
 .B date\-format
-(default iso)
+(default us)
 .br
 How {date} is written: iso (2026\-12\-05), us (12/05/2026), eu (05/12/2026) or long (Sat 5 Dec 2026). The time zone is the system's (/etc/localtime or TZ).
 .TP

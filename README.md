@@ -46,7 +46,7 @@ meaning of every key are in `data/config.example.toml` (installed to
 `share/dkconsole/config.example.toml`). Changes apply to running consoles at once, except
 `fallback`, which is read when a console starts. The ones people reach for first: `font`/`font-size`/`scale`, `mode` (a display
 resolution such as `1920x1080@60`), `display` (which connector), `issue-file` and `login-program`.
-`font-size` sets the cell height for the built-in font and for TrueType fonts; a PSF font (`/usr/share/consolefonts`) has
+The default is the built-in Spleen font at 24 pixels. `font-size` sets the cell height for the built-in font and for TrueType fonts; a PSF font (`/usr/share/consolefonts`) has
 a fixed size of its own and ignores it, so pick another font file for another size.
 
 ```
@@ -136,10 +136,10 @@ a while, so a program cannot keep the console busy with them.
 
 ## Status bar
 
-`status-bar = "top"` or `"bottom"` reserves one row for a line of text: host and VT on the left,
-date and time on the right by default (`status-left`, `status-right`, `clock-24h`). The terminal
+The status bar is on by default, at the top, with a 12-hour clock and US dates. `status-bar = "top"` or `"bottom"` reserves one row for a line of text: host and VT on the left,
+date and time on the right by default (`status-left`, `status-right`, `clock-24h`, `date-format`). The terminal
 and the login's window size are one row smaller, so programs never write under it. It costs
-one wake-up a minute while its VT is on screen, and nothing otherwise. The default is off.
+one wake-up a minute while its VT is on screen, and nothing otherwise. `status-bar = "off"` removes it.
 
 ## Diagnostics
 
