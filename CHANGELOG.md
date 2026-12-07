@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A joined emoji (a program that turns on grapheme clustering, mode 2027) draws its first picture instead of all of them on top of each other.
+- The key help says how to use copy mode.
 - A crash while the console reads its settings now counts towards the fallback. Before, it was never recorded, so the service manager gave up and the VT had no login.
 - **New defaults:** the status bar is on, at the top, with a 12-hour clock and US dates, and the automatic font size is never below 24 pixels unless the screen is too small for 80x24. To get the old behaviour: `status-bar = "off"`, `clock-24h = true`, `date-format = "iso"`, `font-size = 16` (or the size you had).
 - **Copy without a mouse:** Ctrl+Shift+Space or Ctrl+Shift+X opens a keyboard copy mode (move with arrows or `hjkl`, `v`/`V` to select, Enter or `y` to copy, Esc to leave).

@@ -23,6 +23,15 @@ pub const Cursor = struct {
     color: Rgb,
 };
 
+/// The codepoints of a cell's cluster to draw over its first one. A joiner or a skin tone starts
+/// another whole picture, which these fonts cannot combine: only what comes before it is drawn.
+fn overlaid(rest: []const u21) []const u21 {
+    for (rest, 0..) |cp, i| {
+        if (cp == 0x200D or (cp >= 0x1F3FB and cp <= 0x1F3FF)) return rest[0..i];
+    }
+    return rest;
+}
+
 pub const Renderer = struct {
     /// PSF fonts: the main font first unless `main_face`, then fallbacks.
     fonts: []const *const psf.Font,
@@ -281,7 +290,7 @@ pub const Renderer = struct {
             const cx = origin_x + @as(u32, @intCast(x)) * self.cell_w;
             self.drawCell(buf, cx, py, cellCodepoint(raw), wide, pack(colors.fg), pack(colors.bg), style.flags);
             if (raw.content_tag == .codepoint_grapheme and !style.flags.invisible) {
-                for (graphemes[x]) |mark| self.drawMark(buf, cx, py, mark, wide, pack(colors.fg), style.flags.bold);
+                for (overlaid(graphemes[x])) |mark| self.drawMark(buf, cx, py, mark, wide, pack(colors.fg), style.flags.bold);
             }
             if (is_cursor) {
                 const cc = pack(cursor.?.color);
@@ -702,4 +711,10 @@ test "a combining mark is drawn over its letter" {
         count.* = r.cell_w * r.cell_h - countPixels(&buf, 0, 0, r.cell_w, r.cell_h, bg);
     }
     try testing.expect(pixels[1] > pixels[0] + 3);
+}
+
+test "a joined emoji draws its first picture only, accents are kept" {
+    try std.testing.expectEqual(@as(usize, 0), overlaid(&.{ 0x200D, 0x1F469 }).len);
+    try std.testing.expectEqual(@as(usize, 0), overlaid(&.{0x1F3FD}).len);
+    try std.testing.expectEqual(@as(usize, 2), overlaid(&.{ 0x301, 0x308 }).len);
 }
