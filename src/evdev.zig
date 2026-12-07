@@ -38,6 +38,7 @@ const KEY_MAX = 0x2ff;
 
 const EVIOCGREP: c_ulong = 0x80084503;
 const EVIOCSREP: c_ulong = 0x40084503;
+const EVIOCGVERSION: c_ulong = 0x80044501;
 const EVIOCGKEY: c_ulong = 0x80204518; // 32 bytes: the codes a keymap can hold
 pub const BTN_LEFT = 0x110;
 pub const BTN_RIGHT = 0x111;
@@ -157,8 +158,31 @@ pub const Input = struct {
             self.watch_fd = inotify_init1(sys.O_CLOEXEC | sys.O_NONBLOCK);
             if (self.watch_fd >= 0) _ = inotify_add_watch(self.watch_fd, "/dev/input", 0x100); // IN_CREATE
         }
-        var n: u32 = 0;
-        while (n < 64) : (n += 1) self.tryOpen(n);
+        self.scan();
+    }
+
+    /// The number of an `eventN` node, or null for anything else in /dev/input.
+    fn eventNumber(name: []const u8) ?u32 {
+        if (!std.mem.startsWith(u8, name, "event")) return null;
+        return std.fmt.parseInt(u32, name["event".len..], 10) catch null;
+    }
+
+    /// Drops the devices that have gone, then opens every node not yet open. In this order: a keyboard
+    /// plugged in again can get the number the old one still holds.
+    fn scan(self: *Input) void {
+        var i: usize = 0;
+        while (i < self.devices.items.len) {
+            var version: c_int = 0;
+            if (sys.ioctl(self.devices.items[i].fd, EVIOCGVERSION, &version) < 0 and sys.errno() == 19) { // ENODEV
+                _ = sys.close(self.devices.items[i].fd);
+                _ = self.devices.swapRemove(i);
+            } else i += 1;
+        }
+        const dir = std.c.opendir("/dev/input") orelse return;
+        defer _ = std.c.closedir(dir);
+        while (std.c.readdir(dir)) |entry| {
+            if (eventNumber(std.mem.sliceTo(&entry.name, 0))) |n| self.tryOpen(n);
+        }
     }
 
     /// Calls `down` for each key now held on a keyboard.
@@ -428,8 +452,7 @@ pub const Input = struct {
         }
         // devtmpfs may still be setting the node up; scanning again is cheap
         // and ignores devices that are already open.
-        var n: u32 = 0;
-        while (n < 64) : (n += 1) self.tryOpen(n);
+        self.scan();
     }
 };
 
@@ -547,4 +570,11 @@ test "key repeat goes back to what the keyboard had when no setting asks for ano
     try std.testing.expectEqual([2]c_uint{ 600, 50 }, Input.repeatFor(was, 600, 20));
     try std.testing.expectEqual([2]c_uint{ 1, 33 }, Input.repeatFor(was, 1, 0));
     try std.testing.expectEqual(was, Input.repeatFor(was, 0, 0));
+}
+
+test "every event node is found by its name, whatever its number" {
+    try std.testing.expectEqual(@as(?u32, 0), Input.eventNumber("event0"));
+    try std.testing.expectEqual(@as(?u32, 71), Input.eventNumber("event71"));
+    try std.testing.expectEqual(@as(?u32, null), Input.eventNumber("mouse0"));
+    try std.testing.expectEqual(@as(?u32, null), Input.eventNumber("by-id"));
 }
