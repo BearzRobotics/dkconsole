@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `locked` works with a setting's older name (`colors`) and in a `[vt.N]` table.
 - A picture is never decoded inside the console process, even when no helper can be started.
 - Control characters from settings values and file names are no longer written to the log or shown by `report`.
 - `fallback-fonts` is limited to 8 files, each read once: a user's long list could use gigabytes of the console's memory.

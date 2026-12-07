@@ -241,10 +241,19 @@ pub fn userMay(name: []const u8) bool {
 
 /// Whether the administrator's `locked` list (in /etc) keeps users from setting `name`.
 pub fn isLocked(etc: ?*const ini.Document, name: []const u8) bool {
+    return isLockedIn(etc, group, name);
+}
+
+/// A `locked` list may use a setting's older name.
+fn isLockedIn(etc: ?*const ini.Document, table: []const u8, name: []const u8) bool {
     const d = etc orelse return false;
-    const list = d.get(group, "locked") orelse return false;
+    const list = d.get(table, "locked") orelse return false;
+    const wanted = if (find(name)) |k| k.name else name;
     var it = std.mem.tokenizeAny(u8, list, ", ");
-    while (it.next()) |l| if (std.mem.eql(u8, l, name)) return true;
+    while (it.next()) |l| {
+        const locked = if (find(l)) |k| k.name else l;
+        if (std.mem.eql(u8, locked, wanted)) return true;
+    }
     return false;
 }
 
@@ -255,7 +264,7 @@ pub fn isLocked(etc: ?*const ini.Document, name: []const u8) bool {
 pub fn lookup(layers: Layers, vt: u32, key: *const Key) Value {
     var gbuf: [24]u8 = undefined;
     const vt_group = std.fmt.bufPrint(&gbuf, "vt:{d}", .{vt}) catch "";
-    if (layers.user) |u| if (userMay(key.name) and !isLocked(layers.etc, key.name)) {
+    if (layers.user) |u| if (userMay(key.name) and !isLocked(layers.etc, key.name) and !isLockedIn(layers.etc, vt_group, key.name)) {
         if (vt != 0) if (valid(u, vt_group, key)) |v| return .{ .text = v, .source = .user };
         if (valid(u, group, key)) |v| return .{ .text = v, .source = .user };
     };
@@ -643,4 +652,17 @@ test "the older name colors still works, and color-scheme beats it" {
     try testing.expectEqualStrings("one-half-dark", Settings.resolve(.{ .etc = &both }, 1).color_scheme);
     try testing.expectEqualStrings("solarized-light", Settings.resolve(.{ .etc = &both }, 2).color_scheme);
     try testing.expectEqualStrings("color-scheme", find("colors").?.name);
+}
+
+test "a lock list works by either name, and for one console" {
+    var etc = try @import("tomlcfg.zig").Document.parse(std.testing.allocator, "[console]\nlocked = \"colors\"\n[vt.2]\nlocked = \"status-bar\"\n");
+    defer etc.deinit();
+    var user = try @import("tomlcfg.zig").Document.parse(std.testing.allocator, "[console]\ncolor-scheme = \"solarized-light\"\nstatus-bar = \"off\"\n");
+    defer user.deinit();
+    try std.testing.expect(isLocked(&etc, "color-scheme"));
+    const one = Settings.resolve(.{ .user = &user, .etc = &etc }, 1);
+    try std.testing.expect(!std.mem.eql(u8, one.color_scheme, "solarized-light"));
+    try std.testing.expectEqualStrings("off", one.status_bar);
+    const two = Settings.resolve(.{ .user = &user, .etc = &etc }, 2);
+    try std.testing.expect(!std.mem.eql(u8, two.status_bar, "off"));
 }
