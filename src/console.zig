@@ -132,6 +132,8 @@ const screenshot_gap_ms = 1000;
 
 /// A user's settings file is read up to this size.
 const user_config_max = 64 * 1024;
+/// The largest `background-image` file read.
+const background_file_max = 32 << 20;
 /// How long after the login prints something to look at who it belongs to.
 const session_check_ms = 300;
 
@@ -394,6 +396,10 @@ pub const Console = struct {
     help_open: bool = false,
     /// Pictures were drawn last time, so the rows under them must be drawn again when they go.
     images_shown: bool = false,
+    /// The picture behind the text, and what it was made from (see `updateBackdrop`).
+    backdrop: []u32 = &.{},
+    backdrop_made: u64 = 0,
+    backdrop_color: u32 = 0,
     /// The pointer was over a margin, which only a full redraw repaints.
     pointer_in_margin: bool = false,
     image_gen: u64 = 0,
@@ -1660,10 +1666,12 @@ pub const Console = struct {
             dm.bar = false;
             @memset(dm.rows.items, false);
         } else if (dm.full) {
+            self.useBackdrop(buf);
             self.renderer.drawMargins(buf, self.origin_y, self.rows, render.pack(self.state.colors.background));
             self.paintGrid(buf, cursor, null);
         } else {
             // A row redrawn from its cells loses the picture under it: paint it again, in that row only.
+            self.useBackdrop(buf);
             for (dm.rows.items, 0..) |d, y| {
                 if (d and y < self.state.rows) self.paintGrid(buf, cursor, y);
             }
@@ -2165,10 +2173,75 @@ pub const Console = struct {
 
     /// Pictures the terminal was asked to show (the kitty graphics protocol: `icat`, `kitten icat`),
     /// above the text, in the order of their z-index. The grid's pixel rectangle clips them.
+    /// Makes the screen-sized copy of `background-image` when the setting, who set it, the screen or
+    /// the background colour has changed. A file that cannot be used is tried once, then left.
+    fn updateBackdrop(self: *Console) void {
+        const path = self.settings.background_image;
+        const w = self.out.width();
+        const h = self.out.height();
+        const color = render.pack(termcore.glue.rgb(self.scheme.background));
+        var made: u64 = 0;
+        if (path.len > 0 and w > 0 and h > 0) {
+            var hash = std.hash.Wyhash.init(0);
+            hash.update(path);
+            const uid: i64 = if (self.settings.background_from_user) self.session_uid orelse -1 else -1;
+            hash.update(std.mem.asBytes(&[_]i64{ uid, w, h, color, self.settings.background_opacity }));
+            made = hash.final() | 1;
+        }
+        if (made == self.backdrop_made) return;
+        self.dropBackdrop();
+        self.backdrop_made = made;
+        if (made == 0) return;
+        self.backdrop_color = color;
+        const began = nowMs();
+        self.makeBackdrop(path, w, h) catch |e| {
+            log.warn("background-image {s}: not used ({s})", .{ path, @errorName(e) });
+            return;
+        };
+        log.info("background-image {s}: ready after {d} ms", .{ path, nowMs() - began });
+    }
+
+    fn makeBackdrop(self: *Console, path: []const u8, w: u32, h: u32) !void {
+        const a = self.allocator;
+        var uid: u32 = 0;
+        var gid: u32 = 0;
+        var home: []const u8 = "";
+        // A picture the user named is read with their rights, not root's.
+        if (self.settings.background_from_user) if (self.session_uid) |u| {
+            const pw = std.c.getpwuid(u) orelse return error.UnknownUser;
+            uid = u;
+            gid = pw.gid;
+            if (pw.dir) |dir| home = std.mem.span(dir);
+        };
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        const full = if (home.len > 0 and std.mem.startsWith(u8, path, "~/")) try std.fmt.bufPrint(&pb, "{s}/{s}", .{ home, path[2..] }) else path;
+        const bytes = try sys.readFileAs(a, uid, gid, full, background_file_max);
+        defer a.free(bytes);
+        const img = try imgdecode.decodeConfigured(a, bytes);
+        defer img.deinit(a);
+        self.backdrop = try a.alloc(u32, @as(usize, w) * h);
+        render.coverBackdrop(self.backdrop, w, h, img.rgba, img.width, img.height, self.backdrop_color, self.settings.background_opacity);
+    }
+
+    fn dropBackdrop(self: *Console) void {
+        self.allocator.free(self.backdrop);
+        self.backdrop = &.{};
+        self.renderer.backdrop = null;
+    }
+
+    /// Whether this frame has the picture behind it. A program that changes the background colour
+    /// gets the plain colour it asked for.
+    fn useBackdrop(self: *Console, buf: *const drm.Buffer) void {
+        self.updateBackdrop();
+        const fits = self.backdrop.len == @as(usize, buf.width) * buf.height and render.pack(self.state.colors.background) == self.backdrop_color;
+        self.renderer.backdrop = if (fits) self.backdrop else null;
+    }
+
     /// The cells and the pictures, for the whole grid or one row of it. A picture with a negative
     /// z-index goes under the text, one far below zero also under cells with a background of their own.
     fn paintGrid(self: *Console, buf: *const drm.Buffer, cursor: ?render.Cursor, only_row: ?usize) void {
-        var under = false;
+        // A background picture is a layer under the cells too.
+        var under = self.renderer.backdrop != null;
         var it = self.state.imagePlacementIterator();
         while (it.next()) |p| {
             if (p.layer != .above_text) under = true;
@@ -2239,6 +2312,7 @@ pub const Console = struct {
     /// Everything on the screen but the pointer and the overlays: the margins, the cells, pictures, the
     /// status bar and the scroll bar.
     fn paintScene(self: *Console, buf: *const drm.Buffer) void {
+        self.useBackdrop(buf);
         self.renderer.drawMargins(buf, self.origin_y, self.rows, render.pack(self.state.colors.background));
         const cursor = self.cursorToDraw();
         self.paintGrid(buf, cursor, null);
@@ -2493,6 +2567,7 @@ fn testConsole(a: std.mem.Allocator) !*Console {
 
 fn destroyTestConsole(c: *Console) void {
     const a = c.allocator;
+    c.dropBackdrop();
     c.pty.deinit();
     c.outbox.deinit(a);
     c.primary.deinit(a);
@@ -3698,4 +3773,49 @@ test "kitty graphics: the z-index puts a picture over the text, under it, or und
         try std.testing.expectEqual(case.text, row[c.origin_x + 4] & 0xFFFFFF);
         try std.testing.expectEqual(case.coloured, row[c.origin_x + 12] & 0xFFFFFF);
     }
+}
+
+test "background-image shows behind the text and not behind coloured cells" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 640, 400);
+    try c.buildLayout();
+    c.resizeTerminal();
+    const png = try @import("png.zig").encodeRgb(a, 1, 1, &.{ 0, 0, 255 });
+    defer a.free(png);
+    const path = "/tmp/dkconsole-test-background.png";
+    try sys.writeFileAtomic(path, png);
+    defer _ = std.c.unlink(path);
+
+    const bytes = try a.alignedAlloc(u8, .fromByteUnits(4096), 640 * 400 * 4);
+    defer a.free(bytes);
+    const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = 640 * 4, .size = bytes.len, .width = 640, .height = 400, .pixels = bytes };
+    // Nothing, a full block of white text, a cell with a red background.
+    c.stream.nextSlice("\x1b[?25l \x1b[38;2;255;255;255m\u{2588}\x1b[48;2;255;0;0m \x1b[0m");
+    c.settings.background_image = path;
+    c.settings.background_opacity = 100;
+    try c.state.update(a, &c.term);
+    c.paintScene(&buf);
+    const row = buf.row(c.origin_y + 8);
+    const at = c.origin_x + 4;
+    try std.testing.expectEqual(@as(u32, 0x0000FF), row[at]);
+    try std.testing.expectEqual(@as(u32, 0xFFFFFF), row[at + 8]);
+    try std.testing.expectEqual(@as(u32, 0xFF0000), row[at + 16]);
+    // Repainting one row keeps the picture, as the loop does after typing.
+    c.paintGrid(&buf, null, 0);
+    try std.testing.expectEqual(@as(u32, 0x0000FF), row[at]);
+
+    // A program's own background colour wins over the picture.
+    c.stream.nextSlice("\x1b]11;#102030\x07");
+    try c.state.update(a, &c.term);
+    c.paintScene(&buf);
+    try std.testing.expectEqual(@as(u32, 0x102030), row[at]);
+
+    // A file that is not there leaves the plain colour.
+    c.stream.nextSlice("\x1b]111\x07");
+    c.settings.background_image = "/tmp/dkconsole-no-such-picture.png";
+    try c.state.update(a, &c.term);
+    c.paintScene(&buf);
+    try std.testing.expectEqual(render.pack(c.state.colors.background), row[at]);
 }

@@ -63,6 +63,9 @@ pub const keys = [_]Key{
     .{ .name = "foreground", .kind = .string, .default = "" },
     .{ .name = "background", .kind = .string, .default = "" },
     .{ .name = "cursor-color", .kind = .string, .default = "" },
+    // A picture behind the text, and how strongly it shows through the background colour (percent).
+    .{ .name = "background-image", .kind = .string, .default = "" },
+    .{ .name = "background-opacity", .kind = .int, .default = "30", .min = 0, .max = 100 },
     // The 16 ANSI colours, 0 to 15, as "#rrggbb" separated by commas or spaces; fewer set the first ones.
     .{ .name = "palette", .kind = .list, .default = "" },
     // Bold text in the colours 0 to 7 is drawn in 8 to 15, as the Linux console does.
@@ -207,7 +210,7 @@ pub const user_keys = [_][]const u8{
     "max-rows",      "font-size",        "scale",             "visual-bell",
     "blank-timeout", "key-repeat-delay", "key-repeat-rate",   "mouse",
     "font",          "fallback-fonts",   "mode",              "display",
-    "osc52",         "screenshot-dir",
+    "osc52",         "screenshot-dir",   "background-image",  "background-opacity",
 };
 
 pub fn userMay(name: []const u8) bool {
@@ -293,6 +296,10 @@ pub const Settings = struct {
     foreground: []const u8,
     background: []const u8,
     cursor_color: []const u8,
+    background_image: []const u8,
+    /// Whether the user's own file named the picture: then it is read with the user's rights.
+    background_from_user: bool,
+    background_opacity: u32,
     palette: []const u8,
     bold_bright: bool,
     padding: u32,
@@ -351,6 +358,9 @@ pub const Settings = struct {
             .foreground = L.get(layers, vt, "foreground"),
             .background = L.get(layers, vt, "background"),
             .cursor_color = L.get(layers, vt, "cursor-color"),
+            .background_image = L.get(layers, vt, "background-image"),
+            .background_from_user = lookup(layers, vt, find("background-image").?).source == .user,
+            .background_opacity = L.int(layers, vt, "background-opacity"),
             .palette = L.get(layers, vt, "palette"),
             .bold_bright = ini.parseBool(L.get(layers, vt, "bold-bright")) orelse true,
             .padding = L.int(layers, vt, "padding"),

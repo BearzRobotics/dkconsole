@@ -44,6 +44,8 @@ pub const Renderer = struct {
     cell_h: u32,
     /// Bold text in colours 0 to 7 is drawn in 8 to 15.
     bold_bright: bool = true,
+    /// A picture the size of the screen, already faded into the background colour; null for none.
+    backdrop: ?[]const u32 = null,
 
     pub fn init(fonts: []const *const psf.Font, scale: u32) Renderer {
         return initMixed(fonts, &.{}, false, scale);
@@ -256,6 +258,20 @@ pub const Renderer = struct {
     /// of their own, then the text and the cursor.
     pub const Pass = enum { all, base, backgrounds, text };
 
+    /// The page's background in a rectangle: the picture behind the text where there is one, else
+    /// the colour.
+    fn page(self: *const Renderer, buf: *const drm.Buffer, x: u32, y: u32, w: u32, h: u32, color: u32) void {
+        const pixels = self.backdrop orelse return fill(buf, x, y, w, h, color);
+        if (x >= buf.width or y >= buf.height) return;
+        const x1 = @min(buf.width, x +| w);
+        const y1 = @min(buf.height, y +| h);
+        var yy = y;
+        while (yy < y1) : (yy += 1) {
+            const row = @as(usize, yy) * buf.width;
+            @memcpy(buf.row(yy)[x..x1], pixels[row + x .. row + x1]);
+        }
+    }
+
     /// Draw row `y` completely: every cell, then the cursor if it is on this row.
     pub fn drawRow(
         self: *const Renderer,
@@ -291,10 +307,10 @@ pub const Renderer = struct {
         // Margins at the sides of the grid carry the background colour too.
         const bg_default = pack(state.colors.background);
         if (pass == .all or pass == .base) {
-            fill(buf, 0, py, origin_x, self.cell_h, bg_default);
-            fill(buf, origin_x + @as(u32, @intCast(n)) * self.cell_w, py, buf.width, self.cell_h, bg_default);
+            self.page(buf, 0, py, origin_x, self.cell_h, bg_default);
+            self.page(buf, origin_x + @as(u32, @intCast(n)) * self.cell_w, py, buf.width, self.cell_h, bg_default);
         }
-        if (pass == .base) return fill(buf, origin_x, py, @as(u32, @intCast(n)) * self.cell_w, self.cell_h, bg_default);
+        if (pass == .base) return self.page(buf, origin_x, py, @as(u32, @intCast(n)) * self.cell_w, self.cell_h, bg_default);
 
         var x: usize = 0;
         while (x < n) : (x += 1) {
@@ -378,9 +394,9 @@ pub const Renderer = struct {
     }
 
     pub fn drawMargins(self: *const Renderer, buf: *const drm.Buffer, origin_y: u32, rows: u32, bg: u32) void {
-        fill(buf, 0, 0, buf.width, origin_y, bg);
+        self.page(buf, 0, 0, buf.width, origin_y, bg);
         const below = origin_y + rows * self.cell_h;
-        if (below < buf.height) fill(buf, 0, below, buf.width, buf.height - below, bg);
+        if (below < buf.height) self.page(buf, 0, below, buf.width, buf.height - below, bg);
     }
 };
 
@@ -457,6 +473,39 @@ pub fn drawImage(
             };
             const slot = &row[@intCast(x)];
             slot.* = if (a == 255) (r << 16) | (g << 8) | b else if (a == 0) slot.* else mix(slot.*, (r << 16) | (g << 8) | b, @intCast(a));
+        }
+    }
+}
+
+/// Fills `out` (`w` x `h` pixels) with an RGBA picture scaled to cover it, the overflow cut off
+/// evenly, faded into `bg`: `opacity` percent of the picture shows through.
+pub fn coverBackdrop(out: []u32, w: u32, h: u32, rgba: []const u8, sw: usize, sh: usize, bg: u32, opacity: u32) void {
+    if (w == 0 or h == 0 or sw == 0 or sh == 0 or out.len < @as(usize, w) * h or rgba.len / 4 / sw < sh) return @memset(out, bg);
+    // The part of the picture with the screen's shape.
+    var cw: u64 = sw;
+    var ch: u64 = sh;
+    if (@as(u64, sw) * h > @as(u64, sh) * w) cw = @max(1, @as(u64, sh) * w / h) else ch = @max(1, @as(u64, sw) * h / w);
+    const x0 = (sw - cw) / 2;
+    const y0 = (sh - ch) / 2;
+    // Shrinking averages up to 4x4 points of what each screen pixel stands for.
+    const nx: u64 = std.math.clamp(cw / w, 1, 4);
+    const ny: u64 = std.math.clamp(ch / h, 1, 4);
+    const strength = @min(opacity, 100);
+    for (0..h) |y| {
+        for (0..w) |x| {
+            var sum = [4]u64{ 0, 0, 0, 0 };
+            for (0..ny) |j| {
+                const v = y0 + (y * ny + j) * ch / (h * ny);
+                for (0..nx) |i| {
+                    const u = x0 + (x * nx + i) * cw / (w * nx);
+                    const px = rgba[(v * sw + u) * 4 ..][0..4];
+                    for (&sum, px) |*s, c| s.* += c;
+                }
+            }
+            const n = nx * ny;
+            const color: u32 = @intCast(((sum[0] / n) << 16) | ((sum[1] / n) << 8) | (sum[2] / n));
+            const alpha: u8 = @intCast(sum[3] / n * strength / 100);
+            out[y * w + x] = mix(bg, color, alpha);
         }
     }
 }
@@ -746,4 +795,16 @@ test "a joined emoji draws its first picture only, accents are kept" {
     try std.testing.expectEqual(@as(usize, 0), overlaid(&.{ 0x200D, 0x1F469 }).len);
     try std.testing.expectEqual(@as(usize, 0), overlaid(&.{0x1F3FD}).len);
     try std.testing.expectEqual(@as(usize, 2), overlaid(&.{ 0x301, 0x308 }).len);
+}
+
+test "a background picture covers the screen and fades into the colour" {
+    // Two pixels side by side, red and blue, onto a square: the middle half is cut out and stretched.
+    const rgba = [_]u8{ 255, 0, 0, 255, 0, 0, 255, 255 };
+    var out: [4]u32 = undefined;
+    coverBackdrop(&out, 2, 2, &rgba, 2, 1, 0x000000, 100);
+    try std.testing.expect(out[0] == out[2] and out[1] == out[3]);
+    coverBackdrop(&out, 2, 1, &rgba, 2, 1, 0x000000, 100);
+    try std.testing.expectEqual([2]u32{ 0xFF0000, 0x0000FF }, out[0..2].*);
+    coverBackdrop(&out, 2, 1, &rgba, 2, 1, 0x102030, 0);
+    try std.testing.expectEqual([2]u32{ 0x102030, 0x102030 }, out[0..2].*);
 }

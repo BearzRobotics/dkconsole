@@ -79,6 +79,10 @@ foreground = ""
 background = ""
 cursor-color = ""
 palette = ""
+# A PNG or JPEG behind the text, scaled to fill the screen ("" for none), and how strongly it shows
+# through the background colour, 0 to 100. Users may set their own; "~/" is their home there.
+background-image = ""
+background-opacity = 30
 # Bold text in the colours 0 to 7 is drawn in 8 to 15, as the Linux console does.
 bold-bright = true
 # Space kept clear around the text, in pixels, and the largest grid to use, in

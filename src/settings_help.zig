@@ -26,6 +26,8 @@ pub const table = [_]Info{
     .{ .name = "color-scheme", .group = "Colors", .help = "campbell, one-half-dark, solarized-dark or solarized-light." },
     .{ .name = "foreground", .group = "Colors", .help = "Text color as #rrggbb, replacing the scheme's. Empty: the scheme's own." },
     .{ .name = "background", .group = "Colors", .help = "Background color as #rrggbb, replacing the scheme's. Empty: the scheme's own." },
+    .{ .name = "background-image", .group = "Colors", .help = "A PNG or JPEG file shown behind the text, scaled to fill the screen. Empty: none." },
+    .{ .name = "background-opacity", .group = "Colors", .help = "How strongly the picture shows through the background color, 0 to 100 percent." },
     .{ .name = "cursor-color", .group = "Colors", .help = "Cursor color as #rrggbb. Empty: the text color." },
     .{ .name = "palette", .group = "Colors", .help = "The 16 ANSI colors as #rrggbb, separated by commas; fewer set the first ones." },
     .{ .name = "bold-bright", .group = "Colors", .help = "Draw bold text in colors 0-7 in the bright colors 8-15, as the Linux console does." },

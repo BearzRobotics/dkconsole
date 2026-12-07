@@ -134,6 +134,21 @@ A picture is decoded by a helper that has no rights and no open files, is limite
 screen is 33), 5 seconds of CPU and a bounded amount of memory; after a slow one the next pictures are refused for
 a while, so a program cannot keep the console busy with them.
 
+## Background picture
+
+```toml
+[console]
+background-image = "~/Pictures/forest.jpg"
+background-opacity = 30    # percent of the picture that shows; higher is brighter and harder to read
+```
+
+PNG or JPEG, scaled to fill the screen. It can go in `/etc/dkconsole/config.toml` (also shown at the
+login prompt; give a full path there) or in a user's own file. Text and coloured areas stay solid.
+
+Cost: one screen-sized copy of the picture (about 8 MB at 1920x1080) for each console that has been
+shown, and decoding it once, under half a second for a 3840x2160 JPEG. Repainting is no slower
+(measured on a Ryzen 7600X, without the display).
+
 ## Status bar
 
 The status bar is on by default, at the top, with a 12-hour clock and US dates. `status-bar = "top"` or `"bottom"` reserves one row for a line of text: host and VT on the left,
@@ -207,11 +222,6 @@ scripts/qemu-console-test/run           # set up if needed, then run every check
 ```
 
 ## Roadmap
-
-For 0.5.0:
-
-- **A background picture**: `background-image` (PNG or JPEG) and `background-opacity`, how strongly it
-  shows through the background colour.
 
 Packaging, so that it can be installed without building by hand:
 

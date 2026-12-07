@@ -166,6 +166,16 @@ Colours replace the colour scheme's own; each is "#rrggbb", or empty for the sch
 .br
 Colours replace the colour scheme's own; each is "#rrggbb", or empty for the scheme's. `palette` takes the 16 ANSI colours in order (black, red, green, yellow, blue, magenta, cyan, white, then the bright ones), separated by commas; fewer than 16 set the first ones.
 .TP
+.B background\-image
+(default (empty))
+.br
+A PNG or JPEG file shown behind the text, scaled to fill the screen and cut evenly where the shapes differ. Text, the status bar and cells with their own background colour stay solid, and a program that changes the background colour gets the plain colour. In a user's own file the picture is read with that user's rights, "~/" is their home, and it goes away at logout. The file is read when the setting or the screen size changes; larger than image\-max\-megapixels, or than 32 MB, it is refused.
+.TP
+.B background\-opacity
+(default 30)
+.br
+How strongly the picture shows through the background colour, 0 (not at all) to 100.
+.TP
 .B palette
 (default (empty))
 .br

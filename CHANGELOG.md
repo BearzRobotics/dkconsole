@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A large picture is no longer refused because of the memory the console itself holds: the decoder's limit counted it.
+- **A background picture:** `background-image` (PNG or JPEG, scaled to fill the screen) and `background-opacity` (how strongly it shows, default 30). Users may set their own; text and coloured cells stay solid.
+
 ## 0.4.0
 
 Changes since rc3. For everything since 0.3.1, read the three release candidates below too.

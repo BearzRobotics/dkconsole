@@ -55,6 +55,15 @@ pub fn decode(allocator: std.mem.Allocator, bytes: []const u8) Error!Decoded {
     return run(allocator, claimed, bytes, decodeWork);
 }
 
+/// `decode` for a picture named in the settings: the same checks, but no waiting after a slow one,
+/// which is there to hold back what programs send.
+pub fn decodeConfigured(allocator: std.mem.Allocator, bytes: []const u8) Error!Decoded {
+    const wait = not_before_ms;
+    not_before_ms = 0;
+    defer not_before_ms = wait;
+    return decode(allocator, bytes);
+}
+
 /// A decode that takes this long (milliseconds) makes the next ones wait `rest_factor` times as long,
 /// so that pictures cannot keep the console busy more than a quarter of the time.
 const slow_decode_ms = 100;
@@ -157,6 +166,19 @@ fn dropRights(address_space: usize) bool {
     return true;
 }
 
+/// The address space this process has mapped, in bytes; 0 if the kernel will not say.
+fn mappedBytes() usize {
+    const fd = linux.open("/proc/self/statm", .{}, 0);
+    if (linux.errno(fd) != .SUCCESS) return 0;
+    defer _ = linux.close(@intCast(fd));
+    var buf: [128]u8 = undefined;
+    const n = linux.read(@intCast(fd), &buf, buf.len);
+    if (linux.errno(n) != .SUCCESS) return 0;
+    var words = std.mem.tokenizeScalar(u8, buf[0..n], ' ');
+    const pages = std.fmt.parseInt(usize, words.next() orelse "", 10) catch return 0;
+    return pages *| std.heap.pageSize();
+}
+
 /// zigimg can panic (ending the whole program) on damaged files, for example a
 /// PNG chunk length near 2^32 or JPEG run lengths past a block (dkde notes
 /// PARSE-014 and R2-IMG-001). None of that is visible from the header, so the
@@ -173,15 +195,17 @@ fn runIsolated(allocator: std.mem.Allocator, pixel_bytes: usize, input: []const 
     shared.state = @backingInt(State.pending);
     const pixels = base[@sizeOf(Shared)..total];
 
+    // The child inherits everything the program has mapped, and its memory limit counts that too.
+    const inherited = mappedBytes();
     const forked = linux.fork();
     if (linux.errno(forked) != .SUCCESS) return error.NoChild;
     if (forked == 0) {
         // The child. Nothing here returns: exit_group skips every handler the
         // parent installed. Its stderr is closed so a panic's trace is not
         // shown; the parent reports what happened.
-        // Memory: the shared pixels, and several times that for the work on them, and some headroom.
+        // Memory beyond that: several times the pixels for the work on them, and some headroom.
         const room = std.math.mul(usize, total, 6) catch std.math.maxInt(usize);
-        if (!dropRights(std.math.add(usize, room, 256 << 20) catch std.math.maxInt(usize))) linux.exit_group(1);
+        if (!dropRights(inherited +| room +| (256 << 20))) linux.exit_group(1);
         if (work(input, pixels)) |dim| {
             shared.width = dim.width;
             shared.height = dim.height;
@@ -485,4 +509,14 @@ test "the largest accepted picture is the setting's, and a larger one is refused
     max_pixels = 4;
     const d = try decode(std.testing.allocator, test_png);
     d.deinit(std.testing.allocator);
+}
+
+test "a program that has much memory mapped can still decode in the child" {
+    // More than the child's whole allowance for a small picture, mapped and never touched.
+    const size = 1 << 30;
+    const m = linux.mmap(null, size, .{ .READ = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .NORESERVE = true }, -1, 0);
+    if (linux.errno(m) != .SUCCESS) return error.SkipZigTest;
+    defer _ = linux.munmap(@ptrFromInt(m), size);
+    const img = try decodeConfigured(std.testing.allocator, test_png);
+    img.deinit(std.testing.allocator);
 }
