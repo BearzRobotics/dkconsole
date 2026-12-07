@@ -31,36 +31,43 @@ pub const Input = union(enum) {
     delete,
     tab,
     char: u8,
+    /// A key the menu has no use for.
+    other,
 };
 
-/// The first key in `bytes` and how many bytes it took; null when `bytes` is empty.
+/// The first key in `bytes` and how many bytes it took; null when `bytes` is empty or ends part way
+/// through a key.
 pub fn parseInput(bytes: []const u8) ?struct { input: Input, len: usize } {
     if (bytes.len == 0) return null;
     const c = bytes[0];
     if (c == 0x1b) {
-        if (bytes.len >= 3 and (bytes[1] == '[' or bytes[1] == 'O')) {
-            const i: ?Input = switch (bytes[2]) {
-                'A' => .up,
-                'B' => .down,
-                'C' => .right,
-                'D' => .left,
-                'H' => .page_up, // Home
-                'F' => .page_down, // End
-                else => null,
-            };
-            if (i) |input| return .{ .input = input, .len = 3 };
-            // ESC [ 5 ~ and 6 ~; anything else of that shape is dropped whole.
-            if (bytes.len >= 4 and bytes[3] == '~') {
-                return .{ .input = switch (bytes[2]) {
-                    '5', '1' => .page_up,
-                    '6', '4' => .page_down,
-                    '3' => .delete,
-                    else => .esc,
-                }, .len = 4 };
-            }
-            return .{ .input = .esc, .len = 3 };
+        // Escape alone, or before something that does not start a key sequence.
+        if (bytes.len == 1 or (bytes[1] != '[' and bytes[1] != 'O')) return .{ .input = .esc, .len = 1 };
+        // ESC [ parameters final, or ESC O final: taken whole, whatever it is.
+        var end: usize = 2;
+        if (bytes[1] == '[') {
+            while (end < bytes.len and bytes[end] >= 0x20 and bytes[end] <= 0x3f) end += 1;
         }
-        return .{ .input = .esc, .len = 1 };
+        if (end >= bytes.len) return null;
+        const params = bytes[2..end];
+        const input: Input = switch (bytes[end]) {
+            'A' => if (params.len == 0) .up else .other,
+            'B' => if (params.len == 0) .down else .other,
+            'C' => if (params.len == 0) .right else .other,
+            'D' => if (params.len == 0) .left else .other,
+            'H' => .page_up, // Home
+            'F' => .page_down, // End
+            '~' => if (std.mem.eql(u8, params, "5") or std.mem.eql(u8, params, "1") or std.mem.eql(u8, params, "7"))
+                .page_up
+            else if (std.mem.eql(u8, params, "6") or std.mem.eql(u8, params, "4") or std.mem.eql(u8, params, "8"))
+                .page_down
+            else if (std.mem.eql(u8, params, "3"))
+                .delete
+            else
+                .other,
+            else => .other,
+        };
+        return .{ .input = input, .len = end + 1 };
     }
     return .{ .input = switch (c) {
         '\r', '\n' => .enter,
@@ -477,6 +484,7 @@ pub const App = struct {
     }
 
     pub fn handle(self: *App, input: Input) void {
+        if (input == .other) return;
         if (self.audit_open) {
             switch (input) {
                 .char => |c| if (c == 'q' or c == 'Q') {
@@ -768,18 +776,22 @@ fn session(allocator: std.mem.Allocator, vt: u32, user: bool) ?u8 {
     app.redraw = &drawNow;
     var out: [16384]u8 = undefined;
     var inbuf: [64]u8 = undefined;
+    // The start of a key whose end has not arrived yet.
+    var held: usize = 0;
     while (!app.quit) {
         var w: std.Io.Writer = .fixed(&out);
         const sz = size();
         app.render(&w, sz.cols, sz.rows) catch {};
         sys.writeAllFd(1, w.buffered()) catch return 1;
-        const n = sys.read(0, &inbuf, inbuf.len);
+        const n = sys.read(0, inbuf[held..].ptr, inbuf.len - held);
         if (n <= 0) break;
-        var rest: []const u8 = inbuf[0..@intCast(n)];
+        var rest: []const u8 = inbuf[0 .. held + @as(usize, @intCast(n))];
         while (parseInput(rest)) |p| {
             app.handle(p.input);
             rest = rest[p.len..];
         }
+        held = if (rest.len < inbuf.len) rest.len else 0; // a key longer than the buffer is dropped
+        std.mem.copyForwards(u8, inbuf[0..held], rest[0..held]);
     }
     return if (app.elevate) null else 0;
 }
@@ -1026,4 +1038,15 @@ test "the cursor moves through a value being typed, and edits where it is" {
     app.handle(.backspace);
     try testing.expectEqualStrings("z b", app.buf[0..app.len]);
     try testing.expectEqual(Input.delete, parseInput("\x1b[3~").?.input);
+}
+
+test "a key the menu has no use for is ignored whole, and half a key waits for the rest" {
+    for ([_][]const u8{ "\x1bOP", "\x1b[15~", "\x1b[2~", "\x1b[1;5C", "\x1b[Z" }) |seq| {
+        const p = parseInput(seq).?;
+        try testing.expect(p.input != .esc);
+        try testing.expectEqual(seq.len, p.len);
+    }
+    try testing.expect(parseInput("\x1b[") == null);
+    try testing.expect(parseInput("\x1b[1;5") == null);
+    try testing.expectEqual(Input.esc, parseInput("\x1b").?.input);
 }
