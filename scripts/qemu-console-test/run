@@ -224,6 +224,8 @@ tests() {
     check "tty1 comes back unchanged"      $TOOLS same "$CACHE/v1_tty1.ppm" "$CACHE/v3_tty1.ppm"
 
     echo "== kill -9 recovery"
+    $TOOLS mon "sendkey ctrl-alt-delete"
+    check "Ctrl+Alt+Del asks init to reboot"    wait_serial "init: asked to reboot" 30
     $TOOLS mon "sendkey ctrl-alt-f2"; settle 3; $TOOLS type 'root\n'; settle 5
     $TOOLS type 'killcon 1\n'
     check "console 1 died"                 wait_serial "console 1 exited 137" 30

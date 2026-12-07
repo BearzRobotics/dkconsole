@@ -38,6 +38,7 @@ const K_NOSUCHMAP: u16 = 0x027F;
 const K_CAPS: u16 = 0x0207;
 const K_NUM: u16 = 0x0208;
 const K_BARENUMLOCK: u16 = 0x0213;
+const K_BOOT: u16 = 0x020C;
 
 const KDGKBENT: c_ulong = 0x4B46;
 const KDGKBDIACRUC: c_ulong = 0x4BFA;
@@ -173,6 +174,16 @@ pub const Decoder = struct {
 
     pub fn altHeld(self: *const Decoder) bool {
         return self.held[KG_ALT] > 0;
+    }
+
+    /// Whether the keymap makes this key, with the modifiers now held, the reboot key: Ctrl+Alt+Del
+    /// unless `loadkeys` says otherwise.
+    pub fn isBoot(self: *const Decoder, code: u16) bool {
+        var idx: usize = 0;
+        inline for (0..8) |bit| {
+            if (self.held[bit] > 0) idx |= @as(usize, 1) << bit;
+        }
+        return self.km.get(idx, code) == K_BOOT;
     }
 
     /// Takes over the kernel's lock keys, as `KDGKBLED` reports them.

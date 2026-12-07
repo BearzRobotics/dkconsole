@@ -153,6 +153,7 @@ const help_lines = [_]HelpLine{
     .{ .keys = "", .text = "  arrows move, v or V selects" },
     .{ .keys = "", .text = "  y copies, Esc leaves" },
     .{ .keys = "Ctrl+Alt+F1 to F12", .text = "switch to another tty" },
+    .{ .keys = "Ctrl+Alt+Del", .text = "reboot" },
     .{ .keys = "Shift+F1 / Ctrl+Alt+H", .text = "this help (any key closes)" },
     .{ .keys = "Shift+F2", .text = "blank the screen (any key wakes)" },
     .{ .keys = "Print Screen / Shift+F3", .text = "save a screenshot (PNG)" },
@@ -412,6 +413,8 @@ pub const Console = struct {
     last_shot_len: usize = 0,
     /// The screen is black for want of input (blank-timeout, or Shift+F2).
     blanked: bool = false,
+    /// What the reboot key does; tests put their own here.
+    boot_key: *const fn (*Console) void = ctrlAltDel,
     last_input_ms: i64 = 0,
     /// A visual bell frame is on screen until then.
     bell_until: ?i64 = null,
@@ -1823,6 +1826,25 @@ pub const Console = struct {
         }
     }
 
+    /// What the kernel does for this key on its own console, which no longer sees the keyboard here:
+    /// ask init to reboot (SIGINT), or with `kernel.ctrl-alt-del` set, restart at once.
+    fn ctrlAltDel(self: *Console) void {
+        if (sysctlNumber(self.allocator, "/proc/sys/kernel/ctrl-alt-del", 0) != 0) {
+            std.os.linux.sync();
+            _ = std.os.linux.reboot(.MAGIC1, .MAGIC2, .RESTART, null);
+            return;
+        }
+        const pid = sysctlNumber(self.allocator, "/proc/sys/kernel/cad_pid", 1);
+        log.info("Ctrl+Alt+Del: asking process {d} to reboot", .{pid});
+        if (pid > 0) _ = std.os.linux.kill(pid, .INT);
+    }
+
+    fn sysctlNumber(allocator: std.mem.Allocator, path: []const u8, otherwise: i32) i32 {
+        const text = sys.readFile(allocator, path, 32) catch return otherwise;
+        defer allocator.free(text);
+        return std.fmt.parseInt(i32, std.mem.trim(u8, text, " \n"), 10) catch otherwise;
+    }
+
     fn handleKey(self: *Console, code: u16, value: i32, dirty: *bool) void {
         const ev = self.decoder.feed(code, value);
         // The pointer hides again on the next key press.
@@ -1832,6 +1854,10 @@ pub const Console = struct {
         }
         if (kbd.vtSwitch(&ev)) |n| {
             self.vtdev.activate(n);
+            return;
+        }
+        if (ev.action == .press and self.decoder.isBoot(code)) {
+            self.boot_key(self);
             return;
         }
         // Print Screen, or Shift+F3: a screenshot.
@@ -3871,4 +3897,42 @@ test "kitty graphics: a picture sized in cells has that size in a new terminal a
         try std.testing.expectEqual(@as(u32, 4 * 16), p.height);
         try c.newSession();
     }
+}
+
+var test_boot_presses: u32 = 0;
+
+fn countBootKey(_: *Console) void {
+    test_boot_presses += 1;
+}
+
+test "Ctrl+Alt+Del reboots when the keymap says so, also over the help box" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    c.keymap = kbd.Keymap.init(c.allocator);
+    defer c.keymap.deinit();
+    // Plain table: Ctrl (29) and Alt (56). Ctrl+Alt table (4 | 8): Delete (111) is Boot.
+    for ([_]usize{ 0, 4, 8, 12 }) |n| {
+        const table = try c.allocator.create([256]u16);
+        table.* = @splat(0x0200);
+        table[29] = 0x0702;
+        table[56] = 0x0703;
+        c.keymap.tables[n] = table;
+    }
+    c.keymap.tables[12].?[111] = 0x020C;
+    c.decoder = kbd.Decoder.init(&c.keymap);
+    c.boot_key = countBootKey;
+    test_boot_presses = 0;
+    var dirty = false;
+    c.handleKey(111, 1, &dirty); // Delete alone
+    c.handleKey(111, 0, &dirty);
+    c.handleKey(29, 1, &dirty);
+    c.handleKey(111, 1, &dirty); // Ctrl+Delete
+    c.handleKey(111, 0, &dirty);
+    try std.testing.expectEqual(@as(u32, 0), test_boot_presses);
+    c.help_open = true;
+    c.handleKey(56, 1, &dirty);
+    c.handleKey(111, 1, &dirty);
+    c.handleKey(111, 2, &dirty); // held: once is enough
+    c.handleKey(111, 0, &dirty);
+    try std.testing.expectEqual(@as(u32, 1), test_boot_presses);
 }

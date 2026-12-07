@@ -4,8 +4,11 @@
 mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev
 mkdir -p /dev/pts; mount -t devpts devpts /dev/pts; mount -t tmpfs run /run
 echo "init: starting" > /dev/ttyS0
+# As an init system does: Ctrl+Alt+Del is a signal to us, not an immediate restart.
+echo 0 > /proc/sys/kernel/ctrl-alt-del
 ls /dev/dri /dev/input > /dev/ttyS0 2>&1
 for v in 1 2; do
   ( while :; do /usr/bin/dkconsole --vt $v >> /dev/ttyS0 2>&1; echo "console $v exited $?" > /dev/ttyS0; sleep 1; done ) &
 done
-exec /bin/sh -c 'while :; do sleep 100; done'
+trap 'echo "init: asked to reboot" > /dev/ttyS0' INT
+while :; do sleep 100 & wait $!; done
