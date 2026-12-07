@@ -293,16 +293,18 @@ pub const Decoder = struct {
         };
         if (action == .release) return ev;
 
-        ev.unshifted = self.charOf(0, plain, false) orelse 0;
+        ev.unshifted = self.charOf(plain) orelse 0;
         var index = self.state(text_mask);
         if (ev.ctrl or ev.alt) {
             const full = self.state(0xff);
-            if (self.charOf(full, self.km.get(full, code), true)) |cp| {
+            if (self.charOf(self.km.get(full, code))) |cp| {
                 if (cp >= 0x20 and cp != 0x7f) index = full;
             }
         }
-        const shifted = self.km.get(index, code);
-        if (self.charOf(index, shifted, true)) |cp| {
+        var shifted = self.km.get(index, code);
+        // Caps Lock gives a letter key the other Shift level of the keymap, whatever is there.
+        if (shifted >> 8 == KT_LETTER and self.caps and self.km.tables[index ^ 1] != null) shifted = self.km.get(index ^ 1, code);
+        if (self.charOf(shifted)) |cp| {
             self.emit(&ev, cp);
         } else if (self.deadOf(shifted)) |diacr| {
             if (action == .press) self.startDead(&ev, diacr);
@@ -310,21 +312,13 @@ pub const Decoder = struct {
         return ev;
     }
 
-    /// The character an entry types, or null if it types none (modifier,
-    /// function key, dead key, hole...). `letter_caps` applies Caps Lock to
-    /// KT_LETTER entries by re-reading the table with Shift flipped.
-    fn charOf(self: *const Decoder, table: usize, value: u16, letter_caps: bool) ?u21 {
-        _ = table;
+    /// The character an entry types, or null if it types none (modifier, function key, dead key,
+    /// hole...).
+    fn charOf(self: *const Decoder, value: u16) ?u21 {
         const t = value >> 8;
         if (t >= NR_TYPES) return unicode(value ^ 0xF000);
         switch (t) {
-            KT_LATIN => return if (value & 0xff == 0) null else @intCast(value & 0xff),
-            KT_LETTER => {
-                const c: u21 = @intCast(value & 0xff);
-                if (c == 0) return null;
-                if (letter_caps and self.caps) return flipCase(c);
-                return c;
-            },
+            KT_LATIN, KT_LETTER => return if (value & 0xff == 0) null else @intCast(value & 0xff),
             KT_PAD => {
                 if (!self.num) return null;
                 const pad = "0123456789+-*/\r,.?()#";
@@ -337,17 +331,6 @@ pub const Decoder = struct {
 
     fn unicode(v: u16) ?u21 {
         return if (v < 0x20 or v == 0x7f) null else @intCast(v);
-    }
-
-    fn flipCase(c: u21) u21 {
-        // Latin-1 and the Basic Latin letters, which is all KT_LETTER holds in
-        // an 8-bit keymap. Unicode letters come as full code points and are
-        // looked up through the Shift table by the kernel; here ASCII suffices.
-        if (c >= 'a' and c <= 'z') return c - 32;
-        if (c >= 'A' and c <= 'Z') return c + 32;
-        if (c >= 0xE0 and c <= 0xFE and c != 0xF7) return c - 32;
-        if (c >= 0xC0 and c <= 0xDE and c != 0xD7) return c + 32;
-        return c;
     }
 
     fn deadOf(self: *const Decoder, value: u16) ?u32 {
@@ -588,4 +571,14 @@ test "lock, sticky and CapsShift keys, and characters on Ctrl combinations" {
     _ = d.feed(29, 1);
     try testing.expectEqualStrings("a", typed(&d, 30));
     try testing.expectEqualStrings("\u{20AC}", typed(&d, 2));
+}
+
+test "Caps Lock takes a letter from the keymap's other Shift level" {
+    var km = try testKeymap(testing.allocator);
+    defer km.deinit();
+    km.tables[0].?[23] = K(KT_LETTER, 'i');
+    km.tables[1].?[23] = K(KT_LETTER, 0xDD); // not the ASCII capital, as in Turkish maps
+    var d = Decoder.init(&km);
+    _ = typed(&d, 58);
+    try testing.expectEqualStrings("\u{DD}", typed(&d, 23));
 }

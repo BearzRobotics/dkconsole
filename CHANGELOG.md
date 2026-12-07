@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Caps Lock uses the keymap's Shift level for letters, as the kernel does.
 - Keymaps' lock and sticky modifiers, CapsShift, and characters placed on Ctrl or Alt combinations work.
 - All of the kernel's dead keys work (macron, caron, ring, ogonek and the rest), and a second dead key no longer drops the first.
 - Shift+F2 stays blank until the next key press (letting its keys go woke the screen), and Shift or Ctrl are no longer stuck or lost on waking.
