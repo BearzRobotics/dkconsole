@@ -252,6 +252,22 @@ pub fn isLoginShell(allocator: std.mem.Allocator, pid: c_int) bool {
 /// A child that is not root's is the user's shell, whatever it calls itself. A root child is the
 /// shell only if started as one, which a helper that login or PAM runs on the way is not.
 pub fn shellChildUid(allocator: std.mem.Allocator, parent: c_int) ?u32 {
+    return shellBelow(allocator, parent, 1);
+}
+
+/// Whether `pid` is `login` itself, which a wrapper set as `login-program` runs as its child.
+fn isLogin(allocator: std.mem.Allocator, pid: c_int) bool {
+    var pb: [48]u8 = undefined;
+    const path = std.fmt.bufPrint(&pb, "/proc/{d}/cmdline", .{pid}) catch return false;
+    const text = readFile(allocator, path, 64 << 10) catch return false;
+    defer allocator.free(text);
+    var args = std.mem.splitScalar(u8, text, 0);
+    const name = std.fs.path.basename(args.first());
+    if (std.mem.eql(u8, name, "login")) return true;
+    return std.mem.eql(u8, name, "busybox") and std.mem.eql(u8, args.next() orelse "", "login");
+}
+
+fn shellBelow(allocator: std.mem.Allocator, parent: c_int, wrappers: u32) ?u32 {
     const proc = std.c.opendir("/proc") orelse return null;
     defer _ = std.c.closedir(proc);
     while (std.c.readdir(proc)) |entry| {
@@ -269,6 +285,8 @@ pub fn shellChildUid(allocator: std.mem.Allocator, parent: c_int) ?u32 {
         if (ppid != parent) continue;
         const uid = processUid(allocator, pid) orelse continue;
         if (uid != 0 or isLoginShell(allocator, pid)) return uid;
+        // Only through `login`: below a shell is whatever its owner ran, `su` included.
+        if (wrappers > 0 and isLogin(allocator, pid)) if (shellBelow(allocator, pid, wrappers - 1)) |below| return below;
     }
     return null;
 }

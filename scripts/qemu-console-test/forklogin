@@ -1,0 +1,5 @@
+#!/bin/sh
+# forklogin: a `login-program` that is a wrapper and runs login as a child, so that the shell is two
+# processes below the console. The exit keeps this shell from taking login's place.
+/bin/busybox login "$@"
+exit $?
