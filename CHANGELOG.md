@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A user's settings, font or picture file that never answers (a hung network or FUSE mount) can no longer freeze the console and VT switching.
 - Hardening: the console drops root's supplementary groups; the log is no longer lost if it rotates while a user's file is being read; no screenshot is written as root for a user without a passwd entry.
 - `locked` works with a setting's older name (`colors`) and in a `[vt.N]` table.
 - A picture is never decoded inside the console process, even when no helper can be started.

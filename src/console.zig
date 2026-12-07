@@ -141,6 +141,8 @@ const session_check_ms = 300;
 const max_images = 64;
 /// The most files `fallback-fonts` may name.
 const max_fallback_fonts = 8;
+/// The largest font file read, packed or unpacked.
+const font_file_max = 32 << 20;
 
 const HelpLine = struct { keys: []const u8, text: []const u8 };
 
@@ -283,10 +285,15 @@ const FontSet = struct {
 
     /// A PSF or TrueType font file. TrueType gets `cell_h` pixels of height.
     fn addFile(self: *FontSet, a: std.mem.Allocator, path: []const u8, cell_h: u32) bool {
-        const bytes = sys.readFontFile(a, path, 32 << 20) catch |e| {
+        const bytes = sys.readFontFile(a, path, font_file_max) catch |e| {
             log.warn("font {s}: cannot read ({s}); using another", .{ path, @errorName(e) });
             return false;
         };
+        return self.addBytes(a, path, bytes, cell_h);
+    }
+
+    /// Takes over `bytes`, a font file read from `path`.
+    fn addBytes(self: *FontSet, a: std.mem.Allocator, path: []const u8, bytes: []u8, cell_h: u32) bool {
         if (ttf.looksLikeTrueType(bytes)) {
             if (self.addTrueType(a, bytes, cell_h)) return true;
             log.warn("font {s}: not a usable TrueType font (CFF outlines and damaged files are refused); using another", .{path});
@@ -782,9 +789,16 @@ pub const Console = struct {
         const uid = self.session_uid orelse return set.addFile(self.allocator, path, h);
         if (!from_user) return set.addFile(self.allocator, path, h);
         const pw = std.c.getpwuid(uid) orelse return false;
-        const saved = sys.enterFsUser(uid, pw.gid);
-        defer sys.leaveFsUser(saved);
-        return set.addFile(self.allocator, path, h);
+        const a = self.allocator;
+        const raw = sys.readFileAs(a, uid, pw.gid, path, font_file_max);
+        const bytes = sys.unpackFont(a, raw catch |e| {
+            log.warn("font {s}: cannot read ({s}); using another", .{ path, @errorName(e) });
+            return false;
+        }, font_file_max) catch |e| {
+            log.warn("font {s}: cannot unpack ({s}); using another", .{ path, @errorName(e) });
+            return false;
+        };
+        return set.addBytes(a, path, bytes, h);
     }
 
     /// Fonts, then the grid that fits the screen.

@@ -5,6 +5,7 @@
 //! for glibc and musl.
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 pub extern fn open(path: [*:0]const u8, flags: c_int, ...) c_int;
 pub extern fn close(fd: c_int) c_int;
@@ -106,38 +107,121 @@ extern fn setfsgid(gid: c_uint) c_int;
 /// is read with that user's rights and no more: root cannot be steered by a link to read what the
 /// user could not. Only regular files are read; a pipe or a device is `error.Failed`.
 pub fn readFileAs(allocator: std.mem.Allocator, uid: u32, gid: u32, path: []const u8, max: usize) ReadError![]u8 {
+    if (uid == 0) return readFile(allocator, path, max);
+    return readInChild(allocator, uid, gid, path, max, read_deadline_ms);
+}
+
+/// Longest a user's file may take to read.
+const read_deadline_ms = 3000;
+/// Tests: the next child stops as a read on a hung mount would.
+var stall_for_test = false;
+
+/// A user chooses the file, and can make it one that never answers (their own FUSE mount, a hung
+/// network home). So a child opens and reads it with their rights, and is given up on in time: the
+/// console must go on answering VT switches. It sends a status byte, then the file.
+fn readInChild(allocator: std.mem.Allocator, uid: u32, gid: u32, path: []const u8, max: usize, deadline_ms: i64) ReadError![]u8 {
+    const linux = std.os.linux;
     var b: [std.fs.max_path_bytes]u8 = undefined;
     const z = pathZ(&b, path) orelse return error.Failed;
-    const old_gid = setfsgid(gid);
-    const old_uid = setfsuid(uid);
-    // O_NONBLOCK so that a FIFO cannot hold the console; the file type is checked below.
-    const fd = open(z.ptr, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);
-    const open_errno = errno();
-    _ = setfsuid(@intCast(old_uid));
-    _ = setfsgid(@intCast(old_gid));
-    if (fd < 0) return switch (open_errno) {
-        2 => error.NotFound,
-        EACCES => error.AccessDenied,
-        else => error.Failed,
+    var ends: [2]i32 = undefined;
+    if (linux.errno(linux.pipe2(&ends, .{ .CLOEXEC = true })) != .SUCCESS) return error.Failed;
+    defer _ = close(ends[0]);
+    const forked = linux.fork();
+    if (linux.errno(forked) != .SUCCESS) {
+        _ = close(ends[1]);
+        return error.Failed;
+    }
+    if (forked == 0) {
+        if (builtin.is_test and stall_for_test) while (true) {
+            _ = linux.pause();
+        };
+        sendFile(ends[1], uid, gid, z);
+    }
+    _ = close(ends[1]);
+    const pid: i32 = @intCast(forked);
+    var status: i32 = 0;
+    var reaped = false;
+    defer if (!reaped) {
+        _ = linux.kill(pid, .KILL);
+        // Not waited for without end: a child deep in a hung mount may not die at once.
+        for (0..100) |_| {
+            if (linux.waitpid(pid, &status, linux.W.NOHANG) != 0) break;
+            _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 1_000_000 }, null);
+        }
     };
-    defer _ = close(fd);
-    var st: std.os.linux.Statx = undefined;
-    const rc = std.os.linux.statx(fd, "", std.os.linux.AT.EMPTY_PATH, .{ .TYPE = true }, &st);
-    if (std.os.linux.errno(rc) != .SUCCESS or (st.mode & 0o170000) != 0o100000) return error.Failed; // S_IFREG
+
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
     var chunk: [4096]u8 = undefined;
+    const end = monotonicMs() + deadline_ms;
     while (true) {
-        const n = read(fd, &chunk, chunk.len);
+        const left = end - monotonicMs();
+        var fds = [1]linux.pollfd{.{ .fd = ends[0], .events = linux.POLL.IN, .revents = 0 }};
+        if (left <= 0) return error.Failed;
+        const ready = linux.poll(&fds, 1, @intCast(left));
+        if (linux.errno(ready) == .INTR) continue;
+        if (linux.errno(ready) != .SUCCESS or ready == 0) return error.Failed;
+        const n = read(ends[0], &chunk, chunk.len);
         if (n < 0) {
             if (errno() == EINTR) continue;
             return error.Failed;
         }
         if (n == 0) break;
-        if (out.items.len + @as(usize, @intCast(n)) > max) return error.TooBig;
+        if (out.items.len + @as(usize, @intCast(n)) > max + 1) return error.TooBig;
         try out.appendSlice(allocator, chunk[0..@intCast(n)]);
     }
+    while (linux.errno(linux.waitpid(pid, &status, 0)) == .INTR) {}
+    reaped = true;
+    if (out.items.len == 0) return error.Failed;
+    switch (out.items[0]) {
+        'k' => if (status != 0) return error.Failed,
+        'n' => return error.NotFound,
+        'a' => return error.AccessDenied,
+        else => return error.Failed,
+    }
+    _ = out.orderedRemove(0);
     return out.toOwnedSlice(allocator);
+}
+
+fn monotonicMs() i64 {
+    var ts: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(.MONOTONIC, &ts);
+    return @as(i64, ts.sec) * 1000 + @divTrunc(@as(i64, ts.nsec), 1_000_000);
+}
+
+/// The child's side: only system calls, nothing that allocates or locks.
+fn sendFile(out: i32, uid: u32, gid: u32, z: [:0]const u8) noreturn {
+    const linux = std.os.linux;
+    dropGroups();
+    _ = setfsgid(gid);
+    _ = setfsuid(uid);
+    // setfsuid reports no failure: ask which id is in force.
+    const took = setfsuid(std.math.maxInt(c_uint)) == @as(c_int, @bitCast(uid));
+    // O_NONBLOCK so that a FIFO cannot hold it; the file type is checked below.
+    const fd = if (took) open(z.ptr, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY) else -1;
+    if (fd < 0) {
+        const why: []const u8 = if (!took) "f" else switch (errno()) {
+            2 => "n",
+            EACCES => "a",
+            else => "f",
+        };
+        _ = write(out, why.ptr, 1);
+        linux.exit_group(0);
+    }
+    var st: linux.Statx = undefined;
+    const rc = linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .TYPE = true }, &st);
+    if (linux.errno(rc) != .SUCCESS or (st.mode & 0o170000) != 0o100000) { // S_IFREG
+        _ = write(out, "f", 1);
+        linux.exit_group(0);
+    }
+    _ = write(out, "k", 1);
+    var chunk: [4096]u8 = undefined;
+    while (true) {
+        const n = read(fd, &chunk, chunk.len);
+        if (n < 0 and errno() == EINTR) continue;
+        if (n <= 0) linux.exit_group(if (n == 0) 0 else 1);
+        writeAllFd(out, chunk[0..@intCast(n)]) catch linux.exit_group(1);
+    }
 }
 
 /// The real user id of process `pid`, from /proc; null when it is gone or unreadable.
@@ -183,7 +267,11 @@ pub fn sessionChildUid(allocator: std.mem.Allocator, parent: c_int) ?u32 {
 /// A font file: as `readFile`, and a gzip-compressed one (`.psf.gz`, how distributions ship the
 /// console fonts) is unpacked. `max` limits what is read and what it unpacks to.
 pub fn readFontFile(allocator: std.mem.Allocator, path: []const u8, max: usize) ReadError![]u8 {
-    const raw = try readFile(allocator, path, max);
+    return unpackFont(allocator, try readFile(allocator, path, max), max);
+}
+
+/// Takes `raw` over: as it is, or what it unpacks to.
+pub fn unpackFont(allocator: std.mem.Allocator, raw: []u8, max: usize) ReadError![]u8 {
     if (raw.len < 2 or raw[0] != 0x1f or raw[1] != 0x8b) return raw;
     defer allocator.free(raw);
     return gunzip(allocator, raw, max);
@@ -633,4 +721,13 @@ test "text from a setting cannot forge a line or drive the terminal that shows t
     var lines = "one\ntwo\x1b".*;
     scrub(&lines, true);
     try std.testing.expectEqualStrings("one\ntwo?", &lines);
+}
+
+test "a user's file that never answers is given up on" {
+    if (getuid() == 0) return error.SkipZigTest;
+    stall_for_test = true;
+    defer stall_for_test = false;
+    const before = monotonicMs();
+    try std.testing.expectError(error.Failed, readInChild(std.testing.allocator, getuid(), getgid(), "/etc/hostname", 64, 200));
+    try std.testing.expect(monotonicMs() - before < 2000);
 }
