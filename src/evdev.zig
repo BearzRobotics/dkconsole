@@ -81,6 +81,8 @@ pub const Device = struct {
     /// Absolute pointers: last position seen, in device units.
     last_x: i32 = 0,
     last_y: i32 = 0,
+    /// Keyboards: the repeat it had when opened, {delay in ms, period in ms}, to put back.
+    repeat_was: ?[2]c_uint = null,
     /// Index into the node list, so a removed device can be matched.
     number: u32,
     /// The keys and buttons reported down and not yet up.
@@ -175,23 +177,31 @@ pub const Input = struct {
     pub fn setRepeat(self: *Input, delay_ms: u32, rate_hz: u32) void {
         self.repeat_delay = delay_ms;
         self.repeat_rate = rate_hz;
-        for (self.devices.items) |d| if (d.kind == .keyboard) self.applyRepeat(d.fd);
+        for (self.devices.items) |d| if (d.kind == .keyboard) self.applyRepeat(d);
     }
 
-    /// EVIOCGREP and EVIOCSREP take {delay in ms, period in ms}. A setting left at 0 keeps what the keyboard has.
-    fn applyRepeat(self: *const Input, fd: c_int) void {
-        if (self.repeat_delay == 0 and self.repeat_rate == 0) return;
-        var rep: [2]c_uint = .{ 0, 0 };
-        _ = sys.ioctl(fd, EVIOCGREP, &rep);
-        if (self.repeat_delay > 0) rep[0] = self.repeat_delay;
-        if (self.repeat_rate > 0) rep[1] = 1000 / self.repeat_rate;
-        if (sys.ioctl(fd, EVIOCSREP, &rep) != 0) log.debug("key repeat not set on a keyboard (errno {d})", .{sys.errno()});
+    /// A setting left at 0 means what the keyboard had before anyone's settings touched it: the kernel
+    /// keeps the value on the device, for every VT, so leaving it alone would leave the last user's.
+    fn repeatFor(was: [2]c_uint, delay_ms: u32, rate_hz: u32) [2]c_uint {
+        return .{ if (delay_ms > 0) delay_ms else was[0], if (rate_hz > 0) 1000 / rate_hz else was[1] };
+    }
+
+    fn applyRepeat(self: *const Input, d: Device) void {
+        const was = d.repeat_was orelse return;
+        var rep = repeatFor(was, self.repeat_delay, self.repeat_rate);
+        if (sys.ioctl(d.fd, EVIOCSREP, &rep) != 0) log.debug("key repeat not set on a keyboard (errno {d})", .{sys.errno()});
     }
 
     /// Close the devices (and the watch): done when the VT is released, so a
     /// background console reads nothing and wakes for nothing.
     pub fn closeAll(self: *Input) void {
-        for (self.devices.items) |d| _ = sys.close(d.fd);
+        for (self.devices.items) |d| {
+            if (d.repeat_was) |was| {
+                var rep = was;
+                _ = sys.ioctl(d.fd, EVIOCSREP, &rep);
+            }
+            _ = sys.close(d.fd);
+        }
         self.devices.clearRetainingCapacity();
         if (self.watch_fd >= 0) {
             _ = sys.close(self.watch_fd);
@@ -237,11 +247,15 @@ pub const Input = struct {
                 return;
             }
         }
+        if (kind == .keyboard) {
+            var rep: [2]c_uint = .{ 0, 0 };
+            if (sys.ioctl(fd, EVIOCGREP, &rep) == 0) dev.repeat_was = rep;
+        }
         self.devices.append(self.allocator, dev) catch {
             _ = sys.close(fd);
             return;
         };
-        if (kind == .keyboard) self.applyRepeat(fd);
+        if (kind == .keyboard) self.applyRepeat(dev);
         var name: [64]u8 = @splat(0);
         _ = sys.ioctl(fd, eviocgname(name.len), &name);
         log.info("input: event{d} {s} ({s})", .{ number, @tagName(kind), std.mem.sliceTo(&name, 0) });
@@ -526,4 +540,11 @@ test "a keypad on its own is a keyboard" {
     var key_bits: [32]u8 = @splat(0);
     for ([_]usize{ KEY_KP1, KEY_KPENTER }) |k| key_bits[k / 8] |= @as(u8, 1) << @intCast(k % 8);
     try std.testing.expectEqual(@as(?Kind, .keyboard), classify(&.{1 << EV_KEY}, &key_bits, &.{}, &.{}));
+}
+
+test "key repeat goes back to what the keyboard had when no setting asks for another" {
+    const was = [2]c_uint{ 250, 33 };
+    try std.testing.expectEqual([2]c_uint{ 600, 50 }, Input.repeatFor(was, 600, 20));
+    try std.testing.expectEqual([2]c_uint{ 1, 33 }, Input.repeatFor(was, 1, 0));
+    try std.testing.expectEqual(was, Input.repeatFor(was, 0, 0));
 }

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A user's key repeat no longer stays on the keyboard after logout or on other consoles.
 - Ctrl or Alt still held after switching to a console are known there.
 - Caps Lock uses the keymap's Shift level for letters, as the kernel does.
 - Keymaps' lock and sticky modifiers, CapsShift, and characters placed on Ctrl or Alt combinations work.
