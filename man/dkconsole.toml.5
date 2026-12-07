@@ -72,9 +72,9 @@ Path to a font file: a PSF font (PSF1 or PSF2, plain or gzipped as .psf.gz) or a
 Font files (PSF or TrueType), separated by commas or spaces, for characters the main font lacks.
 .TP
 .B font\-size
-(default 24)
+(default 0)
 .br
-Height of a character cell in pixels. The built\-in font comes in 16, 24, 32 and 64; a TrueType font takes any size. 0 chooses from the screen's physical size, keeping at least 80x24 characters. A PSF font (the ones in /usr/share/consolefonts) has a fixed size of its own, so font\-size does not change it: choose another font file for another size (CyrSlav\-Terminus20x10 is 20 pixels high, for example).
+Height of a character cell in pixels. The built\-in font comes in 16, 24, 32 and 64; a TrueType font takes any size. 0 chooses from the screen's physical size: at least 24, or 16 on a screen too small for 80x24 characters at 24. A PSF font (the ones in /usr/share/consolefonts) has a fixed size of its own, so font\-size does not change it: choose another font file for another size (CyrSlav\-Terminus20x10 is 20 pixels high, for example).
 .TP
 .B scale
 (default 1)

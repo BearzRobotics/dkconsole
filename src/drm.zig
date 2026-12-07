@@ -620,7 +620,8 @@ pub fn pickMode(modes: []const ModeInfo) ?ModeInfo {
 }
 
 /// Pick the built-in font height (16, 24, 32 or 64) for a screen (SPEC.md 5.11,
-/// *Fonts*): about the same physical size everywhere, never below 80x24 cells.
+/// *Fonts*): about the same physical size everywhere, at least 24 so that it can
+/// be read comfortably, and never so large that fewer than 80x24 cells fit.
 pub fn chooseFontHeight(width_px: u32, height_px: u32, mm_height: u32) u32 {
     const sizes = [_]u32{ 64, 32, 24, 16 };
     var want: u32 = 16;
@@ -642,6 +643,8 @@ pub fn chooseFontHeight(width_px: u32, height_px: u32, mm_height: u32) u32 {
         // Unknown size (virtual machines, simpledrm): go by resolution.
         want = if (height_px >= 4000) 64 else if (height_px >= 2000) 32 else if (height_px >= 1300) 24 else 16;
     }
+    // 16 is hard to read on today's monitors and televisions.
+    want = @max(want, 24);
     // Keep at least 80x24 cells: the cell is half as wide as it is tall.
     for (sizes) |s| {
         if (s > want) continue;
@@ -670,14 +673,14 @@ test "structure sizes match the kernel" {
 }
 
 test "font height follows physical size and keeps 80x24" {
-    // 24-inch 1080p: about 3.6 px/mm -> 17 px target -> 16.
-    try testing.expectEqual(@as(u32, 16), chooseFontHeight(1920, 1080, 300));
+    // 24-inch 1080p: about 3.6 px/mm -> 17 px target, raised to the minimum of 24.
+    try testing.expectEqual(@as(u32, 24), chooseFontHeight(1920, 1080, 300));
     // 27-inch 4K monitor: about 6.4 px/mm -> 30 px target -> 32.
     try testing.expectEqual(@as(u32, 32), chooseFontHeight(3840, 2160, 336));
     // 14-inch 4K laptop: 12 px/mm -> 56 px target -> 64 (32 would be a 2.7 mm cell).
     try testing.expectEqual(@as(u32, 64), chooseFontHeight(3840, 2160, 180));
     // Unknown size, 1366x768.
-    try testing.expectEqual(@as(u32, 16), chooseFontHeight(1366, 768, 0));
+    try testing.expectEqual(@as(u32, 24), chooseFontHeight(1366, 768, 0));
     // 640x480 can only hold 16 and still have 80 columns (640 / 8).
     try testing.expectEqual(@as(u32, 16), chooseFontHeight(640, 480, 0));
     // A 72-inch television at 1080p: 24, so the text can be read from the sofa.

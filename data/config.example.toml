@@ -18,11 +18,11 @@ font = ""
 # the main font lacks.
 fallback-fonts = ""
 # Height of a character cell in pixels. The built-in font comes in 16, 24, 32 and 64;
-# a TrueType font takes any size. 0 chooses from the screen's physical size,
-# keeping at least 80x24 characters. A PSF font (the ones in /usr/share/consolefonts) has a
+# a TrueType font takes any size. 0 chooses from the screen's physical size: at
+# least 24, or 16 on a screen too small for 80x24 characters at 24. A PSF font (the ones in /usr/share/consolefonts) has a
 # fixed size of its own, so font-size does not change it: choose another font file for
 # another size (CyrSlav-Terminus20x10 is 20 pixels high, for example).
-font-size = 24
+font-size = 0
 # 1, or 2 to double every pixel on very dense screens.
 scale = 1
 # Display mode, WIDTHxHEIGHT or WIDTHxHEIGHT@HZ, for example "1920x1080". Empty,

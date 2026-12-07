@@ -32,7 +32,7 @@ pub const color_schemes = termcore.schemes.names;
 pub const keys = [_]Key{
     .{ .name = "font", .kind = .string, .default = "" },
     .{ .name = "fallback-fonts", .kind = .list, .default = "" },
-    .{ .name = "font-size", .kind = .int, .default = "24", .min = 0, .max = 128 },
+    .{ .name = "font-size", .kind = .int, .default = "0", .min = 0, .max = 128 },
     .{ .name = "scale", .kind = .int, .default = "1", .min = 1, .max = 2 },
     // Space around the text, in pixels, and the largest grid to use (0: as large as fits).
     .{ .name = "padding", .kind = .int, .default = "0", .min = 0, .max = 500 },
@@ -572,7 +572,7 @@ test "status bar settings" {
     const d = Settings.resolve(.{}, 1);
     try testing.expectEqualStrings("top", d.status_bar);
     try testing.expect(!d.clock_24h);
-    try testing.expectEqual(@as(u32, 24), d.font_size);
+    try testing.expectEqual(@as(u32, 0), d.font_size);
     var etc = try ini.Document.parse(testing.allocator, "[console]\nstatus-bar = \"bottom\"\nclock-24h = true\n[vt.2]\nstatus-bar = \"middle\"\n");
     defer etc.deinit();
     const s1 = Settings.resolve(.{ .etc = &etc }, 1);

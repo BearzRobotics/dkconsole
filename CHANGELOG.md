@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **New defaults:** the status bar is on, at the top, with a 12-hour clock and US dates, and the font is the built-in Spleen at 24 pixels (`font-size` was 0, chosen from the screen). To get the old behaviour: `status-bar = "off"`, `clock-24h = true`, `date-format = "iso"`, `font-size = 0`.
+- **New defaults:** the status bar is on, at the top, with a 12-hour clock and US dates, and the automatic font size is never below 24 pixels unless the screen is too small for 80x24. To get the old behaviour: `status-bar = "off"`, `clock-24h = true`, `date-format = "iso"`, `font-size = 16` (or the size you had).
 - **Copy without a mouse:** Ctrl+Shift+Space or Ctrl+Shift+X opens a keyboard copy mode (move with arrows or `hjkl`, `v`/`V` to select, Enter or `y` to copy, Esc to leave).
 
 ## 0.4.0-rc3 (release candidate)

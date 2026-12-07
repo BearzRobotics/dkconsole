@@ -2441,7 +2441,7 @@ fn testConsole(a: std.mem.Allocator) !*Console {
     c.settings.issue_file = "";
     // The tests' arithmetic is for 8x16 cells and no bar, whatever the shipped defaults are.
     c.settings.status_bar = "off";
-    c.settings.font_size = 0;
+    c.settings.font_size = 16;
     c.scheme = termcore.schemes.scheme("campbell");
     c.renderer.cell_w = 8;
     c.renderer.cell_h = 16;

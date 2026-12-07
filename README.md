@@ -46,7 +46,7 @@ meaning of every key are in `data/config.example.toml` (installed to
 `share/dkconsole/config.example.toml`). Changes apply to running consoles at once, except
 `fallback`, which is read when a console starts. The ones people reach for first: `font`/`font-size`/`scale`, `mode` (a display
 resolution such as `1920x1080@60`), `display` (which connector), `issue-file` and `login-program`.
-The default is the built-in Spleen font at 24 pixels. `font-size` sets the cell height for the built-in font and for TrueType fonts; a PSF font (`/usr/share/consolefonts`) has
+The default is the built-in Spleen font, sized for the screen: at least 24 pixels (32 or 64 on dense screens), and 16 only where 80x24 would not fit at 24. `font-size` sets the cell height for the built-in font and for TrueType fonts; a PSF font (`/usr/share/consolefonts`) has
 a fixed size of its own and ignores it, so pick another font file for another size.
 
 ```
