@@ -108,12 +108,12 @@ fn decodeWork(bytes: []const u8, dest: []u8) Error!Dim {
 fn run(allocator: std.mem.Allocator, claimed: u64, input: []const u8, comptime work: fn ([]const u8, []u8) Error!Dim) Error!Decoded {
     const pixel_bytes = std.math.mul(usize, std.math.cast(usize, claimed) orelse return error.TooBig, 4) catch return error.TooBig;
     if (isolate_decoding and can_isolate) {
-        if (runIsolated(allocator, pixel_bytes, input, work)) |result| return result else |e| switch (e) {
-            // No child could be made (forbidden by a sandbox, or no memory):
-            // decode here rather than not at all.
-            error.NoChild => {},
-            else => |real| return real,
-        }
+        // With no child (no memory, no processes) the picture is refused: its bytes come from whatever
+        // is running, and are not to be parsed inside the console itself.
+        return runIsolated(allocator, pixel_bytes, input, work) catch |e| switch (e) {
+            error.NoChild => error.OutOfMemory,
+            else => |real| real,
+        };
     }
     const buf = try allocator.alloc(u8, pixel_bytes);
     defer allocator.free(buf);
@@ -519,4 +519,19 @@ test "a program that has much memory mapped can still decode in the child" {
     defer _ = linux.munmap(@ptrFromInt(m), size);
     const img = try decodeConfigured(std.testing.allocator, test_png);
     img.deinit(std.testing.allocator);
+}
+
+test "with no child for the decoder the picture is refused, not parsed here" {
+    if (!can_isolate or linux.geteuid() == 0) return error.SkipZigTest; // root is not held to the limit
+    var old: linux.rlimit = undefined;
+    _ = linux.getrlimit(.NPROC, &old);
+    _ = linux.setrlimit(.NPROC, &.{ .cur = 1, .max = old.max });
+    defer _ = linux.setrlimit(.NPROC, &old);
+    const Work = struct {
+        fn one(_: []const u8, dest: []u8) Error!Dim {
+            @memset(dest, 0);
+            return .{ .width = 1, .height = 1 };
+        }
+    };
+    try std.testing.expectError(error.OutOfMemory, run(std.testing.allocator, 1, "", Work.one));
 }
