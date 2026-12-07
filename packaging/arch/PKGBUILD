@@ -1,0 +1,51 @@
+# Maintainer: Dakota James Owen Keeler
+#
+# Not published yet. Before use: set pkgver to a release that exists, then run `updpkgsums`.
+pkgname=dkconsole
+pkgver=0.4.0
+pkgrel=1
+pkgdesc="Terminal for the Linux virtual consoles, drawn with DRM/KMS, in place of agetty"
+arch=('x86_64')
+url="https://github.com/BearzRobotics/dkconsole"
+# The program; DKTermCore; the compiled-in libraries (Wuffs under its MIT choice); the Spleen fonts.
+license=('GPL-2.0-or-later' 'LGPL-2.0-or-later' 'MIT' 'BSD-2-Clause')
+depends=()
+makedepends=('zig>=0.17.1')
+install=dkconsole.install
+options=('!debug')
+# The vendored tarball holds every dependency, so nothing is fetched while building.
+source=("$url/releases/download/v$pkgver/$pkgname-$pkgver-vendored.tar.gz")
+sha256sums=('REPLACE_WITH_THE_RELEASE_CHECKSUM')
+
+# A static musl binary, the build that is tested: it needs no libraries. cpu=baseline, so that a
+# package built on one processor runs on every x86_64 one.
+_zigflags=(--system zig-pkg -Dtarget=x86_64-linux-musl -Dcpu=baseline -Doptimize=ReleaseSafe
+  # Arch has no dinit by default: keep those files out of /usr/etc.
+  -Ddinit-dir=share/dkconsole/dinit.d)
+
+build() {
+  cd "$pkgname-$pkgver"
+  zig build "${_zigflags[@]}" --prefix "$srcdir/stage/usr"
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  zig build test --system zig-pkg -Dcpu=baseline
+}
+
+package() {
+  mkdir -p "$pkgdir"
+  cp -a stage/usr "$pkgdir/"
+
+  cd "$pkgname-$pkgver"
+  local lic="$pkgdir/usr/share/licenses/$pkgname"
+  install -Dm644 LICENSE "$lic/LICENSE"
+  install -Dm644 third_party/spleen/LICENSE "$lic/LICENSE.spleen"
+  install -Dm644 third_party/zigimg/LICENSE "$lic/LICENSE.zigimg"
+  local dep
+  for dep in dkterm toml ghostty uucode translate_c; do
+    install -Dm644 zig-pkg/"$dep"-*/LICENSE* "$lic/LICENSE.$dep"
+  done
+  # Wuffs is the one zig-pkg entry with this pair of files and a hashed name.
+  install -Dm644 zig-pkg/N-V-__8AAP5JWgCGP_AD0teWpa4krRvE9VPZzvviGdbmN4jI/LICENSE-MIT "$lic/LICENSE.wuffs"
+}

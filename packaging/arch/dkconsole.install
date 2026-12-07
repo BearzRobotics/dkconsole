@@ -1,0 +1,21 @@
+post_install() {
+  cat <<'EOF'
+dkconsole is installed but not enabled. To give it a virtual terminal (tty2 here):
+
+    systemctl disable --now getty@tty2.service
+    systemctl enable --now dktty2.service
+
+Keep an ordinary getty on at least one other VT. Settings: dkconsole.toml(5).
+EOF
+}
+
+pre_remove() {
+  # A VT left to a removed program would have no login.
+  local n
+  for n in 1 2 3 4 5 6 7 8 9; do
+    if systemctl is-enabled --quiet "dktty$n.service" 2>/dev/null; then
+      systemctl disable "dktty$n.service"
+      echo "dktty$n was disabled; for a login there: systemctl enable --now getty@tty$n.service"
+    fi
+  done
+}

@@ -141,6 +141,11 @@ tests() {
     check "the login gets the default TERM and COLORTERM" wait_serial "ENV TERM=xterm-256color COLORTERM=truecolor" 30
 
     echo "== status bar, switched on and off while the console runs"
+    settle 3; shot b0_default
+    check "the bar is at the top by default"          bash -c "[ \$($TOOLS band $CACHE/b0_default.ppm 0 16) -gt 50 ]"
+    n=$(count 'columns x [0-9]* rows')
+    $TOOLS type 'dkconsole config set status-bar off\n'
+    check "the default bar can be turned off"         wait_count 'columns x [0-9]* rows' $((n + 1)) 30
     rows0=$(grep -o 'columns x [0-9]* rows' serial.log | tail -1 | grep -o '[0-9]*' | tail -1)
     n0=$(count "columns x $rows0 rows")
     $TOOLS type 'dkconsole config set status-bar top\n'
