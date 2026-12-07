@@ -23,6 +23,9 @@ pub const State = struct {
     /// Every later start goes to the fallback, until `recovery reset` or
     /// reboot.
     latched: bool = false,
+    /// The settings are being read. Left set by a crash while reading them: the
+    /// fallback must then do without them.
+    reading_settings: bool = false,
     /// When the recent failures were noticed, in seconds since boot.
     failures: [max_failures]i64 = undefined,
     count: u32 = 0,
@@ -78,6 +81,8 @@ pub const State = struct {
                 state.running = true;
             } else if (std.mem.eql(u8, name, "latched")) {
                 state.latched = true;
+            } else if (std.mem.eql(u8, name, "reading-settings")) {
+                state.reading_settings = true;
             } else if (std.mem.eql(u8, name, "failure")) {
                 const when = std.fmt.parseInt(i64, words.next() orelse "", 10) catch continue;
                 if (state.count < max_failures) {
@@ -93,6 +98,7 @@ pub const State = struct {
         try w.print("boot {s}\n", .{boot});
         if (self.running) try w.writeAll("running\n");
         if (self.latched) try w.writeAll("latched\n");
+        if (self.reading_settings) try w.writeAll("reading-settings\n");
         for (self.failures[0..self.count]) |when| try w.print("failure {d}\n", .{when});
     }
 };
@@ -188,6 +194,14 @@ test "the third failure within a minute latches the fallback" {
     try std.testing.expect(s.latched and !s.running);
     // A fallback getty that lasts does not clear it.
     try std.testing.expect(s.start(10_000));
+}
+
+test "a crash while reading the settings is remembered" {
+    var buf: [256]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try (State{ .running = true, .reading_settings = true }).write(&w, "b");
+    var s = State.parse(w.buffered(), "b");
+    try std.testing.expect(s.reading_settings and !s.start(100));
 }
 
 test "orderly stops and restarts are not failures" {

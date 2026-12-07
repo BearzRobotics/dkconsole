@@ -449,12 +449,27 @@ pub const Console = struct {
         // A crash cannot restore the VT, so every start does (SPEC.md 5.11).
         self.vtdev.restoreText();
 
+        // The start is counted before anything else is done, so that a crash while reading the
+        // settings still ends at the getty. Fixed memory: this must not depend on the heap.
+        var early_buf: [4096]u8 = undefined;
+        var early: std.heap.FixedBufferAllocator = .init(&early_buf);
+        const early_mem = early.allocator();
+        var history = fallback.load(early_mem, self.vt_num);
+        const use_getty = history.start(fallback.bootSeconds());
+        // The configured fallback command is in the settings, unless reading them is what crashes.
+        if (use_getty and history.reading_settings) {
+            log.err("reading the settings crashed; using the plain getty until `dkconsole recovery reset` or reboot", .{});
+            fallback.save(early_mem, self.vt_num, history) catch {};
+            fallback.execFallback(early_mem, config.find("fallback").?.default, &self.vtdev);
+            return 1;
+        }
+        history.reading_settings = true;
+        fallback.save(early_mem, self.vt_num, history) catch |err| log.warn("cannot record this start: {s}", .{@errorName(err)});
         self.loadSettings();
-        var history = fallback.load(a, self.vt_num);
+        history.reading_settings = false;
         var uts: issue.Uts = .{};
         const sysinfo = uts.system("");
         log.info("dkconsole {s} on {s} {s} {s}", .{ build_options.version, sysinfo.sysname, sysinfo.release, sysinfo.machine });
-        const use_getty = history.start(fallback.bootSeconds());
         log.info("starting on tty{d}: {d} failure(s) on record, euid {d}", .{ self.vt_num, history.count, std.c.geteuid() });
         self.saveHistory(history);
         if (use_getty) {
