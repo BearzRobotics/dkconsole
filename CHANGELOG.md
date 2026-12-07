@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A picture's z-index is honoured: below zero it goes under the text, far below zero also under coloured cell backgrounds, so a program's menus can sit over a picture. Before, every picture covered the text.
 - Dragging works in programs that use the mouse (tmux pane borders and selection, vim): the drag was never reported to them.
 - A joined emoji (a program that turns on grapheme clustering, mode 2027) draws its first picture instead of all of them on top of each other.
 - The key help says how to use copy mode.

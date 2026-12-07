@@ -1661,15 +1661,11 @@ pub const Console = struct {
             @memset(dm.rows.items, false);
         } else if (dm.full) {
             self.renderer.drawMargins(buf, self.origin_y, self.rows, render.pack(self.state.colors.background));
-            for (0..self.state.rows) |y| self.renderer.drawRow(buf, self.origin_x, self.origin_y, &self.state, y, cursor);
-            self.drawImages(buf, null);
+            self.paintGrid(buf, cursor, null);
         } else {
             // A row redrawn from its cells loses the picture under it: paint it again, in that row only.
             for (dm.rows.items, 0..) |d, y| {
-                if (d and y < self.state.rows) {
-                    self.renderer.drawRow(buf, self.origin_x, self.origin_y, &self.state, y, cursor);
-                    if (self.images_shown) self.drawImages(buf, y);
-                }
+                if (d and y < self.state.rows) self.paintGrid(buf, cursor, y);
             }
         }
         dm.full = false;
@@ -2169,7 +2165,33 @@ pub const Console = struct {
 
     /// Pictures the terminal was asked to show (the kitty graphics protocol: `icat`, `kitten icat`),
     /// above the text, in the order of their z-index. The grid's pixel rectangle clips them.
-    fn drawImages(self: *Console, buf: *const drm.Buffer, only_row: ?usize) void {
+    /// The cells and the pictures, for the whole grid or one row of it. A picture with a negative
+    /// z-index goes under the text, one far below zero also under cells with a background of their own.
+    fn paintGrid(self: *Console, buf: *const drm.Buffer, cursor: ?render.Cursor, only_row: ?usize) void {
+        var under = false;
+        var it = self.state.imagePlacementIterator();
+        while (it.next()) |p| {
+            if (p.layer != .above_text) under = true;
+        }
+        const first = only_row orelse 0;
+        const end = if (only_row) |r| r + 1 else self.state.rows;
+        if (!under) {
+            for (first..end) |y| self.renderer.drawRow(buf, self.origin_x, self.origin_y, &self.state, y, cursor);
+            return self.drawImages(buf, only_row, null);
+        }
+        const layers = [_]struct { render.Renderer.Pass, vt.RenderState.ImageLayer }{
+            .{ .base, .below_background },
+            .{ .backgrounds, .below_text },
+            .{ .text, .above_text },
+        };
+        for (layers) |layer| {
+            for (first..end) |y| self.renderer.drawRowPass(buf, self.origin_x, self.origin_y, &self.state, y, cursor, layer[0]);
+            self.drawImages(buf, only_row, layer[1]);
+        }
+    }
+
+    /// The pictures of one layer, or with none given all of them, lowest first.
+    fn drawImages(self: *Console, buf: *const drm.Buffer, only_row: ?usize, layer: ?vt.RenderState.ImageLayer) void {
         var list: [max_images]vt.RenderState.ImagePlacement = undefined;
         var n: usize = 0;
         var it = self.state.imagePlacementIterator();
@@ -2193,6 +2215,7 @@ pub const Console = struct {
         else
             .{ .x = self.origin_x, .y = self.origin_y, .w = @as(u32, self.cols) * self.renderer.cell_w, .h = @as(u32, self.rows) * self.renderer.cell_h };
         for (list[0..n]) |p| {
+            if (layer) |l| if (p.layer != l) continue;
             const img = storage.imageById(p.image_id) orelse continue;
             const bytes = switch (img.data) {
                 .complete => |d| d,
@@ -2218,8 +2241,7 @@ pub const Console = struct {
     fn paintScene(self: *Console, buf: *const drm.Buffer) void {
         self.renderer.drawMargins(buf, self.origin_y, self.rows, render.pack(self.state.colors.background));
         const cursor = self.cursorToDraw();
-        for (0..self.state.rows) |y| self.renderer.drawRow(buf, self.origin_x, self.origin_y, &self.state, y, cursor);
-        self.drawImages(buf, null);
+        self.paintGrid(buf, cursor, null);
         self.drawStatusBar(buf);
         self.drawScrollbar(buf);
     }
@@ -2961,7 +2983,7 @@ test "kitty graphics: the support query is answered and a placed picture is draw
     @memset(bytes, 0);
     const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = 640 * 4, .size = bytes.len, .width = 640, .height = 400, .pixels = bytes };
     try std.testing.expect(!c.hasPlaceholderImages()); // an ordinary placement, drawn by position
-    c.drawImages(&buf, null);
+    c.drawImages(&buf, null, null);
     try std.testing.expect(c.images_shown);
     const x: u32 = @intCast(c.origin_x + @as(u32, @intCast(p.x)) * 8 + 1);
     const y: u32 = @intCast(c.origin_y + @as(u32, @intCast(p.y)) * 16 + 1);
@@ -2999,8 +3021,7 @@ test "kitty graphics: typing over a picture and redrawing only the damaged rows 
     try c.state.update(a, &c.term);
     const cursor = c.cursorToDraw();
     for ([_]usize{ 4, old_cursor_row }) |y| {
-        c.renderer.drawRow(&bi, c.origin_x, c.origin_y, &c.state, y, cursor);
-        if (c.images_shown) c.drawImages(&bi, y);
+        c.paintGrid(&bi, cursor, y);
     }
     c.paintScene(&bf);
     try std.testing.expectEqualSlices(u8, full, inc);
@@ -3066,8 +3087,7 @@ test "kitty graphics: a full-screen picture scrolled by output and typed over re
         } else {
             const rd = c.state.row_data.slice();
             for (rd.items(.dirty), 0..) |d, y| if (d or y == old_row or (cursor != null and cursor.?.y == y)) {
-                c.renderer.drawRow(&bi, c.origin_x, c.origin_y, &c.state, y, cursor);
-                if (c.images_shown) c.drawImages(&bi, y);
+                c.paintGrid(&bi, cursor, y);
             };
             c.drawStatusBar(&bi);
         }
@@ -3097,8 +3117,8 @@ test "kitty graphics: extreme sizes and offsets from a program do not crash the 
     for (hostile) |cmd| {
         c.stream.nextSlice(cmd);
         try c.state.update(a, &c.term);
-        c.drawImages(&buf, null);
-        for (0..c.rows) |row| c.drawImages(&buf, row);
+        c.drawImages(&buf, null, null);
+        for (0..c.rows) |row| c.drawImages(&buf, row, null);
     }
 }
 
@@ -3127,7 +3147,7 @@ test "kitty graphics: a PNG sent as it is (icat) is decoded and drawn" {
     defer a.free(bytes);
     @memset(bytes, 0);
     const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = 640 * 4, .size = bytes.len, .width = 640, .height = 400, .pixels = bytes };
-    c.drawImages(&buf, null);
+    c.drawImages(&buf, null, null);
     const x: u32 = @intCast(c.origin_x + @as(u32, @intCast(p.x)) * 8 + 1);
     const y: u32 = @intCast(c.origin_y + @as(u32, @intCast(p.y)) * 16 + 1);
     try std.testing.expectEqual(@as(u32, 0x0000FF), buf.row(y)[x]);
@@ -3649,4 +3669,33 @@ test "a program is told which button a drag holds" {
         _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 10_000_000 }, null);
     }
     try std.testing.expect(try screenHas(c, "[<0;1;1M^[[<32;11;1M^[[<0;11;1m"));
+}
+
+test "kitty graphics: the z-index puts a picture over the text, under it, or under coloured cells" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 640, 400);
+    try c.buildLayout();
+    c.resizeTerminal();
+    const bytes = try a.alignedAlloc(u8, .fromByteUnits(4096), 640 * 400 * 4);
+    defer a.free(bytes);
+    const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = 640 * 4, .size = bytes.len, .width = 640, .height = 400, .pixels = bytes };
+    // A full block of white text, then a cell with a red background, with a blue picture over both.
+    c.stream.nextSlice("\x1b[?25l\x1b[38;2;255;255;255m\u{2588}\x1b[48;2;255;0;0m \x1b[0m");
+    const Case = struct { z: []const u8, text: u32, coloured: u32 };
+    for ([_]Case{
+        .{ .z = "0", .text = 0x0000FF, .coloured = 0x0000FF },
+        .{ .z = "-1", .text = 0xFFFFFF, .coloured = 0x0000FF },
+        .{ .z = "-1073741825", .text = 0xFFFFFF, .coloured = 0xFF0000 },
+    }) |case| {
+        var seq: [96]u8 = undefined;
+        // One blue pixel stretched over two cells, at the top left.
+        c.stream.nextSlice(try std.fmt.bufPrint(&seq, "\x1b_Ga=d,d=A,q=2\x1b\\\x1b[H\x1b_Ga=T,f=24,s=1,v=1,c=2,r=1,C=1,z={s},q=2;AAD/\x1b\\", .{case.z}));
+        try c.state.update(a, &c.term);
+        c.paintScene(&buf);
+        const row = buf.row(c.origin_y + 8);
+        try std.testing.expectEqual(case.text, row[c.origin_x + 4] & 0xFFFFFF);
+        try std.testing.expectEqual(case.coloured, row[c.origin_x + 12] & 0xFFFFFF);
+    }
 }

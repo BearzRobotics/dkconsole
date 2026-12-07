@@ -137,7 +137,8 @@ pub const Renderer = struct {
 
     fn cellCodepoint(raw: vt.Cell) u21 {
         return switch (raw.content_tag) {
-            .codepoint, .codepoint_grapheme => raw.content.codepoint.data,
+            // The placeholder of a picture made of cells is not a character to draw.
+            .codepoint, .codepoint_grapheme => if (raw.content.codepoint.data == 0x10EEEE) 0 else raw.content.codepoint.data,
             else => 0,
         };
     }
@@ -160,11 +161,11 @@ pub const Renderer = struct {
         cp: u21,
         cells_wide: u32,
         fg: u32,
-        bg: u32,
+        bg: ?u32,
         flags: @FieldType(vt.Style, "flags"),
     ) void {
         const w = self.cell_w * cells_wide;
-        fill(buf, px, py, w, self.cell_h, bg);
+        if (bg) |color| fill(buf, px, py, w, self.cell_h, color);
         if (flags.invisible) return;
 
         const is_blank = cp == 0 or cp == ' ';
@@ -250,6 +251,11 @@ pub const Renderer = struct {
         fill(buf, x0 + w - s, y0, s, h, fg);
     }
 
+    /// What of a row to paint. `all` is everything at once; the other three are the same in layers, so
+    /// that pictures can go between them: the page's own background, then the cells that have a colour
+    /// of their own, then the text and the cursor.
+    pub const Pass = enum { all, base, backgrounds, text };
+
     /// Draw row `y` completely: every cell, then the cursor if it is on this row.
     pub fn drawRow(
         self: *const Renderer,
@@ -259,6 +265,19 @@ pub const Renderer = struct {
         state: *const vt.RenderState,
         y: usize,
         cursor: ?Cursor,
+    ) void {
+        self.drawRowPass(buf, origin_x, origin_y, state, y, cursor, .all);
+    }
+
+    pub fn drawRowPass(
+        self: *const Renderer,
+        buf: *const drm.Buffer,
+        origin_x: u32,
+        origin_y: u32,
+        state: *const vt.RenderState,
+        y: usize,
+        cursor: ?Cursor,
+        pass: Pass,
     ) void {
         const row_data = state.row_data.slice();
         const cells = row_data.items(.cells)[y];
@@ -271,8 +290,11 @@ pub const Renderer = struct {
 
         // Margins at the sides of the grid carry the background colour too.
         const bg_default = pack(state.colors.background);
-        fill(buf, 0, py, origin_x, self.cell_h, bg_default);
-        fill(buf, origin_x + @as(u32, @intCast(n)) * self.cell_w, py, buf.width, self.cell_h, bg_default);
+        if (pass == .all or pass == .base) {
+            fill(buf, 0, py, origin_x, self.cell_h, bg_default);
+            fill(buf, origin_x + @as(u32, @intCast(n)) * self.cell_w, py, buf.width, self.cell_h, bg_default);
+        }
+        if (pass == .base) return fill(buf, origin_x, py, @as(u32, @intCast(n)) * self.cell_w, self.cell_h, bg_default);
 
         var x: usize = 0;
         while (x < n) : (x += 1) {
@@ -281,15 +303,22 @@ pub const Renderer = struct {
             const style = if (raw.style_id != 0) styles[x] else vt.Style{};
             const sel = if (selection) |r| x >= r[0] and x <= r[1] else false;
             var colors = cellColors(state, raw, style, sel, self.bold_bright);
+            const wide: u32 = if (raw.wide == .wide) 2 else 1;
+            const cx = origin_x + @as(u32, @intCast(x)) * self.cell_w;
+            if (pass == .backgrounds) {
+                if (pack(colors.bg) != bg_default) fill(buf, cx, py, self.cell_w * wide, self.cell_h, pack(colors.bg));
+                continue;
+            }
             const is_cursor = if (cursor) |c| c.y == y and c.x == x else false;
             if (is_cursor and cursor.?.style == .block) {
                 colors.bg = cursor.?.color;
                 colors.fg = state.colors.background;
             }
-            const wide: u32 = if (raw.wide == .wide) 2 else 1;
-            const cx = origin_x + @as(u32, @intCast(x)) * self.cell_w;
-            self.drawCell(buf, cx, py, cellCodepoint(raw), wide, pack(colors.fg), pack(colors.bg), style.flags);
-            if (raw.content_tag == .codepoint_grapheme and !style.flags.invisible) {
+            // In the text pass the background is already there; only a block cursor brings its own.
+            const fill_bg = pass == .all or (is_cursor and cursor.?.style == .block);
+            const cp = cellCodepoint(raw);
+            self.drawCell(buf, cx, py, cp, wide, pack(colors.fg), if (fill_bg) pack(colors.bg) else null, style.flags);
+            if (raw.content_tag == .codepoint_grapheme and cp != 0 and !style.flags.invisible) {
                 for (overlaid(graphemes[x])) |mark| self.drawMark(buf, cx, py, mark, wide, pack(colors.fg), style.flags.bold);
             }
             if (is_cursor) {
