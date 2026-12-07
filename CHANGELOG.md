@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Mouse movement is reported when the pointer changes cell, not for every movement.
 - Copy mode's letter keys follow the keyboard layout.
 - The cursor no longer disappears on the second half of a wide character, and word movement treats it as one.
 - A scroll-bar drag or copy-mode highlight no longer survives a VT switch.

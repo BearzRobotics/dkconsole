@@ -148,6 +148,7 @@ const session_check_ms = 300;
 
 /// The most pictures drawn in one frame.
 const max_images = 64;
+const MouseCell = std.meta.Child(std.meta.Child(@FieldType(vt.input.MouseEncodeOptions, "last_cell")));
 /// The most files `fallback-fonts` may name.
 const max_fallback_fonts = 8;
 /// The largest font file read, packed or unpacked.
@@ -462,6 +463,8 @@ pub const Console = struct {
     pointer_shown_rows: ?[2]u32 = null,
     selecting: bool = false,
     /// The button a program was last told is down, for its drag reports.
+    /// The cell of the last mouse report, so that movement inside it says nothing.
+    mouse_cell: MouseCell = null,
     held_button: vt.input.MouseButton = .left,
     /// Keyboard copy mode: a cursor (cm_x, cm_y in the visible rows) that the keys move; `v` starts a
     /// selection from there, `V` selects whole lines, Enter or `y` copies. No key reaches the program.
@@ -2336,6 +2339,7 @@ pub const Console = struct {
         };
         var opts = vt.input.MouseEncodeOptions.fromTerminal(&self.term, size);
         opts.any_button_pressed = self.selecting;
+        opts.last_cell = &self.mouse_cell;
         vt.input.encodeMouse(&w, .{
             .action = action,
             .button = button,
@@ -4416,4 +4420,36 @@ test "copy mode goes by the letters printed on the keys" {
     try std.testing.expectEqual(@as(u16, 0), Console.copyCode(16, 'a'));
     try std.testing.expectEqual(@as(u16, 103), Console.copyCode(103, 0)); // arrows
     try std.testing.expectEqual(@as(u16, 36), Console.copyCode(36, 0x43E)); // another script
+}
+
+test "pointer movement inside one cell reports once" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    try useShiftCtrlKeymap(c);
+    defer c.keymap.deinit();
+    var p: [2]c_int = undefined;
+    try std.testing.expect(pipe2(&p, sys.O_NONBLOCK) == 0);
+    defer {
+        _ = sys.close(p[0]);
+        _ = sys.close(p[1]);
+        c.pty = .{ .master = -1, .pid = 0 };
+    }
+    c.pty = .{ .master = p[1], .pid = 0 };
+    c.login_running = true;
+    defer c.login_running = false;
+    setTestOutput(c, 640, 384);
+    try c.buildLayout();
+    c.resizeTerminal();
+    c.stream.nextSlice("\x1b[?1003h\x1b[?1006h");
+    var got: [256]u8 = undefined;
+    c.pointer_x = 1;
+    c.pointer_y = 1;
+    c.sendMouse(.motion, null);
+    try std.testing.expect(sys.read(p[0], &got, got.len) > 0);
+    c.pointer_x = 3;
+    c.sendMouse(.motion, null);
+    try std.testing.expect(sys.read(p[0], &got, got.len) <= 0);
+    c.pointer_x = 20;
+    c.sendMouse(.motion, null);
+    try std.testing.expect(sys.read(p[0], &got, got.len) > 0);
 }
