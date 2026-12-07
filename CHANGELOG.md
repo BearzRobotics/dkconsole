@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Shift+F2 stays blank until the next key press (letting its keys go woke the screen), and Shift or Ctrl are no longer stuck or lost on waking.
 - Keymap characters outside Latin-1 (the euro sign, Greek, Cyrillic, Polish and others) can be typed; they typed nothing.
 - Changes to `padding`, `max-columns` and `max-rows` apply at once, and at login and logout.
 - A picture drawn through placeholder cells (`kitten icat --unicode-placeholder`, tmux) no longer redraws the screen continuously.

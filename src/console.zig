@@ -1788,11 +1788,24 @@ pub const Console = struct {
             else => if (!self.settings.mouse) return,
         }
         self.last_input_ms = nowMs();
-        // The first input after a blank only wakes the screen; it is not typed.
+        // The first input after a blank only wakes the screen; it is not typed. Letting go of a key
+        // (Shift+F2's own, to begin with) does not wake it, and the decoder still hears of every key,
+        // so a modifier is neither left stuck nor lost.
         if (self.blanked) {
-            self.blanked = false;
-            self.markAll();
-            dirty.* = true;
+            const wakes = switch (ev) {
+                .key => |k| k.value == 1,
+                .button => |b| b.pressed,
+                else => true,
+            };
+            switch (ev) {
+                .key => |k| _ = self.decoder.feed(k.code, k.value),
+                else => {},
+            }
+            if (wakes) {
+                self.blanked = false;
+                self.markAll();
+                dirty.* = true;
+            }
             return;
         }
         switch (ev) {
@@ -4119,4 +4132,22 @@ test "padding and size limits apply as soon as the settings change" {
     try sys.writePrivateFile(path, "[console]\npadding = 20\n");
     c.reloadConfig(&dirty);
     try std.testing.expectEqual(@as(u32, 20), c.origin_x);
+}
+
+test "Shift+F2 stays blank when its keys are let go, and no modifier is stuck or lost" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    try useShiftCtrlKeymap(c);
+    defer c.keymap.deinit();
+    var dirty = false;
+    c.handleInput(.{ .key = .{ .code = 42, .value = 1 } }, &dirty);
+    c.handleInput(.{ .key = .{ .code = 60, .value = 1 } }, &dirty);
+    c.handleInput(.{ .key = .{ .code = 60, .value = 2 } }, &dirty); // still held, repeating
+    c.handleInput(.{ .key = .{ .code = 42, .value = 0 } }, &dirty);
+    c.handleInput(.{ .key = .{ .code = 60, .value = 0 } }, &dirty);
+    try std.testing.expect(c.blanked);
+    try std.testing.expect(!c.decoder.shiftHeld());
+    c.handleInput(.{ .key = .{ .code = 29, .value = 1 } }, &dirty); // Ctrl wakes it and stays held
+    try std.testing.expect(!c.blanked);
+    try std.testing.expect(c.decoder.ctrlHeld());
 }
