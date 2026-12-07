@@ -123,7 +123,11 @@ fn bootId(allocator: std.mem.Allocator, buf: []u8) []const u8 {
 }
 
 pub fn statePath(buf: []u8, vt: u32) []const u8 {
-    return std.fmt.bufPrint(buf, "{s}/tty{d}.state", .{ state_dir, vt }) catch "";
+    return statePathIn(buf, state_dir, vt);
+}
+
+fn statePathIn(buf: []u8, dir: []const u8, vt: u32) []const u8 {
+    return std.fmt.bufPrint(buf, "{s}/tty{d}.state", .{ dir, vt }) catch "";
 }
 
 /// Whether the records under `dir` are there but closed to the caller, so that nothing may be said
@@ -137,21 +141,29 @@ pub fn denied(allocator: std.mem.Allocator, dir: []const u8) bool {
 }
 
 pub fn load(allocator: std.mem.Allocator, vt: u32) State {
-    var pb: [64]u8 = undefined;
-    const text = sys.readFile(allocator, statePath(&pb, vt), 1024) catch return .{};
+    return loadFrom(allocator, state_dir, vt);
+}
+
+fn loadFrom(allocator: std.mem.Allocator, dir: []const u8, vt: u32) State {
+    var pb: [128]u8 = undefined;
+    const text = sys.readFile(allocator, statePathIn(&pb, dir, vt), 1024) catch return .{};
     defer allocator.free(text);
     var ib: [64]u8 = undefined;
     return State.parse(text, bootId(allocator, &ib));
 }
 
 pub fn save(allocator: std.mem.Allocator, vt: u32, state: State) !void {
-    var pb: [64]u8 = undefined;
+    return saveIn(allocator, state_dir, vt, state);
+}
+
+fn saveIn(allocator: std.mem.Allocator, dir: []const u8, vt: u32, state: State) !void {
+    var pb: [128]u8 = undefined;
     var ib: [64]u8 = undefined;
     var text: [256]u8 = undefined;
     var w: std.Io.Writer = .fixed(&text);
     try state.write(&w, bootId(allocator, &ib));
-    sys.makePrivateDir(state_dir);
-    try sys.writeFileAtomic(statePath(&pb, vt), w.buffered());
+    sys.makePrivateDir(dir);
+    try sys.writeFileAtomic(statePathIn(&pb, dir, vt), w.buffered());
 }
 
 /// Replace this process with the fallback getty. Only returns if nothing could
@@ -264,4 +276,50 @@ test "records closed to the caller are not reported as absent" {
     try std.testing.expect(!denied(std.testing.allocator, dir)); // empty: nothing there
     _ = chmod(dir, 0);
     try std.testing.expect(denied(std.testing.allocator, dir));
+}
+
+test "the crash record is written to disk and read back" {
+    const a = std.testing.allocator;
+    var nb: [64]u8 = undefined;
+    const dir = sys.testPath(&nb, "state");
+    var pb: [96]u8 = undefined;
+    const file = try std.fmt.bufPrintSentinel(&pb, "{s}/tty3.state", .{dir}, 0);
+    defer {
+        _ = sys.unlink(file.ptr);
+        _ = rmdir(dir.ptr);
+    }
+    var state: State = .{};
+    state.fail(10);
+    state.fail(11);
+    state.fail(12);
+    try saveIn(a, dir, 3, state);
+    const read = loadFrom(a, dir, 3);
+    try std.testing.expect(read.latched);
+    try std.testing.expectEqual(@as(u32, 3), read.count);
+    try std.testing.expect(!loadFrom(a, dir, 4).latched);
+}
+
+extern fn fork() c_int;
+extern fn waitpid(pid: c_int, status: *c_int, options: c_int) c_int;
+extern fn _exit(status: c_int) noreturn;
+
+test "the fallback command is started, with the VT's number" {
+    const a = std.testing.allocator;
+    var nb: [64]u8 = undefined;
+    const base = sys.testPath(&nb, "fallback");
+    var pb: [96]u8 = undefined;
+    const made = try std.fmt.bufPrintSentinel(&pb, "{s}-7", .{base}, 0);
+    defer _ = sys.unlink(made.ptr);
+    var cb: [128]u8 = undefined;
+    const command = try std.fmt.bufPrint(&cb, "/bin/touch {s}-%N", .{base});
+    const pid = fork();
+    if (pid == 0) {
+        const vt: Vt = .{ .fd = -1, .num = 7 };
+        execFallback(a, command, &vt);
+        _exit(1);
+    }
+    var status: c_int = 0;
+    try std.testing.expectEqual(pid, waitpid(pid, &status, 0));
+    try std.testing.expectEqual(@as(c_int, 0), status);
+    try std.testing.expect(sys.exists(made));
 }

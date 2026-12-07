@@ -666,3 +666,21 @@ test "a lock list works by either name, and for one console" {
     const two = Settings.resolve(.{ .user = &user, .etc = &etc }, 2);
     try std.testing.expect(!std.mem.eql(u8, two.status_bar, "off"));
 }
+
+test "the shipped defaults name every setting, with the built-in value or one it accepts" {
+    const a = testing.allocator;
+    const text = try @import("sys.zig").readFile(a, "data/config.example.toml", 1 << 20);
+    defer a.free(text);
+    var doc = try ini.Document.parse(a, text);
+    defer doc.deinit();
+    for (&keys) |*k| {
+        const value = doc.get("console", k.name) orelse {
+            std.debug.print("data/config.example.toml has no '{s}'\n", .{k.name});
+            return error.MissingInDefaults;
+        };
+        if (check(k, value)) |why| {
+            std.debug.print("data/config.example.toml: {s} = {s}: {s}\n", .{ k.name, value, why });
+            return error.BadDefault;
+        }
+    }
+}

@@ -45,13 +45,14 @@ setup() {
     echo "== building dkconsole (static musl, ReleaseSafe)"
     (cd "$REPO" && zig build -Dtarget=x86_64-linux-musl -Doptimize=ReleaseSafe --prefix "$CACHE/out") || exit 1
     (cd "$REPO" && zig cc -target x86_64-linux-musl -static -O2 -o "$CACHE/eurokey" scripts/qemu-console-test/eurokey.c) || exit 1
+    (cd "$REPO" && zig cc -target x86_64-linux-musl -static -O2 -o "$CACHE/kdmode" scripts/qemu-console-test/kdmode.c) || exit 1
     echo "== making the initramfs"
     rm -rf initrd && mkdir -p initrd/{bin,sbin,etc/dkconsole,proc,sys,dev,run,tmp,root,usr/bin}
     cp root/usr/bin/busybox initrd/bin/busybox 2>/dev/null || cp root/bin/busybox initrd/bin/busybox
     cp out/bin/dkconsole initrd/usr/bin/
     for a in sh mount ls cat login getty sleep echo ps kill grep; do ln -sf busybox "initrd/bin/$a"; done
     ln -sf ../bin/busybox initrd/sbin/getty
-    cp "$HERE/init" initrd/init; cp "$HERE/killcon" "$HERE/rssof" "$HERE/forklogin" eurokey initrd/bin/
+    cp "$HERE/init" initrd/init; cp "$HERE/killcon" "$HERE/rssof" "$HERE/forklogin" eurokey kdmode initrd/bin/
     printf 'root::0:0:root:/root:/bin/sh\ntester::1000:1000:tester:/home/tester:/bin/sh\n' > initrd/etc/passwd
     mkdir -p initrd/home/tester/.config/dkconsole
     printf '[console]\nmax-rows = 10\n' > initrd/home/tester/.config/dkconsole/config.toml
@@ -257,6 +258,13 @@ tests() {
     $TOOLS type 'root\n'
     check "and that login takes what is typed" wait_count 'root login on' $((n + 1)) 30
 
+    echo "== an orderly stop"
+    # Within the second before it is started again, the stopped console's VT is a text VT.
+    $TOOLS type 'set -- $(ps | grep "[v]t 2"); kill $1; sleep 0.4; kdmode 2 > /dev/ttyS0\n'
+    check "a stopped console exits cleanly"      wait_serial "console 2 exited 0" 30
+    check "and leaves its VT in text mode"       wait_serial "KDMODE 2 text" 30
+    settle 3
+
     echo "== fallback after repeated crashes"
     $TOOLS mon "sendkey ctrl-alt-f2"; settle 3
     $TOOLS type 'killcon 1; sleep 3; killcon 1; sleep 3; killcon 1; sleep 3; killcon 1\n'
@@ -265,6 +273,10 @@ tests() {
     check "tty1 shows a readable text login"     wait_lit k2_getty 50 60
     $TOOLS type 'root\n'
     check "and the getty there logs root in"     wait_serial "root login on.*tty1" 30
+    n=$(count 'tty1.*login started')
+    settle 3; $TOOLS type 'dkconsole recovery reset --vt 1 > /dev/ttyS0; exit\n'
+    check "recovery reset clears the record"     wait_serial "tty1: crash record cleared" 30
+    check "and the console starts there again"   wait_count 'tty1.*login started' $((n + 1)) 60
 
     echo "== no display device"
     boot -vga none
