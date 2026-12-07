@@ -141,6 +141,37 @@ date and time on the right by default (`status-left`, `status-right`, `clock-24h
 and the login's window size are one row smaller, so programs never write under it. It costs
 one wake-up a minute while its VT is on screen, and nothing otherwise. `status-bar = "off"` removes it.
 
+## What it costs
+
+Next to the kernel's own console (what `agetty` logs you in on), on one machine: an Intel N95 mini
+PC at 1920x1080 (i915), Linux 7.3.6, dkconsole 0.4.0-rc3 with a status bar and Spleen 24. The grids
+differ: 240x67 for the kernel console, 160x44 for dkconsole. Measured 2026-12-06.
+
+| | Kernel console | dkconsole |
+|---|---|---|
+| Printing 2 MB of text (about 26,000 lines) | 16.7 s | 0.044 s |
+| CPU time for that, whole machine | about 16.8 s | about 0.08 s |
+| CPU time over 20 s idle, whole machine | 0.04 s | 0.06 s (dkconsole itself: 0.01 s) |
+
+The kernel console draws every line as it arrives. dkconsole takes in all the text but paints only
+the newest screen at each refresh; earlier lines are in the scrollback (`scrollback-lines`).
+
+Memory that dkconsole adds, since it stays running after login and `agetty` does not:
+
+- the console on screen: about 8.8 MB for the process after the test, plus 16.6 MB for two screen
+  buffers at 1920x1080;
+- each hidden console: about 4.4 MB.
+
+The memory the kernel console uses was not measured. For comparison, an `agetty` waiting at its
+prompt on the same machine took 1.1 MB.
+
+For that you get scrollback, copy and paste with mouse or keyboard, 24-bit colour, TrueType and
+fallback fonts, pictures, a status bar, screenshots, and settings per VT and per user.
+
+Speed depends heavily on the graphics driver. To measure your own machine, run
+`scripts/resource-compare.sh` on each console (it needs the `time` from
+[util-core](https://github.com/BearzRobotics/util-core), for `--bench`).
+
 ## Diagnostics
 
 ```
@@ -190,9 +221,9 @@ See the spec's open questions: image protocols, launching a Wayland session from
 
 ## Status
 
-0.4.0-rc1 (see `CHANGELOG.md`), a release candidate. The QEMU test passes all 46 checks on a Ubuntu 7.0 kernel with a
-simpledrm display (`scripts/qemu-console-test/run`). It has not been run on real hardware yet;
-start with `docs/HARDWARE-TESTING.md`.
+A release candidate (see `CHANGELOG.md`). It has run on real hardware under systemd and dinit; there
+is also a QEMU test (`scripts/qemu-console-test/run`). To try it on your machine, start with
+`docs/HARDWARE-TESTING.md`.
 
 Release tarballs: `dkconsole-VERSION.tar.gz` is the source (dependencies are fetched by `zig build`);
 `dkconsole-VERSION-vendored.tar.gz` also holds every dependency in `zig-pkg/`, so it builds with no

@@ -1,6 +1,6 @@
 # Testing dkconsole on real hardware
 
-dkconsole has only been run in QEMU (`scripts/qemu-console-test/run`). This is how to try it
+dkconsole has been run in QEMU (`scripts/qemu-console-test/run`) and on a few real machines. This is how to try it
 on a real machine without risking being locked out, and what to send back.
 
 ## Before you start

@@ -14,7 +14,6 @@ if [ -z "${TIME_BIN:-}" ]; then
     TIME_BIN=/usr/bin/time
     "$TIME_BIN" --help 2>/dev/null | grep -q -- --bench || TIME_BIN=$(dirname "$0")/../../util-core/zig-out/bin/time
 fi
-RUNS=${RUNS:-50}
 [ -x "$TIME_BIN" ] || { echo "no time program at $TIME_BIN (set TIME_BIN)" >&2; exit 1; }
 [ -t 1 ] || { echo "run this on a console, not into a pipe" >&2; exit 1; }
 
@@ -26,6 +25,20 @@ while [ "$p" -gt 1 ]; do
     p=$(awk '/^PPid:/ {print $2}' "/proc/$p/status")
 done
 if [ -n "$dk" ]; then name=dkconsole; else name=kernel; fi
+# The kernel console takes seconds for each print, dkconsole milliseconds.
+if [ -n "$dk" ]; then RUNS=${RUNS:-50}; else RUNS=${RUNS:-5}; fi
+# A console that is not showing draws nothing and looks hundreds of times faster than it is.
+if [ -n "$dk" ]; then
+    mine=tty$(tr '\0' '\n' <"/proc/$dk/cmdline" | awk 'f {print; exit} /^--vt$/ {f = 1}')
+else
+    mine=$(tty | sed 's#^/dev/##')
+fi
+showing() {
+    [ "$(cat /sys/class/tty/tty0/active)" = "$mine" ] && return
+    echo "$mine is not the console on screen: stay on it and run this again." >&2
+    exit 1
+}
+showing
 log=$HOME/console-bench-$name.log
 
 tmp=$(mktemp -d)
@@ -48,11 +61,13 @@ if [ "$idle_busy" -gt $((hz * 2)) ]; then
     [ -n "${BUSY_OK:-}" ] || exit 1
 fi
 
+showing
 b=$(busy); o=$(own); t=$(now)
 "$TIME_BIN" --bench --runs="$RUNS" --bench-output=inherit --metrics=all \
     --export-csv="$tmp/bench.csv" "cat $tmp/text"
 load_t=$(awk -v a="$t" -v b="$(now)" 'BEGIN {printf "%.2f", b - a}')
 load_busy=$(($(busy) - b)); load_own=$(($(own) - o))
+showing
 
 {
     echo "console: $name"
