@@ -1549,6 +1549,8 @@ pub const Console = struct {
         defer a.free(old_bar);
         const old_size = self.settings.font_size;
         const old_scale = self.settings.scale;
+        const old_padding = self.settings.padding;
+        const old_max = .{ self.settings.max_columns, self.settings.max_rows };
         const old_mode = self.settings.mode;
         const old_display = a.dupe(u8, self.settings.display) catch return;
         defer a.free(old_display);
@@ -1558,6 +1560,7 @@ pub const Console = struct {
         const font_changed = !std.mem.eql(u8, old_font, self.settings.font) or
             !std.mem.eql(u8, old_fallbacks, self.settings.fallback_fonts) or
             old_size != self.settings.font_size or old_scale != self.settings.scale or
+            old_padding != self.settings.padding or old_max[0] != self.settings.max_columns or old_max[1] != self.settings.max_rows or
             !std.mem.eql(u8, old_bar, self.settings.status_bar);
         if (font_changed) {
             if (self.have_display) {
@@ -4083,4 +4086,34 @@ test "a placeholder picture that has not changed is not redrawn again and again"
     }
     c.draw(0);
     try std.testing.expect(!c.damage[0].full and !c.damage[1].full);
+}
+
+extern fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern fn unsetenv(name: [*:0]const u8) c_int;
+
+test "padding and size limits apply as soon as the settings change" {
+    const path = "/tmp/dkconsole-test-layout.toml";
+    _ = sys.unlink(path);
+    try sys.writePrivateFile(path, "[console]\n");
+    defer _ = sys.unlink(path);
+    _ = setenv("DKCONSOLE_CONFIG", path, 1);
+    defer _ = unsetenv("DKCONSOLE_CONFIG");
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 640, 480);
+    var dirty = false;
+    c.reloadConfig(&dirty);
+    try c.buildLayout();
+    c.resizeTerminal();
+    c.have_display = true;
+    defer c.have_display = false;
+    _ = sys.unlink(path);
+    try sys.writePrivateFile(path, "[console]\nmax-columns = 40\nmax-rows = 10\n");
+    c.reloadConfig(&dirty);
+    try std.testing.expectEqual(@as(u32, 40), c.cols);
+    try std.testing.expectEqual(@as(u32, 10), c.rows);
+    _ = sys.unlink(path);
+    try sys.writePrivateFile(path, "[console]\npadding = 20\n");
+    c.reloadConfig(&dirty);
+    try std.testing.expectEqual(@as(u32, 20), c.origin_x);
 }

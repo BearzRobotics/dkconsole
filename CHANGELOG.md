@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Changes to `padding`, `max-columns` and `max-rows` apply at once, and at login and logout.
 - A picture drawn through placeholder cells (`kitten icat --unicode-placeholder`, tmux) no longer redraws the screen continuously.
 - Pressing Shift or Ctrl alone no longer jumps out of the scrollback.
 - Mouse clicks report the right row with a status bar: with it at the top, the last row reported as the one above.
