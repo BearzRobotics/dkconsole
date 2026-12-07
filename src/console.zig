@@ -2505,23 +2505,33 @@ pub const Console = struct {
     }
 
     /// The pictures of one layer, or with none given all of them, lowest first.
+    fn below(_: void, a: vt.RenderState.ImagePlacement, b: vt.RenderState.ImagePlacement) bool {
+        if (a.layer != b.layer) return @backingInt(a.layer) < @backingInt(b.layer);
+        return a.z < b.z;
+    }
+
+    /// With more placements than a frame draws, the ones that would be on top are kept.
+    fn keepTopmost(list: []vt.RenderState.ImagePlacement, n: *usize, p: vt.RenderState.ImagePlacement) void {
+        if (n.* < list.len) {
+            list[n.*] = p;
+            n.* += 1;
+            return;
+        }
+        var lowest: usize = 0;
+        for (list, 0..) |q, i| if (below({}, q, list[lowest])) {
+            lowest = i;
+        };
+        if (below({}, list[lowest], p)) list[lowest] = p;
+    }
+
     fn drawImages(self: *Console, buf: *const drm.Buffer, only_row: ?usize, layer: ?vt.RenderState.ImageLayer) void {
         var list: [max_images]vt.RenderState.ImagePlacement = undefined;
         var n: usize = 0;
         var it = self.state.imagePlacementIterator();
-        while (it.next()) |p| {
-            if (n == list.len) break;
-            list[n] = p;
-            n += 1;
-        }
+        while (it.next()) |p| keepTopmost(&list, &n, p);
         self.images_shown = n > 0;
         if (n == 0) return;
-        std.mem.sort(vt.RenderState.ImagePlacement, list[0..n], {}, struct {
-            fn less(_: void, a: vt.RenderState.ImagePlacement, b: vt.RenderState.ImagePlacement) bool {
-                if (a.layer != b.layer) return @backingInt(a.layer) < @backingInt(b.layer);
-                return a.z < b.z;
-            }
-        }.less);
+        std.mem.sort(vt.RenderState.ImagePlacement, list[0..n], {}, below);
         const storage = &self.term.screens.active.kitty_images;
         // With a row given, only that row's pixels are painted: the rest of the picture stays as it is.
         const clip: render.Clip = if (only_row) |r|
@@ -4452,4 +4462,17 @@ test "pointer movement inside one cell reports once" {
     c.pointer_x = 20;
     c.sendMouse(.motion, null);
     try std.testing.expect(sys.read(p[0], &got, got.len) > 0);
+}
+
+test "of too many pictures the topmost are drawn" {
+    var list: [2]vt.RenderState.ImagePlacement = undefined;
+    var n: usize = 0;
+    var p: vt.RenderState.ImagePlacement = undefined; // only the two fields compared are set
+    p.layer = .above_text;
+    for ([_]i32{ 1, 2, 9, 0 }) |z| {
+        p.z = z;
+        Console.keepTopmost(&list, &n, p);
+    }
+    try std.testing.expectEqual(@as(usize, 2), n);
+    try std.testing.expectEqual(@as(i32, 11), list[0].z + list[1].z);
 }

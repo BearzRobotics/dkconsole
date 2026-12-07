@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- With more than 64 pictures, the ones on top are the ones drawn.
 - Mouse movement is reported when the pointer changes cell, not for every movement.
 - Copy mode's letter keys follow the keyboard layout.
 - The cursor no longer disappears on the second half of a wide character, and word movement treats it as one.
