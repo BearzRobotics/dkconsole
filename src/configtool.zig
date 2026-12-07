@@ -242,10 +242,20 @@ fn unknownKey(name: []const u8) u8 {
 
 /// Why a value is not acceptable, beyond the type check: files must exist and
 /// load, as SPEC.md 5.11 requires.
+/// Whether `path` names something, "~/" being the caller's home.
+fn fileThere(path: []const u8) bool {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (!std.mem.startsWith(u8, path, "~/")) return sys.exists(path);
+    const full = std.fmt.bufPrint(&buf, "{s}/{s}", .{ sys.env("HOME") orelse return false, path[2..] }) catch return false;
+    return sys.exists(full);
+}
+
 fn deepCheck(allocator: std.mem.Allocator, key: *const config.Key, value: []const u8) ?[]const u8 {
     if (config.check(key, value)) |why| return why;
     if (std.mem.eql(u8, key.name, "term")) {
         if (!terminfo.exists(value)) return "no terminfo entry with that name on this system";
+    } else if (std.mem.eql(u8, key.name, "background-image")) {
+        if (value.len > 0 and !fileThere(value)) return "no such file";
     } else if (std.mem.eql(u8, key.name, "font")) {
         if (value.len > 0 and !fontLoads(allocator, value)) return "font file not found, or not a PSF or TrueType font";
     } else if (std.mem.eql(u8, key.name, "fallback-fonts")) {
@@ -408,10 +418,18 @@ fn saveDoc(allocator: std.mem.Allocator, doc: *ini.Document, path: []const u8, p
 /// to `value`, or removes it when `value` is null. Reads the file afresh under
 /// the lock, so it never undoes a change made meanwhile. False, with the
 /// reason in `problem`, when nothing was changed.
-pub fn change(allocator: std.mem.Allocator, path: []const u8, user: bool, vt: u32, name: []const u8, value: ?[]const u8, problem: *Problem) bool {
+pub fn change(allocator: std.mem.Allocator, path: []const u8, user: bool, vt: u32, name: []const u8, given: ?[]const u8, problem: *Problem) bool {
     const k = config.find(name) orelse {
         problem.set("unknown key '{s}'", .{name});
         return false;
+    };
+    // A file name pasted with the shell's backslashes or quotes is saved as the plain name, when that
+    // is the one that exists.
+    var plain: [std.fs.max_path_bytes]u8 = undefined;
+    var value = given;
+    if (given) |v| if (std.mem.eql(u8, name, "background-image") or std.mem.eql(u8, name, "font")) {
+        const bare = config.unshell(&plain, v);
+        if (!fileThere(v) and fileThere(bare)) value = bare;
     };
     if (value) |v| if (deepCheck(allocator, k, v)) |why| {
         problem.set("'{s}' refused: {s}", .{ v, why });

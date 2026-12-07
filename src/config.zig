@@ -213,6 +213,27 @@ pub const user_keys = [_][]const u8{
     "osc52",         "screenshot-dir",   "background-image",  "background-opacity",
 };
 
+/// A path as a shell writes it (`My\ File.jpg`, or in quotes) made plain, in `buf`.
+pub fn unshell(buf: []u8, text: []const u8) []const u8 {
+    var s = text;
+    if (s.len >= 2 and (s[0] == '\'' or s[0] == '"') and s[s.len - 1] == s[0]) s = s[1 .. s.len - 1];
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < s.len and n < buf.len) : (i += 1) {
+        if (s[i] == '\\' and i + 1 < s.len) i += 1;
+        buf[n] = s[i];
+        n += 1;
+    }
+    return buf[0..n];
+}
+
+test "a path pasted from a shell is made plain" {
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("/p/Holo in Cart.jpg", unshell(&buf, "/p/Holo\\ in\\ Cart.jpg"));
+    try std.testing.expectEqualStrings("/p/a b.png", unshell(&buf, "'/p/a b.png'"));
+    try std.testing.expectEqualStrings("/p/plain.png", unshell(&buf, "/p/plain.png"));
+}
+
 pub fn userMay(name: []const u8) bool {
     for (user_keys) |k| if (std.mem.eql(u8, k, name)) return true;
     return false;

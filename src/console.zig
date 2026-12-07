@@ -2219,7 +2219,12 @@ pub const Console = struct {
         };
         var pb: [std.fs.max_path_bytes]u8 = undefined;
         const full = if (home.len > 0 and std.mem.startsWith(u8, path, "~/")) try std.fmt.bufPrint(&pb, "{s}/{s}", .{ home, path[2..] }) else path;
-        const bytes = try sys.readFileAs(a, uid, gid, full, background_file_max);
+        // A name written into the file with the shell's backslashes is understood as well.
+        var plain: [std.fs.max_path_bytes]u8 = undefined;
+        const bytes = sys.readFileAs(a, uid, gid, full, background_file_max) catch |e| switch (e) {
+            error.NotFound => try sys.readFileAs(a, uid, gid, config.unshell(&plain, full), background_file_max),
+            else => return e,
+        };
         defer a.free(bytes);
         const img = try imgdecode.decodeConfigured(a, bytes);
         defer img.deinit(a);

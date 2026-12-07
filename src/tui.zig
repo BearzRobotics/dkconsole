@@ -28,6 +28,7 @@ pub const Input = union(enum) {
     enter,
     esc,
     backspace,
+    delete,
     tab,
     char: u8,
 };
@@ -53,6 +54,7 @@ pub fn parseInput(bytes: []const u8) ?struct { input: Input, len: usize } {
                 return .{ .input = switch (bytes[2]) {
                     '5', '1' => .page_up,
                     '6', '4' => .page_down,
+                    '3' => .delete,
                     else => .esc,
                 }, .len = 4 };
             }
@@ -85,6 +87,8 @@ pub const App = struct {
     editing: bool = false,
     buf: [256]u8 = undefined,
     len: usize = 0,
+    /// Where the cursor is in `buf` while editing.
+    at: usize = 0,
     message: [320]u8 = undefined,
     message_len: usize = 0,
     message_bad: bool = false,
@@ -406,12 +410,46 @@ pub const App = struct {
         return false;
     }
 
+    /// The start of the character before `i`, and of the one after: a UTF-8 character goes whole.
+    fn before(self: *const App, i: usize) usize {
+        var n = i;
+        while (n > 0) {
+            n -= 1;
+            if (self.buf[n] & 0xC0 != 0x80) break;
+        }
+        return n;
+    }
+
+    fn after(self: *const App, i: usize) usize {
+        var n = @min(i + 1, self.len);
+        while (n < self.len and self.buf[n] & 0xC0 == 0x80) n += 1;
+        return n;
+    }
+
+    fn cut(self: *App, from: usize, to: usize) void {
+        std.mem.copyForwards(u8, self.buf[from .. self.len - (to - from)], self.buf[to..self.len]);
+        self.len -= to - from;
+    }
+
+    /// The value being typed, with the cursor underlined. A long one is shown from where the cursor
+    /// is still in sight, within `room` bytes.
+    fn renderEdit(self: *const App, w: *std.Io.Writer, room: usize) !void {
+        var from = self.at -| (room -| 1);
+        while (from < self.len and self.buf[from] & 0xC0 == 0x80) from += 1;
+        var to = @min(self.len, from + room);
+        while (to > self.at and to < self.len and self.buf[to] & 0xC0 == 0x80) to -= 1;
+        const next = self.after(self.at);
+        const under: []const u8 = if (self.at < self.len) self.buf[self.at..next] else "_";
+        try w.print("[{s}\x1b[27;4m{s}\x1b[24;7m{s}]", .{ self.buf[from..self.at], under, if (next < to) self.buf[next..to] else "" });
+    }
+
     fn startEditing(self: *App) void {
         if (self.refused()) return;
         if (self.locked()) return self.say(true, "{s}: the administrator has locked this setting", .{self.selected().name});
         const v = self.current(self.selected()).text;
         self.len = @min(v.len, self.buf.len);
         @memcpy(self.buf[0..self.len], v[0..self.len]);
+        self.at = self.len;
         self.editing = true;
         self.message_len = 0;
     }
@@ -462,16 +500,21 @@ pub const App = struct {
                     self.editing = false;
                     self.say(false, "not changed", .{});
                 },
+                .left => self.at = self.before(self.at),
+                .right => self.at = self.after(self.at),
+                .page_up => self.at = 0, // Home
+                .page_down => self.at = self.len, // End
                 .backspace => {
-                    // A UTF-8 character goes whole.
-                    while (self.len > 0) {
-                        self.len -= 1;
-                        if (self.buf[self.len] & 0xC0 != 0x80) break;
-                    }
+                    const from = self.before(self.at);
+                    self.cut(from, self.at);
+                    self.at = from;
                 },
+                .delete => self.cut(self.at, self.after(self.at)),
                 .char => |c| if ((c >= 32 and c != 127) and self.len < self.buf.len) {
-                    self.buf[self.len] = c;
+                    std.mem.copyBackwards(u8, self.buf[self.at + 1 .. self.len + 1], self.buf[self.at..self.len]);
+                    self.buf[self.at] = c;
                     self.len += 1;
+                    self.at += 1;
                 },
                 else => {},
             }
@@ -486,7 +529,7 @@ pub const App = struct {
             .right, .tab => self.moveGroup(true),
             .enter => self.activate(),
             .esc => self.requestQuit(),
-            .backspace => {},
+            .backspace, .delete => {},
             .char => |c| switch (c) {
                 'q', 'Q' => self.requestQuit(),
                 'k' => self.handle(.up),
@@ -613,7 +656,7 @@ pub const App = struct {
             try w.writeAll(if (sel) "> " else "  ");
             try padded(w, info.name, name_w);
             if (sel and self.editing) {
-                try w.print("[{s}_]", .{self.buf[0..self.len]});
+                try self.renderEdit(w, width -| (name_w + 5));
             } else {
                 const shown_value = if (v.text.len == 0) "(empty)" else v.text;
                 try w.print("{s}", .{shown_value});
@@ -640,7 +683,7 @@ pub const App = struct {
         // Keys.
         try w.print("\x1b[{d};1H\x1b[7m", .{height});
         try padded(w, if (self.editing)
-            " type the value   Enter: save   Esc: cancel   Backspace: delete"
+            " type the value   Left/Right/Home/End: move   Backspace/Delete: erase   Enter: save   Esc: cancel"
         else if (self.user)
             " Up/Down: move  Left/Right: group  Enter: change  r: default  S: system settings (sudo)  q: quit   grey: administrator only"
         else
@@ -958,4 +1001,29 @@ test "the display lists can be read from sysfs without opening the card" {
         try std.testing.expect(t.len > 0 and !std.mem.startsWith(u8, t, "card"));
         for (names.items[0..i]) |u| try std.testing.expect(!std.mem.eql(u8, t, u));
     }
+}
+
+test "the cursor moves through a value being typed, and edits where it is" {
+    var app: App = .{ .allocator = testing.allocator, .vt = 0, .etc = ini.Document.init(testing.allocator), .defaults = ini.Document.init(testing.allocator) };
+    defer app.deinit();
+    app.editing = true;
+    for ("a\\ b") |c| app.handle(.{ .char = c });
+    app.handle(.left);
+    app.handle(.left);
+    app.handle(.backspace);
+    try testing.expectEqualStrings("a b", app.buf[0..app.len]);
+    app.handle(.page_up);
+    app.handle(.delete);
+    app.handle(.{ .char = 'z' });
+    try testing.expectEqualStrings("z b", app.buf[0..app.len]);
+    app.handle(.page_down);
+    app.handle(.right);
+    app.handle(.delete);
+    // A two-byte letter is stepped over and erased whole.
+    for ("\u{e9}") |c| app.handle(.{ .char = c });
+    app.handle(.left);
+    app.handle(.right);
+    app.handle(.backspace);
+    try testing.expectEqualStrings("z b", app.buf[0..app.len]);
+    try testing.expectEqual(Input.delete, parseInput("\x1b[3~").?.input);
 }
