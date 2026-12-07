@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- With `visual-bell`, a bell on a hidden VT no longer uses a whole CPU until you return to it.
 - The kernel console's keys work: Alt+F1 to F12 and Alt+Left/Right switch tty, Scroll Lock holds output, Ctrl+Alt+Del reboots. Alt+F keys and Alt+Left/Right no longer reach programs.
 - **Security:** the user whose settings apply is the one who logged in. In a root login, `su - someone` made the console adopt that account's settings and keep them, screenshots of root's screen included.
 - **Security:** a settings, font or picture file that is a terminal can no longer become the console's controlling terminal, through which its owner could stop the console later.

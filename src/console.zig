@@ -2474,13 +2474,16 @@ pub const Console = struct {
 
     /// The idle time ran out, or the bell frame has been up long enough.
     fn powerDue(self: *Console, now: i64) bool {
-        if (!self.have_display) return false;
         var due = false;
+        // Before the display check: left set on a hidden VT, an elapsed bell makes every poll return at once.
         if (self.bell_until) |t| if (now >= t) {
             self.bell_until = null;
-            self.markAll();
-            due = true;
+            if (self.have_display) {
+                self.markAll();
+                due = true;
+            }
         };
+        if (!self.have_display) return false;
         if (self.settings.blank_timeout > 0 and !self.blanked and now - self.last_input_ms >= @as(i64, self.settings.blank_timeout) * 1000) {
             self.blanked = true;
             self.markAll();
@@ -3981,4 +3984,15 @@ test "Scroll Lock holds the output, Alt+F keys never reach the program" {
     try std.testing.expectEqual(kbd.ConsoleKey{ .vt = 2 }, c.decoder.consoleKey(60).?);
     try std.testing.expectEqual(kbd.ConsoleKey.previous_vt, c.decoder.consoleKey(105).?);
     try std.testing.expect(c.decoder.consoleKey(30) == null);
+}
+
+test "a bell on a hidden VT does not keep the loop spinning" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    c.settings.visual_bell = true;
+    c.have_display = false;
+    c.stream.nextSlice("\x07");
+    c.bell_until = nowMs() - 10_000; // long over
+    _ = c.powerDue(nowMs());
+    try std.testing.expect(c.timeoutMs() != 0);
 }
