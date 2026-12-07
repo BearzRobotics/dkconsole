@@ -1708,11 +1708,11 @@ pub const Console = struct {
             self.acquire();
         }
         self.applyTerminalLimits();
-        self.term.colors.background = .init(termcore.glue.rgb(self.scheme.background));
-        self.term.colors.foreground = .init(termcore.glue.rgb(self.scheme.foreground));
+        // Only the defaults: what a program set (OSC 10, 11, 12) stays until it resets it.
+        self.term.colors.background.default = termcore.glue.rgb(self.scheme.background);
+        self.term.colors.foreground.default = termcore.glue.rgb(self.scheme.foreground);
         self.term.colors.palette.changeDefault(self.allocator, termcore.glue.palette(self.scheme)) catch {};
-        const Dynamic = @TypeOf(self.term.colors.cursor);
-        self.term.colors.cursor = if (config.parseColor(self.settings.cursor_color)) |c| Dynamic.init(termcore.glue.rgb(c)) else .unset;
+        self.term.colors.cursor.default = if (config.parseColor(self.settings.cursor_color)) |c| termcore.glue.rgb(c) else null;
         self.renderer.bold_bright = self.settings.bold_bright;
         if (self.have_input) self.input.setRepeat(self.settings.key_repeat_delay, self.settings.key_repeat_rate);
         if (!self.settings.mouse) self.pointer_visible = false;
@@ -4339,4 +4339,16 @@ test "only changes to settings files reload, a linked one is followed, and logou
     _ = c.settingsFilesChanged(); // the notice that the watches ended
     try sys.writePrivateFile(link, "[console]\n");
     try std.testing.expect(!c.settingsFilesChanged());
+}
+
+test "colours a program set stay through a reload of the settings" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 640, 480);
+    try c.buildLayout();
+    c.stream.nextSlice("\x1b]11;#ff0000\x07");
+    var dirty = false;
+    c.reloadConfig(&dirty);
+    try std.testing.expectEqual(@as(u8, 255), c.term.colors.background.get().?.r);
+    try std.testing.expectEqual(@as(u8, 0), c.term.colors.background.get().?.g);
 }
