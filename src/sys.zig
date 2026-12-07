@@ -91,6 +91,15 @@ pub fn readFile(allocator: std.mem.Allocator, path: []const u8, max: usize) Read
 }
 
 extern fn setfsuid(uid: c_uint) c_int;
+extern fn getuid() c_uint;
+extern fn getgid() c_uint;
+extern fn setgroups(n: usize, list: ?[*]const c_uint) c_int;
+
+/// Root's supplementary groups go: acting as a user would otherwise keep them. `login` sets the
+/// user's own groups itself.
+pub fn dropGroups() void {
+    _ = setgroups(0, null);
+}
 extern fn setfsgid(gid: c_uint) c_int;
 
 /// Like `readFile`, but opened with the file-system identity of `uid` and `gid`, so a user's file
@@ -428,7 +437,13 @@ fn startLogFile() void {
 /// A full log starts over, so the newest lines, the ones that explain a
 /// failure, are always kept.
 fn appendToLog(line: []const u8) void {
-    if (log_fd >= 0 and log_bytes + line.len > log_cap) startLogFile();
+    if (log_fd >= 0 and log_bytes + line.len > log_cap) {
+        // A line logged while acting as a user must not rotate the log with that user's rights:
+        // it is in root's directory, and the log would be lost.
+        const saved = enterFsUser(getuid(), getgid());
+        defer leaveFsUser(saved);
+        startLogFile();
+    }
     if (log_fd < 0) return;
     writeAllFd(log_fd, line) catch {};
     log_bytes += line.len;

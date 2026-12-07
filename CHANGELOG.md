@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Hardening: the console drops root's supplementary groups; the log is no longer lost if it rotates while a user's file is being read; no screenshot is written as root for a user without a passwd entry.
 - `locked` works with a setting's older name (`colors`) and in a `[vt.N]` table.
 - A picture is never decoded inside the console process, even when no helper can be started.
 - Control characters from settings values and file names are no longer written to the log or shown by `report`.

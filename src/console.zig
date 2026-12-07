@@ -212,6 +212,7 @@ const login_paths = [_][:0]const u8{ "/bin/login", "/usr/bin/login", "/sbin/logi
 pub const Options = struct { vt: u32 };
 
 pub fn run(allocator: std.mem.Allocator, opts: Options) u8 {
+    sys.dropGroups();
     var c: Console = .{ .allocator = allocator, .vt_num = opts.vt };
     return c.main();
 }
@@ -2449,6 +2450,11 @@ pub const Console = struct {
         var pictures_buf: [std.fs.max_path_bytes]u8 = undefined;
         const pictures = if (home) |h| (std.fmt.bufPrint(&pictures_buf, "{s}/Pictures", .{h}) catch null) else null;
         const dir = screenshotDir(&dir_buf, self.settings.screenshot_dir, home, if (pictures) |p| sys.exists(p) else false) orelse return;
+        // A user's session with no home to be found: writing as root where their settings say is no answer.
+        if (home == null and self.session_uid != null) {
+            log.warn("screenshot: user {d} has no passwd entry; none taken", .{self.session_uid.?});
+            return;
+        }
         const as_user: ?sys.FsUser = if (home != null) sys.enterFsUser(self.session_uid.?, gid) else null;
         defer if (as_user) |s| sys.leaveFsUser(s);
         self.saveScreenshot(dir);
