@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The menu no longer cuts values longer than 256 bytes when editing them.
 - `config check` catches a `console` that is not a table, bad values under older names and `[vt.02]`; `config set --user colors` is no longer refused.
 - The settings menu ignores keys it has no use for (function keys, Insert, Ctrl+arrows) instead of quitting.
 - File names given relatively are saved as full paths, and built-in font names work in `fallback-fonts`.

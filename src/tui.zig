@@ -92,7 +92,7 @@ pub const App = struct {
     group: usize = 0,
     row: usize = 0,
     editing: bool = false,
-    buf: [256]u8 = undefined,
+    buf: [4096]u8 = undefined,
     len: usize = 0,
     /// Where the cursor is in `buf` while editing.
     at: usize = 0,
@@ -454,7 +454,9 @@ pub const App = struct {
         if (self.refused()) return;
         if (self.locked()) return self.say(true, "{s}: the administrator has locked this setting", .{self.selected().name});
         const v = self.current(self.selected()).text;
-        self.len = @min(v.len, self.buf.len);
+        // Saving a cut-off value would damage it.
+        if (v.len > self.buf.len) return self.say(true, "{s}: too long to edit here; edit the file", .{self.selected().name});
+        self.len = v.len;
         @memcpy(self.buf[0..self.len], v[0..self.len]);
         self.at = self.len;
         self.editing = true;
@@ -1049,4 +1051,22 @@ test "a key the menu has no use for is ignored whole, and half a key waits for t
     try testing.expect(parseInput("\x1b[") == null);
     try testing.expect(parseInput("\x1b[1;5") == null);
     try testing.expectEqual(Input.esc, parseInput("\x1b").?.input);
+}
+
+test "a long value is edited whole" {
+    var etc = ini.Document.init(testing.allocator);
+    const long = "/bin/getty " ++ @as([300]u8, @splat('x'));
+    _ = try etc.set("console", "fallback", long);
+    var app: App = .{ .allocator = testing.allocator, .vt = 0, .etc = etc, .defaults = ini.Document.init(testing.allocator) };
+    defer app.deinit();
+    for (0..help.groups.len) |g| {
+        app.group = g;
+        for (0..app.rowCount()) |r| if (std.mem.eql(u8, app.rowInfo(r).name, "fallback")) {
+            app.row = r;
+            app.startEditing();
+            try testing.expectEqualStrings(long, app.buf[0..app.len]);
+            return;
+        };
+    }
+    return error.NoSuchRow;
 }
