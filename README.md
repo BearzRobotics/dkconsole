@@ -13,6 +13,8 @@ The specification is `ai/DKCONSOLE-SPEC.md`.
 zig build                                   # zig-out/bin/dkconsole
 zig build -Dtarget=x86_64-linux-musl -Doptimize=ReleaseSafe    # static, for a rescue system
 zig build test
+zig build test -Dtarget=x86_64-linux-musl  # the same, in the build that releases ship
+scripts/qemu-console-test/run               # boots it in QEMU
 ```
 
 ## Running

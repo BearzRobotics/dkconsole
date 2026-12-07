@@ -2821,6 +2821,8 @@ fn testConsole(a: std.mem.Allocator) !*Console {
     c.* = .{ .allocator = a, .vt_num = 1 };
     c.settings = config.Settings.resolve(.{}, 1);
     c.settings.login_program = "/bin/true";
+    // `-p` is for login; the shells some tests run in its place need not know it.
+    c.settings.login_preserve_env = false;
     c.settings.issue_file = "";
     // The tests' arithmetic is for 8x16 cells and no bar, whatever the shipped defaults are.
     c.settings.status_bar = "off";
