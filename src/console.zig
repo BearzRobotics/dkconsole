@@ -2049,7 +2049,7 @@ pub const Console = struct {
             return;
         }
         if (self.copy_mode) {
-            if (ev.action != .release and !isModifierKey(code)) self.copyModeKey(code, ev.shift, ev.ctrl, dirty);
+            if (ev.action != .release and !isModifierKey(code)) self.copyModeKey(copyCode(code, ev.unshifted), ev.shift, ev.ctrl, dirty);
             return;
         }
         // Shift+F1, or Ctrl+Alt+H for keyboards where Fn is needed for F1.
@@ -2189,6 +2189,25 @@ pub const Console = struct {
         } else {
             if (self.cm_y + 1 < self.rows) self.cm_y += 1 else self.term.scrollViewport(.{ .delta = 1 });
         }
+    }
+
+    /// Copy mode's letters are the ones printed on the keys, wherever the layout puts them: the code
+    /// of that letter on a US keyboard, which is what `copyModeKey` goes by. Keys that type no Latin
+    /// letter (arrows, or another script) are taken by their place.
+    fn copyCode(code: u16, unshifted: u21) u16 {
+        return switch (unshifted) {
+            'q' => 16,
+            'y' => 21,
+            'k' => 37,
+            'j' => 36,
+            'h' => 35,
+            'l' => 38,
+            'w' => 17,
+            'b' => 48,
+            'v' => 47,
+            'a', 'c'...'g', 'i', 'm'...'p', 'r'...'u', 'x', 'z' => 0,
+            else => code,
+        };
     }
 
     fn copyModeKey(self: *Console, code: u16, shift: bool, ctrl: bool, dirty: *bool) void {
@@ -4387,4 +4406,14 @@ test "the cursor shows on the second half of a wide character" {
         if (px == 0x010203) found = true;
     };
     try std.testing.expect(found);
+}
+
+test "copy mode goes by the letters printed on the keys" {
+    // German: the key in the US Y position types z, and the other way round.
+    try std.testing.expectEqual(@as(u16, 21), Console.copyCode(44, 'y'));
+    try std.testing.expectEqual(@as(u16, 0), Console.copyCode(21, 'z'));
+    // French: the key in the US Q position types a.
+    try std.testing.expectEqual(@as(u16, 0), Console.copyCode(16, 'a'));
+    try std.testing.expectEqual(@as(u16, 103), Console.copyCode(103, 0)); // arrows
+    try std.testing.expectEqual(@as(u16, 36), Console.copyCode(36, 0x43E)); // another script
 }
