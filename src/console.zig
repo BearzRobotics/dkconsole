@@ -916,7 +916,8 @@ pub const Console = struct {
                 break;
             }
             taken += 1;
-            _ = self.addFontFile(&set, path, h, self.settings.fallback_from_user);
+            // The built-in names work here as they do for `font`.
+            if (psf.builtinHeight(path)) |tall| try set.addBuiltin(a, tall) else _ = self.addFontFile(&set, path, h, self.settings.fallback_from_user);
         }
         // The built-in fonts of the same size back up a font from disk.
         if (main_ok and set.fonts.items.len > 0) try set.addBuiltin(a, set.fonts.items[0].height);

@@ -191,7 +191,7 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) u8 {
     // With an unreadable file these show what is left, and fail.
     if (std.mem.eql(u8, cmd, "list") and rest.len == 0) return @max(list(layers, vt, user), @intFromBool(broken));
     if (std.mem.eql(u8, cmd, "get") and rest.len == 1) return @max(get(layers, vt, rest[0]), @intFromBool(broken));
-    if (std.mem.eql(u8, cmd, "set") and rest.len == 2) return set(allocator, target, scope_path, vt, rest[0], rest[1]);
+    if (std.mem.eql(u8, cmd, "set") and rest.len == 2) return set(allocator, target, scope_path, vt, user, rest[0], rest[1]);
     if (std.mem.eql(u8, cmd, "reset") and rest.len == 1) return reset(allocator, target, scope_path, vt, rest[0]);
     if (std.mem.eql(u8, cmd, "check") and rest.len == 0) return check(allocator, scope_path, user);
     if (std.mem.eql(u8, cmd, "fonts") and rest.len == 0) return fonts(allocator);
@@ -238,6 +238,46 @@ fn unknownKey(name: []const u8) u8 {
     for (&config.keys) |k| sys.print(err_fd, " {s}", .{k.name});
     sys.print(err_fd, "\n", .{});
     return 1;
+}
+
+extern "c" fn getcwd(buf: [*]u8, size: usize) ?[*:0]u8;
+
+/// One file name as the console will be able to use it: absolute, because it does not run where the
+/// command was typed. A built-in font name stays, and so does "~/" where the console expands it
+/// (`keep_home`). A name that leads nowhere is left for the check to refuse.
+fn usablePath(buf: []u8, path: []const u8, keep_home: bool) []const u8 {
+    if (path.len == 0 or path[0] == '/' or psf.builtinHeight(path) != null) return path;
+    var cwd: [std.fs.max_path_bytes]u8 = undefined;
+    const home = std.mem.startsWith(u8, path, "~/");
+    if (home and keep_home) return path;
+    const base: []const u8 = if (home) sys.env("HOME") orelse return path else std.mem.span(getcwd(&cwd, cwd.len) orelse return path);
+    const full = std.fmt.bufPrint(buf, "{s}/{s}", .{ base, if (home) path[2..] else path }) catch return path;
+    return if (sys.exists(full)) full else path;
+}
+
+/// The value to save for a setting that names files: shell escapes undone, names made usable.
+/// Other settings are returned as given.
+fn savedValue(buf: []u8, name: []const u8, value: []const u8, user: bool) []const u8 {
+    const one = std.mem.eql(u8, name, "font") or std.mem.eql(u8, name, "background-image");
+    if (one) {
+        var plain: [std.fs.max_path_bytes]u8 = undefined;
+        const bare = config.unshell(&plain, value);
+        const chosen = if (!fileThere(value) and fileThere(bare)) bare else value;
+        var full: [std.fs.max_path_bytes]u8 = undefined;
+        const used = usablePath(&full, chosen, user and std.mem.eql(u8, name, "background-image"));
+        return std.fmt.bufPrint(buf, "{s}", .{used}) catch value;
+    }
+    if (!std.mem.eql(u8, name, "fallback-fonts")) return value;
+    var w: std.Io.Writer = .fixed(buf);
+    var it = std.mem.tokenizeAny(u8, value, ", ");
+    var first = true;
+    while (it.next()) |path| {
+        var full: [std.fs.max_path_bytes]u8 = undefined;
+        if (!first) w.writeByte(' ') catch return value;
+        first = false;
+        w.writeAll(usablePath(&full, path, false)) catch return value;
+    }
+    return w.buffered();
 }
 
 /// Why a value is not acceptable, beyond the type check: files must exist and
@@ -423,14 +463,8 @@ pub fn change(allocator: std.mem.Allocator, path: []const u8, user: bool, vt: u3
         problem.set("unknown key '{s}'", .{name});
         return false;
     };
-    // A file name pasted with the shell's backslashes or quotes is saved as the plain name, when that
-    // is the one that exists.
-    var plain: [std.fs.max_path_bytes]u8 = undefined;
-    var value = given;
-    if (given) |v| if (std.mem.eql(u8, name, "background-image") or std.mem.eql(u8, name, "font")) {
-        const bare = config.unshell(&plain, v);
-        if (!fileThere(v) and fileThere(bare)) value = bare;
-    };
+    var kept: [std.fs.max_path_bytes * 2]u8 = undefined;
+    const value: ?[]const u8 = if (given) |v| savedValue(&kept, k.name, v, user) else null;
     if (value) |v| if (deepCheck(allocator, k, v)) |why| {
         problem.set("'{s}' refused: {s}", .{ v, why });
         return false;
@@ -491,8 +525,10 @@ fn unassign(doc: *ini.Document, group: []const u8, key: *const config.Key) bool 
     return removed or old_removed;
 }
 
-fn set(allocator: std.mem.Allocator, etc: *ini.Document, path: []const u8, vt: u32, name: []const u8, value: []const u8) u8 {
+fn set(allocator: std.mem.Allocator, etc: *ini.Document, path: []const u8, vt: u32, user: bool, name: []const u8, given: []const u8) u8 {
     const k = config.find(name) orelse return unknownKey(name);
+    var kept: [std.fs.max_path_bytes * 2]u8 = undefined;
+    const value = savedValue(&kept, k.name, given, user);
     if (deepCheck(allocator, k, value)) |why| {
         sys.print(err_fd, "dkconsole: {s}: '{s}' refused: {s}\n", .{ name, value, why });
         return 1;
@@ -589,4 +625,15 @@ test "only a missing settings file counts as an empty one" {
     // Not TOML: the reason names the line.
     try std.testing.expectError(error.Unusable, loadDoc(a, "/proc/version", &problem));
     try std.testing.expect(std.mem.startsWith(u8, problem.text(), "line 1, column "));
+}
+
+test "a file name is saved as one the console can use" {
+    var buf: [std.fs.max_path_bytes * 2]u8 = undefined;
+    // The tests run in the package's directory, where build.zig is.
+    const font = savedValue(&buf, "font", "build.zig", false);
+    try std.testing.expect(font[0] == '/' and std.mem.endsWith(u8, font, "/build.zig"));
+    try std.testing.expectEqualStrings("spleen-32", savedValue(&buf, "fallback-fonts", "spleen-32", false));
+    try std.testing.expectEqualStrings("~/a.png", savedValue(&buf, "background-image", "~/a.png", true));
+    try std.testing.expectEqualStrings("no-such-file", savedValue(&buf, "font", "no-such-file", false));
+    try std.testing.expectEqualStrings("a b", savedValue(&buf, "status-left", "a b", false));
 }
