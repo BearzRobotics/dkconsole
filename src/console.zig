@@ -4025,21 +4025,10 @@ test "a bell on a hidden VT does not keep the loop spinning" {
 
 extern fn pipe2(fds: *[2]c_int, flags: c_int) c_int;
 
-/// Enough of a keymap for a test that presses Shift or Ctrl.
-fn testModifierKeys(c: *Console) !void {
-    c.keymap = kbd.Keymap.init(c.allocator);
-    const table = try c.allocator.create([256]u16);
-    table.* = @splat(0x0200);
-    table[42] = 0x0700; // Shift
-    table[29] = 0x0702; // Ctrl
-    c.keymap.tables[0] = table;
-    c.decoder = kbd.Decoder.init(&c.keymap);
-}
-
 test "a mouse report names the row that was clicked, wherever the status bar is" {
     const c = try testConsole(std.testing.allocator);
     defer destroyTestConsole(c);
-    try testModifierKeys(c);
+    try useShiftCtrlKeymap(c);
     defer c.keymap.deinit();
     var p: [2]c_int = undefined;
     try std.testing.expect(pipe2(&p, sys.O_NONBLOCK) == 0);
@@ -4070,7 +4059,7 @@ test "a mouse report names the row that was clicked, wherever the status bar is"
 test "a modifier alone stays in the scrollback" {
     const c = try testConsole(std.testing.allocator);
     defer destroyTestConsole(c);
-    try testModifierKeys(c);
+    try useShiftCtrlKeymap(c);
     defer c.keymap.deinit();
     for (0..200) |_| c.stream.nextSlice("line\r\n");
     c.login_running = true;
