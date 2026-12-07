@@ -1942,7 +1942,6 @@ pub const Console = struct {
             }
         }
         if (!self.login_running) return;
-        if (ev.action != .release) self.term.scrollViewport(.bottom);
 
         var event: vt.input.KeyEvent = .{
             .action = switch (ev.action) {
@@ -1961,6 +1960,8 @@ pub const Console = struct {
         const opts = vt.input.KeyEncodeOptions.fromTerminal(&self.term);
         vt.input.encodeKey(&w, event, opts) catch return;
         const out = keycompat.translate(self.key_profile, w.buffered());
+        // Typing returns to the newest line; a key that sends nothing, or Shift or Ctrl alone, does not.
+        if (out.len > 0 and ev.action != .release and !isModifierKey(code)) self.term.scrollViewport(.bottom);
         if (out.len > 0) self.send(&.{out});
         dirty.* = true;
     }
@@ -4045,4 +4046,23 @@ test "a mouse report names the row that was clicked, wherever the status bar is"
         var want: [32]u8 = undefined;
         try std.testing.expectEqualStrings(try std.fmt.bufPrint(&want, "\x1b[<0;1;{d}M", .{c.rows}), got[0..@intCast(n)]);
     }
+}
+
+test "a modifier alone stays in the scrollback" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    try testModifierKeys(c);
+    defer c.keymap.deinit();
+    for (0..200) |_| c.stream.nextSlice("line\r\n");
+    c.login_running = true;
+    defer c.login_running = false;
+    var dirty = false;
+    c.handleKey(42, 1, &dirty);
+    c.handleKey(104, 1, &dirty); // Shift+PageUp
+    c.handleKey(104, 0, &dirty);
+    c.handleKey(42, 0, &dirty);
+    const scrolled = c.term.screens.active.pages.scrollbar().offset;
+    c.handleKey(29, 1, &dirty);
+    c.handleKey(42, 1, &dirty);
+    try std.testing.expectEqual(scrolled, c.term.screens.active.pages.scrollbar().offset);
 }

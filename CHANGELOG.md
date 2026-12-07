@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Pressing Shift or Ctrl alone no longer jumps out of the scrollback.
 - Mouse clicks report the right row with a status bar: with it at the top, the last row reported as the one above.
 - With `visual-bell`, a bell on a hidden VT no longer uses a whole CPU until you return to it.
 - The kernel console's keys work: Alt+F1 to F12 and Alt+Left/Right switch tty, Scroll Lock holds output, Ctrl+Alt+Del reboots. Alt+F keys and Alt+Left/Right no longer reach programs.
