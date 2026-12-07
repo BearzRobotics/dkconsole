@@ -224,6 +224,10 @@ tests() {
     check "tty1 comes back unchanged"      $TOOLS same "$CACHE/v1_tty1.ppm" "$CACHE/v3_tty1.ppm"
 
     echo "== kill -9 recovery"
+    $TOOLS mon "sendkey alt-right"; settle 4; shot v4_next
+    $TOOLS mon "sendkey alt-left"; settle 4; shot v5_previous
+    check "Alt+Right goes to the next tty"      bash -c "! $TOOLS same '$CACHE/v3_tty1.ppm' '$CACHE/v4_next.ppm'"
+    check "Alt+Left comes back"                 $TOOLS same "$CACHE/v3_tty1.ppm" "$CACHE/v5_previous.ppm"
     $TOOLS mon "sendkey ctrl-alt-delete"
     check "Ctrl+Alt+Del asks init to reboot"    wait_serial "init: asked to reboot" 30
     $TOOLS mon "sendkey ctrl-alt-f2"; settle 3; $TOOLS type 'root\n'; settle 5

@@ -106,11 +106,37 @@ pub const Vt = struct {
         if (sys.ioctl(self.fd, VT_RELDISP, @as(c_ulong, VT_ACKACQ)) != 0) log.warn("tty{d}: VT_RELDISP (acquire) failed, errno {d}", .{ self.num, sys.errno() });
     }
 
+    /// The VT before or after this one that something has open, as Alt+Left and Right go.
+    pub fn neighbour(self: *const Vt, forward: bool) ?u32 {
+        var st: VtState = undefined;
+        if (sys.ioctl(self.fd, VT_GETSTATE, &st) != 0) return null;
+        return openNeighbour(st.v_state, self.num, forward);
+    }
+
     pub fn activate(self: *const Vt, n: u32) void {
         log.debug("switching to tty{d}", .{n});
         if (sys.ioctl(self.fd, VT_ACTIVATE, @as(c_ulong, n)) != 0) log.warn("VT_ACTIVATE {d} failed, errno {d}", .{ n, sys.errno() });
     }
 };
+
+/// Bit N of `open` is ttyN (VT_GETSTATE reports 1 to 15); the search wraps and skips closed ones.
+fn openNeighbour(open: u16, current: u32, forward: bool) ?u32 {
+    var n = current;
+    for (0..15) |_| {
+        n = if (forward) (if (n >= 15) 1 else n + 1) else (if (n <= 1 or n > 15) 15 else n - 1);
+        if (n == current) break;
+        if (open & (@as(u16, 1) << @intCast(n)) != 0) return n;
+    }
+    return null;
+}
+
+test "Alt+Left and Right go to the next open VT, wrapping" {
+    const open: u16 = (1 << 1) | (1 << 2) | (1 << 7);
+    try std.testing.expectEqual(@as(?u32, 7), openNeighbour(open, 2, true));
+    try std.testing.expectEqual(@as(?u32, 1), openNeighbour(open, 7, true));
+    try std.testing.expectEqual(@as(?u32, 7), openNeighbour(open, 1, false));
+    try std.testing.expectEqual(@as(?u32, null), openNeighbour(1 << 3, 3, true));
+}
 
 // ---- signals through a pipe -----------------------------------------------------
 

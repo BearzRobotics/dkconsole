@@ -17,6 +17,7 @@ const KT_LATIN = 0;
 const KT_SPEC = 2;
 const KT_PAD = 3;
 const KT_DEAD = 4;
+const KT_CONS = 5;
 const KT_SHIFT = 7;
 const KT_META = 8;
 const KT_LETTER = 11;
@@ -39,16 +40,32 @@ const K_CAPS: u16 = 0x0207;
 const K_NUM: u16 = 0x0208;
 const K_BARENUMLOCK: u16 = 0x0213;
 const K_BOOT: u16 = 0x020C;
+const K_HOLD: u16 = 0x0209;
+const K_DECRCONSOLE: u16 = 0x0210;
+const K_INCRCONSOLE: u16 = 0x0211;
 
 const KDGKBENT: c_ulong = 0x4B46;
 const KDGKBDIACRUC: c_ulong = 0x4BFA;
 const KDGKBLED: c_ulong = 0x4B64;
+const KDSKBLED: c_ulong = 0x4B65;
+const LED_SCR = 0x01;
 const LED_NUM = 0x02;
 const LED_CAP = 0x04;
 
 pub const Diacr = extern struct { diacr: u32, base: u32, result: u32 };
 const DiacrTable = extern struct { count: c_uint, entries: [256]Diacr };
 const KbEntry = extern struct { table: u8, index: u8, value: u16 };
+
+/// Light or clear the Scroll Lock lamp of the console on `fd`.
+pub fn setScrollLockLed(fd: c_int, on: bool) void {
+    var flags: u8 = 0;
+    if (sys.ioctl(fd, KDGKBLED, &flags) != 0) return;
+    const wanted: u8 = if (on) flags | LED_SCR else flags & ~@as(u8, LED_SCR);
+    _ = sys.ioctl(fd, KDSKBLED, @as(c_ulong, wanted));
+}
+
+/// A key the kernel's console acts on itself.
+pub const ConsoleKey = union(enum) { vt: u32, previous_vt, next_vt, hold, boot };
 
 /// evdev codes the decoder needs to know.
 const KEY_LEFTMETA = 125;
@@ -176,14 +193,23 @@ pub const Decoder = struct {
         return self.held[KG_ALT] > 0;
     }
 
-    /// Whether the keymap makes this key, with the modifiers now held, the reboot key: Ctrl+Alt+Del
-    /// unless `loadkeys` says otherwise.
-    pub fn isBoot(self: *const Decoder, code: u16) bool {
+    /// What the keymap makes of this key with the modifiers now held, if it is one the kernel's
+    /// console handles itself: by default Alt+F1 to F12, Alt+Left and Right, Scroll Lock and
+    /// Ctrl+Alt+Del, and whatever `loadkeys` puts there instead.
+    pub fn consoleKey(self: *const Decoder, code: u16) ?ConsoleKey {
         var idx: usize = 0;
         inline for (0..8) |bit| {
             if (self.held[bit] > 0) idx |= @as(usize, 1) << bit;
         }
-        return self.km.get(idx, code) == K_BOOT;
+        const value = self.km.get(idx, code);
+        if (value >> 8 == KT_CONS) return .{ .vt = (value & 0xff) + 1 };
+        return switch (value) {
+            K_DECRCONSOLE => .previous_vt,
+            K_INCRCONSOLE => .next_vt,
+            K_HOLD => .hold,
+            K_BOOT => .boot,
+            else => null,
+        };
     }
 
     /// Takes over the kernel's lock keys, as `KDGKBLED` reports them.

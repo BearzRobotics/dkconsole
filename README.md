@@ -120,7 +120,8 @@ click copies the selection again, and Ctrl+Shift+V, Shift+Insert or a middle cli
 console has its own buffer, so nothing carries over to another tty. Hold Shift to select while a
 program is using the mouse. Shift+F1 (or Ctrl+Alt+H) shows a box listing the console's keys (any key closes it);
 `{help}` in `status-left` or `status-right` adds a reminder of it to the status bar.
-Ctrl+Alt+F1 to F12 switch tty, and Ctrl+Alt+Del reboots, as on the kernel's console.
+The kernel console's own keys work as before: Alt+F1 to F12 (or Ctrl+Alt) switch tty, Alt+Left and Right
+go to the previous or next one, Scroll Lock holds the output and Ctrl+Alt+Del reboots.
 
 ## Screenshots and pictures
 

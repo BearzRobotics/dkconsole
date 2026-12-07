@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Ctrl+Alt+Del reboots, as on the kernel's own console.
+- The kernel console's keys work: Alt+F1 to F12 and Alt+Left/Right switch tty, Scroll Lock holds output, Ctrl+Alt+Del reboots. Alt+F keys and Alt+Left/Right no longer reach programs.
 - **Security:** the user whose settings apply is the one who logged in. In a root login, `su - someone` made the console adopt that account's settings and keep them, screenshots of root's screen included.
 - **Security:** a settings, font or picture file that is a terminal can no longer become the console's controlling terminal, through which its owner could stop the console later.
 - `config tui`: a value being typed has a cursor (Left, Right, Home, End, Delete). Before, only the end could be erased, and Delete cancelled the edit.

@@ -152,12 +152,12 @@ const help_lines = [_]HelpLine{
     .{ .keys = "Ctrl+Shift+Space / X", .text = "copy mode, without a mouse:" },
     .{ .keys = "", .text = "  arrows move, v or V selects" },
     .{ .keys = "", .text = "  y copies, Esc leaves" },
-    .{ .keys = "Ctrl+Alt+F1 to F12", .text = "switch to another tty" },
-    .{ .keys = "Ctrl+Alt+Del", .text = "reboot" },
+    .{ .keys = "Alt+F1 to F12", .text = "switch tty (Ctrl+Alt+F too)" },
+    .{ .keys = "Alt+Left / Right", .text = "previous / next tty" },
+    .{ .keys = "Scroll Lock / Ctrl+Alt+Del", .text = "hold output / reboot" },
     .{ .keys = "Shift+F1 / Ctrl+Alt+H", .text = "this help (any key closes)" },
     .{ .keys = "Shift+F2", .text = "blank the screen (any key wakes)" },
     .{ .keys = "Print Screen / Shift+F3", .text = "save a screenshot (PNG)" },
-    .{ .keys = "", .text = "" },
     .{ .keys = "Settings", .text = "dkconsole config tui" },
 };
 /// Which of the four colors a key combination gets.
@@ -413,6 +413,8 @@ pub const Console = struct {
     last_shot_len: usize = 0,
     /// The screen is black for want of input (blank-timeout, or Shift+F2).
     blanked: bool = false,
+    /// Scroll Lock: the program's output is left unread, so it waits, until pressed again.
+    output_held: bool = false,
     /// What the reboot key does; tests put their own here.
     boot_key: *const fn (*Console) void = ctrlAltDel,
     last_input_ms: i64 = 0,
@@ -1168,6 +1170,7 @@ pub const Console = struct {
         self.attachStream();
         self.setPrimary("");
         self.hold_until = null;
+        if (self.output_held) self.setOutputHeld(false);
         self.selecting = false;
         self.copy_mode = false;
         self.cm_marked = false;
@@ -1465,8 +1468,9 @@ pub const Console = struct {
             self.pty_resume_at = null;
         };
         return .{
-            .fd = if (self.login_running and self.pty_resume_at == null) self.pty.fd() else -1,
-            .events = if (self.outbox.pending()) evdev.POLLIN | evdev.POLLOUT else evdev.POLLIN,
+            // Held by Scroll Lock, only what was typed still moves.
+            .fd = if (self.login_running and self.pty_resume_at == null and (!self.output_held or self.outbox.pending())) self.pty.fd() else -1,
+            .events = (if (self.output_held) @as(c_short, 0) else evdev.POLLIN) | (if (self.outbox.pending()) @as(c_short, evdev.POLLOUT) else 0),
             .revents = 0,
         };
     }
@@ -1826,6 +1830,11 @@ pub const Console = struct {
         }
     }
 
+    fn setOutputHeld(self: *Console, held: bool) void {
+        self.output_held = held;
+        kbd.setScrollLockLed(self.vtdev.fd, held);
+    }
+
     /// What the kernel does for this key on its own console, which no longer sees the keyboard here:
     /// ask init to reboot (SIGINT), or with `kernel.ctrl-alt-del` set, restart at once.
     fn ctrlAltDel(self: *Console) void {
@@ -1856,10 +1865,15 @@ pub const Console = struct {
             self.vtdev.activate(n);
             return;
         }
-        if (ev.action == .press and self.decoder.isBoot(code)) {
-            self.boot_key(self);
+        if (ev.action != .release) if (self.decoder.consoleKey(code)) |key| {
+            if (ev.action == .press) switch (key) {
+                .vt => |n| self.vtdev.activate(n),
+                .previous_vt, .next_vt => if (self.vtdev.neighbour(key == .next_vt)) |n| self.vtdev.activate(n),
+                .hold => self.setOutputHeld(!self.output_held),
+                .boot => self.boot_key(self),
+            };
             return;
-        }
+        };
         // Print Screen, or Shift+F3: a screenshot.
         if (ev.action == .press and (code == 99 or (code == 61 and ev.shift and !ev.ctrl and !ev.alt)) and self.have_display) {
             self.takeScreenshot();
@@ -3935,4 +3949,36 @@ test "Ctrl+Alt+Del reboots when the keymap says so, also over the help box" {
     c.handleKey(111, 2, &dirty); // held: once is enough
     c.handleKey(111, 0, &dirty);
     try std.testing.expectEqual(@as(u32, 1), test_boot_presses);
+}
+
+test "Scroll Lock holds the output, Alt+F keys never reach the program" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    c.keymap = kbd.Keymap.init(c.allocator);
+    defer c.keymap.deinit();
+    for ([_]usize{ 0, 8 }) |n| {
+        const table = try c.allocator.create([256]u16);
+        table.* = @splat(0x0200);
+        table[56] = 0x0703; // Alt
+        c.keymap.tables[n] = table;
+    }
+    c.keymap.tables[0].?[70] = 0x0209; // Scroll Lock: Hold
+    c.keymap.tables[8].?[60] = 0x0501; // Alt+F2: Console_2
+    c.keymap.tables[8].?[105] = 0x0210; // Alt+Left
+    c.decoder = kbd.Decoder.init(&c.keymap);
+    c.vtdev.fd = -1;
+    var dirty = false;
+    c.handleKey(70, 1, &dirty);
+    c.handleKey(70, 0, &dirty);
+    try std.testing.expect(c.output_held);
+    c.login_running = true;
+    try std.testing.expectEqual(@as(c_int, -1), c.ptyPollFd(nowMs()).fd);
+    c.login_running = false;
+    c.handleKey(70, 1, &dirty);
+    try std.testing.expect(!c.output_held);
+    c.handleKey(70, 0, &dirty);
+    c.handleKey(56, 1, &dirty);
+    try std.testing.expectEqual(kbd.ConsoleKey{ .vt = 2 }, c.decoder.consoleKey(60).?);
+    try std.testing.expectEqual(kbd.ConsoleKey.previous_vt, c.decoder.consoleKey(105).?);
+    try std.testing.expect(c.decoder.consoleKey(30) == null);
 }
