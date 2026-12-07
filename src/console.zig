@@ -2152,7 +2152,13 @@ pub const Console = struct {
         const size: MouseSize = .{
             .screen = .{ .width = self.out.width(), .height = self.out.height() },
             .cell = .{ .width = self.renderer.cell_w, .height = self.renderer.cell_h },
-            .padding = .{ .top = self.origin_y, .bottom = self.origin_y, .right = self.origin_x, .left = self.origin_x },
+            // What is really left below and right of the grid: the status bar makes top and bottom differ.
+            .padding = .{
+                .top = self.origin_y,
+                .bottom = self.out.height() -| self.origin_y -| self.rows * self.renderer.cell_h,
+                .right = self.out.width() -| self.origin_x -| self.cols * self.renderer.cell_w,
+                .left = self.origin_x,
+            },
         };
         var opts = vt.input.MouseEncodeOptions.fromTerminal(&self.term, size);
         opts.any_button_pressed = self.selecting;
@@ -3995,4 +4001,48 @@ test "a bell on a hidden VT does not keep the loop spinning" {
     c.bell_until = nowMs() - 10_000; // long over
     _ = c.powerDue(nowMs());
     try std.testing.expect(c.timeoutMs() != 0);
+}
+
+extern fn pipe2(fds: *[2]c_int, flags: c_int) c_int;
+
+/// Enough of a keymap for a test that presses Shift or Ctrl.
+fn testModifierKeys(c: *Console) !void {
+    c.keymap = kbd.Keymap.init(c.allocator);
+    const table = try c.allocator.create([256]u16);
+    table.* = @splat(0x0200);
+    table[42] = 0x0700; // Shift
+    table[29] = 0x0702; // Ctrl
+    c.keymap.tables[0] = table;
+    c.decoder = kbd.Decoder.init(&c.keymap);
+}
+
+test "a mouse report names the row that was clicked, wherever the status bar is" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    try testModifierKeys(c);
+    defer c.keymap.deinit();
+    var p: [2]c_int = undefined;
+    try std.testing.expect(pipe2(&p, sys.O_NONBLOCK) == 0);
+    defer {
+        _ = sys.close(p[0]);
+        _ = sys.close(p[1]);
+        c.pty = .{ .master = -1, .pid = 0 };
+    }
+    c.pty = .{ .master = p[1], .pid = 0 };
+    c.login_running = true;
+    defer c.login_running = false;
+    c.stream.nextSlice("\x1b[?1000h\x1b[?1006h");
+    for ([_][]const u8{ "top", "bottom" }) |where| {
+        setTestOutput(c, 640, 400);
+        c.settings.status_bar = where;
+        try c.buildLayout();
+        c.resizeTerminal();
+        c.pointer_x = @intCast(c.origin_x + 4);
+        c.pointer_y = @intCast(c.origin_y + (c.rows - 1) * c.renderer.cell_h + 8);
+        c.sendMouse(.press, .left);
+        var got: [64]u8 = undefined;
+        const n = sys.read(p[0], &got, got.len);
+        var want: [32]u8 = undefined;
+        try std.testing.expectEqualStrings(try std.fmt.bufPrint(&want, "\x1b[<0;1;{d}M", .{c.rows}), got[0..@intCast(n)]);
+    }
 }
