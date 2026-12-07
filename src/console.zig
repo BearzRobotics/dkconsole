@@ -3439,6 +3439,15 @@ test "kitty graphics: a full-screen picture scrolled by output and typed over re
         try std.testing.expect(c.flip_number > before);
         try screen.expectUpToDate();
     }
+    // With a picture on screen even one character repaints the whole frame: painting single rows
+    // around a picture left black lines on real displays.
+    screen.frame();
+    const at = (20 * c.renderer.cell_h * 1360 + 5) * 4;
+    for (screen.pixels) |px_buf| px_buf[at] +%= 1;
+    const marked = screen.shown()[at];
+    c.stream.nextSlice("y");
+    screen.frame();
+    try std.testing.expect(screen.shown()[at] != marked);
 }
 
 test "kitty graphics: extreme sizes and offsets from a program do not crash the drawing" {
@@ -4511,6 +4520,7 @@ const TestScreen = struct {
         self.c.markAll();
         self.frame();
         try std.testing.expectEqualSlices(u8, self.shown(), was);
+        self.frame(); // so that neither buffer still owes a full repaint, which would hide a stale row
     }
 };
 
@@ -4525,7 +4535,7 @@ test "drawing: changed rows reach both buffers, and nothing is drawn while nothi
     defer screen.deinit();
     screen.frame();
     screen.frame();
-    for ([_][]const u8{ "one", " two", "\r\nthree", "\x1b[1;1Hover", "\x1b[?25l", "\x1b[?25h", "\x1b[2J" }) |step| {
+    for ([_][]const u8{ "one", " two", "\r\nthree", "\x1b[1;1Hover", "\x1b[?25l", "\x1b[?25h", "\x1b7\x1b[9;1Haway\x1b8", "\x1b[2J" }) |step| {
         const before = c.flip_number;
         c.stream.nextSlice(step);
         screen.frame();
