@@ -105,3 +105,30 @@ test "scan does not fail on missing directories" {
     for (list) |p| std.testing.allocator.free(p);
     std.testing.allocator.free(list);
 }
+
+test "console fonts in a directory are listed, and other files are not" {
+    const a = std.testing.allocator;
+    const sys = @import("sys.zig");
+    var nb: [64]u8 = undefined;
+    const dir = sys.testPath(&nb, "fonts");
+    sys.makeDir(dir);
+    var fb: [96]u8 = undefined;
+    var tb: [96]u8 = undefined;
+    const font = try std.fmt.bufPrintSentinel(&fb, "{s}/a.psfu.gz", .{dir}, 0);
+    const other = try std.fmt.bufPrintSentinel(&tb, "{s}/readme.txt", .{dir}, 0);
+    defer {
+        _ = sys.unlink(font.ptr);
+        _ = sys.unlink(other.ptr);
+        _ = std.os.linux.rmdir(dir.ptr);
+    }
+    try sys.writeFileAtomic(font, "x");
+    try sys.writeFileAtomic(other, "x");
+    var out: std.ArrayList([]u8) = .empty;
+    defer {
+        for (out.items) |p| a.free(p);
+        out.deinit(a);
+    }
+    try walk(a, dir, 0, false, &out);
+    try std.testing.expectEqual(@as(usize, 1), out.items.len);
+    try std.testing.expectEqualStrings(font, out.items[0]);
+}

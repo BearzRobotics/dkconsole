@@ -195,7 +195,11 @@ pub const App = struct {
     }
 
     fn listDisplaysFromSysfs(self: *App, modes: bool, list: *std.ArrayList([]u8)) void {
-        const dir = std.c.opendir("/sys/class/drm") orelse return;
+        self.listDisplaysUnder("/sys/class/drm", modes, list);
+    }
+
+    fn listDisplaysUnder(self: *App, root: [:0]const u8, modes: bool, list: *std.ArrayList([]u8)) void {
+        const dir = std.c.opendir(root.ptr) orelse return;
         defer _ = std.c.closedir(dir);
         while (std.c.readdir(dir)) |e| {
             const entry = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&e.name)), 0);
@@ -205,7 +209,7 @@ pub const App = struct {
             const name = entry[dash + 1 ..];
             if (std.mem.startsWith(u8, name, "Writeback")) continue;
             var pb: [160]u8 = undefined;
-            const status_path = std.fmt.bufPrint(&pb, "/sys/class/drm/{s}/status", .{entry}) catch continue;
+            const status_path = std.fmt.bufPrint(&pb, "{s}/{s}/status", .{ root, entry }) catch continue;
             const status = sys.readFile(self.allocator, status_path, 64) catch continue;
             defer self.allocator.free(status);
             if (!std.mem.startsWith(u8, status, "connected")) continue;
@@ -213,7 +217,7 @@ pub const App = struct {
                 addChoice(self.allocator, list, name);
                 continue;
             }
-            const mpath = std.fmt.bufPrint(&pb, "/sys/class/drm/{s}/modes", .{entry}) catch continue;
+            const mpath = std.fmt.bufPrint(&pb, "{s}/{s}/modes", .{ root, entry }) catch continue;
             const text = sys.readFile(self.allocator, mpath, 16384) catch continue;
             defer self.allocator.free(text);
             var lines = std.mem.splitScalar(u8, text, '\n');
@@ -1026,18 +1030,34 @@ test "typing a value is edited in place, and Escape drops it" {
 }
 
 test "the display lists can be read from sysfs without opening the card" {
+    var nb: [64]u8 = undefined;
+    const root = sys.testPath(&nb, "drm");
+    var b: [6][96]u8 = undefined;
+    const on = try std.fmt.bufPrintSentinel(&b[0], "{s}/card1-HDMI-A-1", .{root}, 0);
+    const off = try std.fmt.bufPrintSentinel(&b[1], "{s}/card1-DP-1", .{root}, 0);
+    const on_status = try std.fmt.bufPrintSentinel(&b[2], "{s}/status", .{on}, 0);
+    const on_modes = try std.fmt.bufPrintSentinel(&b[3], "{s}/modes", .{on}, 0);
+    const off_status = try std.fmt.bufPrintSentinel(&b[4], "{s}/status", .{off}, 0);
+    for ([_][:0]const u8{ root, on, off }) |d| sys.makeDir(d);
+    defer {
+        for ([_][:0]const u8{ on_status, on_modes, off_status }) |f| _ = sys.unlink(f.ptr);
+        for ([_][:0]const u8{ on, off, root }) |d| _ = std.os.linux.rmdir(d.ptr);
+    }
+    try sys.writeFileAtomic(on_status, "connected\n");
+    try sys.writeFileAtomic(on_modes, "1920x1080\n1920x1080i\n1920x1080\n1280x720\n");
+    try sys.writeFileAtomic(off_status, "disconnected\n");
     var app: App = undefined;
     app.allocator = std.testing.allocator;
-    var names: std.ArrayList([]u8) = .empty;
-    defer {
-        for (names.items) |t| std.testing.allocator.free(t);
-        names.deinit(std.testing.allocator);
-    }
-    app.listDisplaysFromSysfs(false, &names);
-    // Whatever this machine has, a name is never a card or empty, and none repeats.
-    for (names.items, 0..) |t, i| {
-        try std.testing.expect(t.len > 0 and !std.mem.startsWith(u8, t, "card"));
-        for (names.items[0..i]) |u| try std.testing.expect(!std.mem.eql(u8, t, u));
+    for ([_]bool{ false, true }) |modes| {
+        var list: std.ArrayList([]u8) = .empty;
+        defer {
+            for (list.items) |t| std.testing.allocator.free(t);
+            list.deinit(std.testing.allocator);
+        }
+        app.listDisplaysUnder(root, modes, &list);
+        const want: []const []const u8 = if (modes) &.{ "1920x1080", "1280x720" } else &.{"HDMI-A-1"};
+        try std.testing.expectEqual(want.len, list.items.len);
+        for (want, list.items) |w, got| try std.testing.expectEqualStrings(w, got);
     }
 }
 

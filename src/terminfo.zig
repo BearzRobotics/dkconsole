@@ -28,9 +28,13 @@ pub fn validName(name: []const u8) bool {
 /// Whether some terminfo directory has an entry for `name`, in the layout
 /// ncurses uses: `<dir>/x/xterm`, or `<dir>/78/xterm` on case-insensitive disks.
 pub fn exists(name: []const u8) bool {
+    return existsIn(&dirs, name);
+}
+
+fn existsIn(where: []const []const u8, name: []const u8) bool {
     if (!validName(name)) return false;
     var buf: [256]u8 = undefined;
-    for (dirs) |d| {
+    for (where) |d| {
         const plain = std.fmt.bufPrint(&buf, "{s}/{c}/{s}", .{ d, name[0], name }) catch continue;
         if (sys.exists(plain)) return true;
         const hex = std.fmt.bufPrint(&buf, "{s}/{x:0>2}/{s}", .{ d, name[0], name }) catch continue;
@@ -65,4 +69,24 @@ test "valid names" {
 test "a name with no entry is not found" {
     try testing.expect(!exists("no-such-terminal-name"));
     try testing.expect(!exists("../x"));
+}
+
+test "an entry is found in either directory layout" {
+    var nb: [64]u8 = undefined;
+    const dir = sys.testPath(&nb, "terminfo");
+    var b: [4][96]u8 = undefined;
+    const letter = try std.fmt.bufPrintSentinel(&b[0], "{s}/x", .{dir}, 0);
+    const hex = try std.fmt.bufPrintSentinel(&b[1], "{s}/76", .{dir}, 0);
+    const one = try std.fmt.bufPrintSentinel(&b[2], "{s}/x/xterm", .{dir}, 0);
+    const two = try std.fmt.bufPrintSentinel(&b[3], "{s}/76/vt100", .{dir}, 0);
+    for ([_][:0]const u8{ dir, letter, hex }) |d| sys.makeDir(d);
+    defer {
+        for ([_][:0]const u8{ one, two }) |f| _ = sys.unlink(f.ptr);
+        for ([_][:0]const u8{ letter, hex, dir }) |d| _ = std.os.linux.rmdir(d.ptr);
+    }
+    try sys.writeFileAtomic(one, "x");
+    try sys.writeFileAtomic(two, "x");
+    try testing.expect(existsIn(&.{dir}, "xterm"));
+    try testing.expect(existsIn(&.{dir}, "vt100"));
+    try testing.expect(!existsIn(&.{dir}, "linux"));
 }
