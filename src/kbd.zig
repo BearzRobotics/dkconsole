@@ -19,6 +19,8 @@ const KT_PAD = 3;
 const KT_DEAD = 4;
 const KT_CONS = 5;
 const KT_SHIFT = 7;
+const KT_LOCK = 10;
+const KT_SLOCK = 12;
 const KT_META = 8;
 const KT_LETTER = 11;
 const KT_DEAD2 = 13;
@@ -161,6 +163,9 @@ pub const Decoder = struct {
     meta_right: bool = false,
     caps: bool = false,
     num: bool = false,
+    /// Modifiers locked on (`..._Lock` keys), and locked for the next key only (sticky).
+    lock: u8 = 0,
+    slock: u8 = 0,
     /// The pending dead key's diacritic, as a code point.
     dead: ?u32 = null,
 
@@ -175,15 +180,22 @@ pub const Decoder = struct {
         self.meta_left = false;
         self.meta_right = false;
         self.dead = null;
+        self.slock = 0;
     }
 
-    fn shiftIndex(self: *const Decoder) usize {
-        var idx: usize = 0;
-        inline for (.{ KG_SHIFT, KG_ALTGR, KG_SHIFTL, KG_SHIFTR }) |bit| {
-            if (self.held[bit] > 0) idx |= @as(usize, 1) << bit;
+    /// The keymap table in force: the modifiers of `mask` that are held, with the locks, as the
+    /// kernel combines them.
+    fn state(self: *const Decoder, mask: u8) u8 {
+        var held: u8 = 0;
+        inline for (0..8) |bit| {
+            if (self.held[bit] > 0) held |= @as(u8, 1) << bit;
         }
-        return idx;
+        return ((held & mask) | self.slock) ^ self.lock;
     }
+
+    /// The modifiers that choose what is typed. Ctrl and Alt are the program's business, except
+    /// where the keymap puts another printable character on the combination.
+    const text_mask: u8 = (1 << KG_SHIFT) | (1 << KG_ALTGR) | (1 << KG_SHIFTL) | (1 << KG_SHIFTR);
 
     pub fn ctrlHeld(self: *const Decoder) bool {
         return self.held[KG_CTRL] > 0 or self.held[KG_CTRLL] > 0 or self.held[KG_CTRLR] > 0;
@@ -197,11 +209,7 @@ pub const Decoder = struct {
     /// console handles itself: by default Alt+F1 to F12, Alt+Left and Right, Scroll Lock and
     /// Ctrl+Alt+Del, and whatever `loadkeys` puts there instead.
     pub fn consoleKey(self: *const Decoder, code: u16) ?ConsoleKey {
-        var idx: usize = 0;
-        inline for (0..8) |bit| {
-            if (self.held[bit] > 0) idx |= @as(usize, 1) << bit;
-        }
-        const value = self.km.get(idx, code);
+        const value = self.km.get(self.state(0xff), code);
         if (value >> 8 == KT_CONS) return .{ .vt = (value & 0xff) + 1 };
         return switch (value) {
             K_DECRCONSOLE => .previous_vt,
@@ -240,12 +248,34 @@ pub const Decoder = struct {
         // Modifier bookkeeping happens on press and release only.
         if (code == KEY_LEFTMETA) self.meta_left = action != .release;
         if (code == KEY_RIGHTMETA) self.meta_right = action != .release;
-        if (plain >> 8 == KT_SHIFT and (plain & 0xff) < NR_SHIFT and action != .repeat) {
-            const bit = plain & 0xff;
-            if (action == .press) {
-                self.held[bit] +|= 1;
-            } else if (self.held[bit] > 0) self.held[bit] -= 1;
+        // What the key is under the modifiers in force, which is where lock keys can live.
+        const active = self.km.get(self.state(0xff), code);
+        if ((plain >> 8 == KT_SHIFT or plain >> 8 == KT_SLOCK) and action != .repeat) {
+            var bit = plain & 0xff;
+            // CapsShift is a Shift that also ends Caps Lock.
+            if (plain >> 8 == KT_SHIFT and bit == NR_SHIFT) {
+                bit = KG_SHIFT;
+                if (action == .press) self.caps = false;
+            }
+            if (bit < NR_SHIFT) {
+                if (action == .press) {
+                    self.held[bit] +|= 1;
+                } else if (self.held[bit] > 0) self.held[bit] -= 1;
+            }
         }
+        if (action == .press) {
+            const mod = @as(u8, 1) << @intCast(active & 7);
+            if (active >> 8 == KT_LOCK) self.lock ^= mod;
+            if (active >> 8 == KT_SLOCK) {
+                self.slock ^= mod;
+                // As the kernel: a combination with no table starts over from this key.
+                if (self.km.tables[self.lock ^ self.slock] == null) self.slock = mod;
+            }
+        }
+        // A sticky modifier lasts for one key.
+        defer if (action == .press and active >> 8 != KT_SLOCK) {
+            self.slock = 0;
+        };
         if (action == .press) {
             if (plain == K_CAPS) self.caps = !self.caps;
             if (plain == K_NUM or plain == K_BARENUMLOCK) self.num = !self.num;
@@ -264,8 +294,15 @@ pub const Decoder = struct {
         if (action == .release) return ev;
 
         ev.unshifted = self.charOf(0, plain, false) orelse 0;
-        const shifted = self.km.get(self.shiftIndex(), code);
-        if (self.charOf(self.shiftIndex(), shifted, true)) |cp| {
+        var index = self.state(text_mask);
+        if (ev.ctrl or ev.alt) {
+            const full = self.state(0xff);
+            if (self.charOf(full, self.km.get(full, code), true)) |cp| {
+                if (cp >= 0x20 and cp != 0x7f) index = full;
+            }
+        }
+        const shifted = self.km.get(index, code);
+        if (self.charOf(index, shifted, true)) |cp| {
             self.emit(&ev, cp);
         } else if (self.deadOf(shifted)) |diacr| {
             if (action == .press) self.startDead(&ev, diacr);
@@ -522,4 +559,33 @@ test "every one of the kernel's dead keys works, and a second does not lose the 
     try testing.expectEqualStrings("", typed(&d, 40)); // acute
     try testing.expectEqualStrings("'", typed(&d, 41)); // then tilde: the acute is typed
     try testing.expectEqualStrings("~", typed(&d, 57)); // and the tilde was waiting
+}
+
+test "lock, sticky and CapsShift keys, and characters on Ctrl combinations" {
+    var km = try testKeymap(testing.allocator);
+    defer km.deinit();
+    km.tables[0].?[70] = K(KT_LOCK, KG_ALTGR);
+    km.tables[2].?[70] = K(KT_LOCK, KG_ALTGR);
+    km.tables[0].?[54] = K(KT_SLOCK, KG_SHIFT);
+    km.tables[0].?[97] = K(KT_SHIFT, 9); // CapsShift
+    const ctrl = try testing.allocator.create([256]u16);
+    ctrl.* = @splat(K(KT_SPEC, 0));
+    ctrl[30] = K(KT_LATIN, 1); // Ctrl+a, a control code: the program is sent 'a' with Ctrl as before
+    ctrl[2] = 0xF000 ^ 0x20AC; // Ctrl+1 types a euro
+    km.tables[4] = ctrl;
+    var d = Decoder.init(&km);
+    try testing.expectEqualStrings("", typed(&d, 70));
+    try testing.expectEqualStrings("\u{B9}", typed(&d, 2));
+    try testing.expectEqualStrings("", typed(&d, 70));
+    try testing.expectEqualStrings("1", typed(&d, 2));
+    _ = typed(&d, 54);
+    try testing.expectEqualStrings("A", typed(&d, 30));
+    try testing.expectEqualStrings("a", typed(&d, 30));
+    _ = typed(&d, 58); // Caps Lock on
+    _ = d.feed(97, 1);
+    try testing.expect(!d.caps and d.shiftHeld());
+    _ = d.feed(97, 0);
+    _ = d.feed(29, 1);
+    try testing.expectEqualStrings("a", typed(&d, 30));
+    try testing.expectEqualStrings("\u{20AC}", typed(&d, 2));
 }
