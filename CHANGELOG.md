@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `recovery status` and `report` say they need root instead of reporting that nothing happened.
 - `config set` and the menu keep text values as text: a colour such as `000000` was stored as the number 0 and then ignored.
 - Watches on a user's directories end at logout, only settings files trigger a reload, a symlinked `config.toml` is followed, and deleting a settings file is noticed.
 - A user's settings, font or picture file that never answers (a hung network or FUSE mount) can no longer freeze the console and VT switching.

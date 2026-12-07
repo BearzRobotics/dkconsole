@@ -126,6 +126,16 @@ pub fn statePath(buf: []u8, vt: u32) []const u8 {
     return std.fmt.bufPrint(buf, "{s}/tty{d}.state", .{ state_dir, vt }) catch "";
 }
 
+/// Whether the records under `dir` are there but closed to the caller, so that nothing may be said
+/// about them.
+pub fn denied(allocator: std.mem.Allocator, dir: []const u8) bool {
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrint(&pb, "{s}/tty1.state", .{dir}) catch return false;
+    const text = sys.readFile(allocator, path, 1024) catch |e| return e == error.AccessDenied;
+    allocator.free(text);
+    return false;
+}
+
 pub fn load(allocator: std.mem.Allocator, vt: u32) State {
     var pb: [64]u8 = undefined;
     const text = sys.readFile(allocator, statePath(&pb, vt), 1024) catch return .{};
@@ -237,4 +247,21 @@ test "the state round-trips and belongs to one boot" {
     try std.testing.expectEqual(@as(i64, 5), same.failures[0]);
     const other = State.parse(w.buffered(), "another-boot");
     try std.testing.expect(!other.running and other.count == 0);
+}
+
+extern fn mkdir(path: [*:0]const u8, mode: c_uint) c_int;
+extern fn rmdir(path: [*:0]const u8) c_int;
+extern fn chmod(path: [*:0]const u8, mode: c_uint) c_int;
+
+test "records closed to the caller are not reported as absent" {
+    if (std.c.getuid() == 0) return error.SkipZigTest;
+    const dir = "/tmp/dkconsole-test-denied";
+    _ = mkdir(dir, 0o700);
+    defer {
+        _ = chmod(dir, 0o700);
+        _ = rmdir(dir);
+    }
+    try std.testing.expect(!denied(std.testing.allocator, dir)); // empty: nothing there
+    _ = chmod(dir, 0);
+    try std.testing.expect(denied(std.testing.allocator, dir));
 }

@@ -118,13 +118,22 @@ pub fn report(allocator: std.mem.Allocator) u8 {
         const old = std.fmt.bufPrint(&ob, "{s}.1", .{path}) catch continue;
         if (sys.exists(old)) showFile(allocator, old, 40);
     }
-    if (!any) sys.print(out, "no log under {s} (the console has not run since boot)\n", .{fallback.state_dir});
+    if (!any) {
+        if (fallback.denied(allocator, fallback.state_dir))
+            sys.print(out, "the logs under {s} can only be read by root: run `sudo dkconsole report`\n", .{fallback.state_dir})
+        else
+            sys.print(out, "no log under {s} (the console has not run since boot)\n", .{fallback.state_dir});
+    }
     sys.print(out, "\nCheck this for anything you do not want to share (the kernel command line, device names) before posting it.\n", .{});
     return 0;
 }
 
 /// Print the crash record of one VT, or of every VT that has one when `vt` is 0.
 pub fn recoveryStatus(allocator: std.mem.Allocator, vt: u32) void {
+    if (fallback.denied(allocator, fallback.state_dir)) {
+        sys.print(out, "the crash records under {s} can only be read by root: use sudo\n", .{fallback.state_dir});
+        return;
+    }
     var shown = false;
     var n: u32 = 1;
     while (n <= 63) : (n += 1) {
@@ -145,7 +154,7 @@ pub fn recoveryStatus(allocator: std.mem.Allocator, vt: u32) void {
             sys.print(out, "\n", .{});
         }
     }
-    if (!shown) sys.print(out, "no console has started since boot (or the record cannot be read without root)\n", .{});
+    if (!shown) sys.print(out, "no console has started since boot\n", .{});
 }
 
 /// `dkconsole recovery status [--vt N]` and `recovery reset --vt N`.
