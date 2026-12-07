@@ -60,6 +60,9 @@ dkconsole config reset [--vt N] KEY
 dkconsole config fonts                    fonts it can use on this system
 ```
 
+In the menu, `f` on `background-image` or `screenshot-dir` browses for the picture or folder; Enter
+still lets you type a path.
+
 Writing `config.toml` keeps unknown keys and your comments (toml-zig; comments
 inside arrays and inline tables are the one exception), and the file's mode, owner and symlink.
 The long commented documentation lives in `config.example.toml`.
@@ -240,7 +243,7 @@ See the spec's open questions: launching a Wayland session from the console
 
 ## Status
 
-0.4.0 (see `CHANGELOG.md`). It has run on real hardware under systemd and dinit; there
+0.5.0 (see `CHANGELOG.md`). It has run on real hardware under systemd and dinit; there
 is also a QEMU test (`scripts/qemu-console-test/run`). To try it on your machine, start with
 `docs/HARDWARE-TESTING.md`.
 

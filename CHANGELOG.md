@@ -1,10 +1,31 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
+
+A release from a full bug hunt over the code and its tests. **If you run 0.4.0, upgrade:** a program
+that sends a picture which crashes the decoder can end the console.
+
+### New
+
+- **A background picture:** `background-image` (PNG or JPEG, scaled to fill the screen) and `background-opacity` (how strongly it shows, default 30). Users may set their own; text and coloured cells stay solid.
+- `dkconsole config tui`: press f on `background-image` or `screenshot-dir` to browse for the file or folder. Typing a path still works.
+- The kernel console's keys work: Alt+F1 to F12 and Alt+Left/Right switch tty, Scroll Lock holds output, Ctrl+Alt+Del reboots. Alt+F keys and Alt+Left/Right no longer reach programs.
+
+### Security
+
+- In the static binary, a picture that crashed the sandboxed decoder ended the console too (0.4.0 and earlier).
+- A user's settings, font or picture file that never answers (a hung network or FUSE mount) can no longer freeze the console and VT switching.
+- The console drops root's supplementary groups; the log is no longer lost if it rotates while a user's file is being read; no screenshot is written as root for a user without a passwd entry.
+- `locked` works with a setting's older name (`colors`) and in a `[vt.N]` table.
+- A picture is never decoded inside the console process, even when no helper can be started.
+- Control characters from settings values and file names are no longer written to the log or shown by `report`.
+- `fallback-fonts` is limited to 8 files, each read once: a user's long list could use gigabytes of the console's memory.
+- The user whose settings apply is the one who logged in. In a root login, `su - someone` made the console adopt that account's settings and keep them, screenshots of root's screen included.
+- A settings, font or picture file that is a terminal can no longer become the console's controlling terminal, through which its owner could stop the console later.
+
+### Fixed
 
 - The menu keeps a long value on its own line.
-- `dkconsole config tui`: press f on `background-image` or `screenshot-dir` to browse for the file or folder. Typing a path still works.
-- Security: in the static binary, a picture that crashed the sandboxed decoder ended the console too (0.4.0 and earlier).
 - Typing repaints the rows that changed, not the whole screen.
 - The sysvinit example covers tty1 to tty6; `tty-check.sh` and `resource-compare.sh` no longer pick the wrong tool or version.
 - With more than 64 pictures, the ones on top are the ones drawn.
@@ -24,12 +45,6 @@
 - `recovery status` and `report` say they need root instead of reporting that nothing happened.
 - `config set` and the menu keep text values as text: a colour such as `000000` was stored as the number 0 and then ignored.
 - Watches on a user's directories end at logout, only settings files trigger a reload, a symlinked `config.toml` is followed, and deleting a settings file is noticed.
-- A user's settings, font or picture file that never answers (a hung network or FUSE mount) can no longer freeze the console and VT switching.
-- Hardening: the console drops root's supplementary groups; the log is no longer lost if it rotates while a user's file is being read; no screenshot is written as root for a user without a passwd entry.
-- `locked` works with a setting's older name (`colors`) and in a `[vt.N]` table.
-- A picture is never decoded inside the console process, even when no helper can be started.
-- Control characters from settings values and file names are no longer written to the log or shown by `report`.
-- `fallback-fonts` is limited to 8 files, each read once: a user's long list could use gigabytes of the console's memory.
 - A user's key repeat no longer stays on the keyboard after logout or on other consoles.
 - Ctrl or Alt still held after switching to a console are known there.
 - Caps Lock uses the keymap's Shift level for letters, as the kernel does.
@@ -42,14 +57,10 @@
 - Pressing Shift or Ctrl alone no longer jumps out of the scrollback.
 - Mouse clicks report the right row with a status bar: with it at the top, the last row reported as the one above.
 - With `visual-bell`, a bell on a hidden VT no longer uses a whole CPU until you return to it.
-- The kernel console's keys work: Alt+F1 to F12 and Alt+Left/Right switch tty, Scroll Lock holds output, Ctrl+Alt+Del reboots. Alt+F keys and Alt+Left/Right no longer reach programs.
-- **Security:** the user whose settings apply is the one who logged in. In a root login, `su - someone` made the console adopt that account's settings and keep them, screenshots of root's screen included.
-- **Security:** a settings, font or picture file that is a terminal can no longer become the console's controlling terminal, through which its owner could stop the console later.
 - `config tui`: a value being typed has a cursor (Left, Right, Home, End, Delete). Before, only the end could be erased, and Delete cancelled the edit.
 - A file name pasted with the shell's backslashes or quotes is understood, and `config` refuses a `background-image` that does not exist.
 - A picture sized in columns or rows (`c=`, `r=`) shows on a console that has just started and after a logout; it came out empty until something resized the terminal.
 - A large picture is no longer refused because of the memory the console itself holds: the decoder's limit counted it.
-- **A background picture:** `background-image` (PNG or JPEG, scaled to fill the screen) and `background-opacity` (how strongly it shows, default 30). Users may set their own; text and coloured cells stay solid.
 
 ## 0.4.0
 
