@@ -5,6 +5,7 @@
 //! sleeps until something happens.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const vt = @import("ghostty-vt");
 const termcore = @import("termcore");
 const Pty = termcore.pty.Pty;
@@ -1853,7 +1854,7 @@ pub const Console = struct {
             }
         }
         self.flip_number += 1;
-        if (self.dev.?.flip(&self.out, buf, self.flip_number)) {
+        if (self.present(buf)) {
             self.flip_pending = true;
             self.flip_refusals = 0;
         } else {
@@ -1863,6 +1864,12 @@ pub const Console = struct {
             self.flip_refusals +|= 1;
             if (self.flip_refusals <= 10) self.flip_retry_at = nowMs() + 50;
         }
+    }
+
+    /// Shows the finished frame. Tests draw into memory, with no card to flip.
+    fn present(self: *Console, buf: *const drm.Buffer) bool {
+        if (builtin.is_test and self.dev == null) return true;
+        return self.dev.?.flip(&self.out, buf, self.flip_number);
     }
 
     fn cursorToDraw(self: *const Console) ?render.Cursor {
@@ -3418,38 +3425,18 @@ test "kitty graphics: a full-screen picture scrolled by output and typed over re
     }
     c.stream.nextSlice("\r\n");
     try c.state.update(a, &c.term);
-    try std.testing.expect(c.hasPlaceholderImages() or c.images_shown or true);
-
-    const w = 1360;
-    const h = 768;
-    const size = w * h * 4;
-    const inc = try a.alignedAlloc(u8, .fromByteUnits(4096), size);
-    defer a.free(inc);
-    const full = try a.alignedAlloc(u8, .fromByteUnits(4096), size);
-    defer a.free(full);
-    const bi: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = w * 4, .size = size, .width = w, .height = h, .pixels = inc };
-    const bf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = w * 4, .size = size, .width = w, .height = h, .pixels = full };
-    c.paintScene(&bi);
+    var screen = try TestScreen.init(c, 1360, 768);
+    defer screen.deinit();
+    screen.frame();
     try std.testing.expect(c.images_shown);
     // The shell prints a prompt (scrolling a line), then the user types a few characters.
     for ([_][]const u8{ "prompt$ ", "\r\n", "ls\r\n", "typed" }) |step| {
-        const old_row = if (c.cursorToDraw()) |cu| cu.y else 0;
+        const before = c.flip_number;
         c.stream.nextSlice(step);
-        try c.state.update(a, &c.term);
-        const cursor = c.cursorToDraw();
-        if (c.state.dirty != .false) {
-            // A scroll: the loop redraws everything.
-            c.paintScene(&bi);
-        } else {
-            const rd = c.state.row_data.slice();
-            for (rd.items(.dirty), 0..) |d, y| if (d or y == old_row or (cursor != null and cursor.?.y == y)) {
-                c.paintGrid(&bi, cursor, y);
-            };
-            c.drawStatusBar(&bi);
-        }
-        c.state.clean();
-        c.paintScene(&bf);
-        try std.testing.expectEqualSlices(u8, full, inc);
+        screen.frame();
+        screen.frame();
+        try std.testing.expect(c.flip_number > before);
+        try screen.expectUpToDate();
     }
 }
 
@@ -4477,4 +4464,103 @@ test "of too many pictures the topmost are drawn" {
     }
     try std.testing.expectEqual(@as(usize, 2), n);
     try std.testing.expectEqual(@as(i32, 11), list[0].z + list[1].z);
+}
+
+/// Two frame buffers in memory, so that tests run the real `draw` and its damage tracking.
+const TestScreen = struct {
+    c: *Console,
+    pixels: [2][]align(4096) u8,
+
+    fn init(c: *Console, w: u16, h: u16) !TestScreen {
+        const size = @as(usize, w) * h * 4;
+        var self: TestScreen = .{ .c = c, .pixels = undefined };
+        for (&self.pixels, 0..) |*p, i| {
+            p.* = try c.allocator.alignedAlloc(u8, .fromByteUnits(4096), size);
+            @memset(p.*, 0);
+            c.bufs[i] = .{ .handle = 0, .fb_id = 0, .pitch = @as(u32, w) * 4, .size = size, .width = w, .height = h, .pixels = p.* };
+        }
+        c.have_display = true;
+        c.markAll();
+        return self;
+    }
+
+    fn deinit(self: *TestScreen) void {
+        for (self.pixels) |p| self.c.allocator.free(p);
+        self.c.bufs = .{ null, null };
+        self.c.have_display = false;
+    }
+
+    /// One turn of the loop: draw, and let the flip complete.
+    fn frame(self: *TestScreen) void {
+        self.c.draw(0);
+        if (!self.c.flip_pending) return;
+        self.c.flip_pending = false;
+        self.c.back ^= 1;
+    }
+
+    /// What is on the screen now.
+    fn shown(self: *TestScreen) []const u8 {
+        return self.pixels[self.c.back ^ 1];
+    }
+
+    /// What is shown must be what drawing everything afresh gives.
+    fn expectUpToDate(self: *TestScreen) !void {
+        const was = try self.c.allocator.dupe(u8, self.shown());
+        defer self.c.allocator.free(was);
+        self.c.markAll();
+        self.frame();
+        try std.testing.expectEqualSlices(u8, self.shown(), was);
+    }
+};
+
+test "drawing: changed rows reach both buffers, and nothing is drawn while nothing changes" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 640, 384);
+    try c.buildLayout();
+    c.resizeTerminal();
+    var screen = try TestScreen.init(c, 640, 384);
+    defer screen.deinit();
+    screen.frame();
+    screen.frame();
+    for ([_][]const u8{ "one", " two", "\r\nthree", "\x1b[1;1Hover", "\x1b[?25l", "\x1b[?25h", "\x1b[2J" }) |step| {
+        const before = c.flip_number;
+        c.stream.nextSlice(step);
+        screen.frame();
+        try std.testing.expect(c.flip_number > before);
+        screen.frame(); // the other buffer catches up
+        try screen.expectUpToDate();
+    }
+    screen.frame();
+    const idle = c.flip_number;
+    for (0..5) |_| screen.frame();
+    try std.testing.expectEqual(idle, c.flip_number);
+}
+
+test "drawing: blanking is black, and the key help comes and goes" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 1024, 768);
+    try c.buildLayout();
+    c.resizeTerminal();
+    var screen = try TestScreen.init(c, 1024, 768);
+    defer screen.deinit();
+    c.stream.nextSlice("text on the screen");
+    screen.frame();
+    const plain = try a.dupe(u8, screen.shown());
+    defer a.free(plain);
+    c.help_open = true;
+    c.markAll();
+    screen.frame();
+    try std.testing.expect(!std.mem.eql(u8, plain, screen.shown()));
+    c.help_open = false;
+    c.markAll();
+    screen.frame();
+    try std.testing.expectEqualSlices(u8, plain, screen.shown());
+    c.blanked = true;
+    c.markAll();
+    screen.frame();
+    try std.testing.expect(std.mem.allEqual(u8, screen.shown(), 0));
 }
