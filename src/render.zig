@@ -62,7 +62,7 @@ pub const Renderer = struct {
 
     pub const Glyph = union(enum) {
         /// `x` and `y` place a glyph of another size in the cell, in font pixels.
-        bitmap: struct { font: *const psf.Font, bitmap: []const u8, x: i32 = 0, y: i32 = 0 },
+        bitmap: struct { font: *const psf.Font, bitmap: []const u8, x: i32 = 0, y: i32 = 0, stretch: bool = false },
         coverage: []const u8,
     };
 
@@ -103,6 +103,8 @@ pub const Renderer = struct {
             // More than a third over or under would be unreadable, or a speck.
             if (w * 3 > cell_w * 4 or h * 3 > cell_h * 4 or w * 4 < cell_w * 3 or h * 4 < cell_h * 3) continue;
             const bm = f.lookup(cp) orelse continue;
+            // Lines and blocks have to meet their neighbours: they are drawn to the cell's size.
+            if (cp >= 0x2500 and cp <= 0x259F) return .{ .bitmap = .{ .font = f, .bitmap = bm, .stretch = true } };
             var first: i32 = h;
             var last: i32 = -1;
             var gy: u32 = 0;
@@ -115,7 +117,6 @@ pub const Renderer = struct {
                 };
             }
             var y = @divFloor(cell_h - h, 2);
-            // Line drawing fills the whole height and must stay centred to join up.
             if (last >= 0 and last - first < cell_h) y = std.math.clamp(y, -first, cell_h - 1 - last);
             return .{ .bitmap = .{ .font = f, .bitmap = bm, .x = @divFloor(cell_w - w, 2), .y = y } };
         }
@@ -206,7 +207,7 @@ pub const Renderer = struct {
         if (!is_blank) {
             if (self.glyphFor(cp, cells_wide > 1, flags.bold)) |g| {
                 switch (g) {
-                    .bitmap => |b| self.blit(buf, px, py, b.font, b.bitmap, b.x, b.y, fg, flags.bold),
+                    .bitmap => |b| if (b.stretch) self.blitStretched(buf, px, py, b.font, b.bitmap, fg, flags.bold) else self.blit(buf, px, py, b.font, b.bitmap, b.x, b.y, fg, flags.bold),
                     .coverage => |c| self.blend(buf, px, py, c, w, fg, bg),
                 }
             } else if (!self.blank(cp)) self.box(buf, px, py, fg);
@@ -223,7 +224,7 @@ pub const Renderer = struct {
         const w = self.cell_w * cells_wide;
         const glyph = self.glyphFor(cp, cells_wide > 1, bold) orelse return;
         switch (glyph) {
-            .bitmap => |b| self.blit(buf, px, py, b.font, b.bitmap, b.x, b.y, fg, bold),
+            .bitmap => |b| if (b.stretch) self.blitStretched(buf, px, py, b.font, b.bitmap, fg, bold) else self.blit(buf, px, py, b.font, b.bitmap, b.x, b.y, fg, bold),
             .coverage => |c| self.blend(buf, px, py, c, w, fg, null),
         }
     }
@@ -242,6 +243,28 @@ pub const Renderer = struct {
                 const x = px + @as(u32, @intCast(gx));
                 if (x >= buf.width) break;
                 row[x] = if (c == 255) fg else mix(bg orelse row[x], fg, c);
+            }
+        }
+    }
+
+    /// A glyph scaled to fill the cell. A pixel is lit if any of those it stands for is, so that a
+    /// line one pixel thick is never lost.
+    fn blitStretched(self: *const Renderer, buf: *const Canvas, px: u32, py: u32, f: *const psf.Font, bitmap: []const u8, fg: u32, bold: bool) void {
+        const s = self.scale;
+        const w = self.cell_w / s;
+        const h = self.cell_h / s;
+        for (0..h) |dy| {
+            const y0: u32 = @intCast(dy * f.height / h);
+            const y1: u32 = @max(y0 + 1, @as(u32, @intCast((dy + 1) * f.height / h)));
+            for (0..w) |dx| {
+                var x0: u32 = @intCast(dx * f.width / w);
+                const x1: u32 = @max(x0 + 1, @as(u32, @intCast((dx + 1) * f.width / w)));
+                if (bold) x0 -|= 1;
+                var on = false;
+                for (y0..y1) |gy| for (x0..x1) |gx| {
+                    on = on or f.pixel(bitmap, @intCast(gx), @intCast(gy));
+                };
+                if (on) fill(buf, px + @as(u32, @intCast(dx)) * s, py + @as(u32, @intCast(dy)) * s, s, s, fg);
             }
         }
     }
@@ -696,6 +719,40 @@ test "a letter the font lacks is fitted from a built-in font of nearly its size"
     defer eight.deinit(a);
     const low = [_]*const psf.Font{ &eight, &spare };
     try testing.expect(Renderer.init(&low, 1).glyphFor(0x0160, false, false) == null);
+}
+
+test "borrowed lines meet each other, in a smaller cell and a taller one" {
+    const a = testing.allocator;
+    var spare = try psf.Font.parse(a, psf.builtin_data[0].data);
+    defer spare.deinit(a);
+    for ([_]u8{ 14, 18 }) |height| {
+        var data: [4 + 256 * 18]u8 = @splat(0);
+        data[0..4].* = .{ 0x36, 0x04, 0, height };
+        var main = try psf.Font.parse(a, data[0 .. 4 + 256 * @as(usize, height)]);
+        defer main.deinit(a);
+        const fonts = [_]*const psf.Font{ &main, &spare };
+        const r = Renderer.init(&fonts, 1);
+        var buf = try fakeBuffer(a, 8, height);
+        defer a.free(buf.pixels);
+        // The rows lit in the right-hand column are where the line to the right goes.
+        var joins: [4]u32 = @splat(0);
+        for ([_]u21{ 0x2500, 0x250C, 0x2514, 0x253C }, &joins) |cp, *rows| {
+            @memset(buf.pixels, 0);
+            const g = r.glyphFor(cp, false, false).?.bitmap;
+            try testing.expect(g.stretch);
+            r.blitStretched(&buf, 0, 0, g.font, g.bitmap, 0xffffff, false);
+            for (0..height) |y| if (buf.row(@intCast(y))[7] != 0) {
+                rows.* |= @as(u32, 1) << @intCast(y);
+            };
+            try testing.expect(rows.* != 0);
+        }
+        for (joins) |rows| try testing.expectEqual(joins[0], rows);
+        // An upright line reaches both edges of the cell.
+        @memset(buf.pixels, 0);
+        const upright = r.glyphFor(0x2502, false, false).?.bitmap;
+        r.blitStretched(&buf, 0, 0, upright.font, upright.bitmap, 0xffffff, false);
+        for ([_]u32{ 0, height - 1 }) |y| try testing.expect(std.mem.indexOfScalar(u32, buf.row(y), 0xffffff) != null);
+    }
 }
 
 /// A buffer in ordinary memory, for drawing without a display.
