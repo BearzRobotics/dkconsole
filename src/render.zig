@@ -61,7 +61,8 @@ pub const Renderer = struct {
     }
 
     pub const Glyph = union(enum) {
-        bitmap: struct { font: *const psf.Font, bitmap: []const u8 },
+        /// `x` and `y` place a glyph of another size in the cell, in font pixels.
+        bitmap: struct { font: *const psf.Font, bitmap: []const u8, x: i32 = 0, y: i32 = 0 },
         coverage: []const u8,
     };
 
@@ -71,9 +72,9 @@ pub const Renderer = struct {
             if (self.faceGlyph(cp, wide, bold)) |g| return g;
             // A blank glyph in the main face (a space) has no coverage: not "missing".
             if (self.faces[0].has(cp)) return null;
-            return self.bitmapGlyph(cp);
+            return self.bitmapGlyph(cp) orelse self.fittedGlyph(cp);
         }
-        return self.bitmapGlyph(cp) orelse self.faceGlyph(cp, wide, bold);
+        return self.bitmapGlyph(cp) orelse self.faceGlyph(cp, wide, bold) orelse self.fittedGlyph(cp);
     }
 
     fn faceGlyph(self: *const Renderer, cp: u21, wide: bool, bold: bool) ?Glyph {
@@ -86,6 +87,37 @@ pub const Renderer = struct {
             // Only fonts with the same cell size can share a grid.
             if (f.width * self.scale != self.cell_w or f.height * self.scale != self.cell_h) continue;
             if (f.lookup(cp)) |bm| return .{ .bitmap = .{ .font = f, .bitmap = bm } };
+        }
+        return null;
+    }
+
+    /// The last resort before the box: a glyph from a font of about the cell's size, such as the
+    /// built-in 8x16 for a font 14 pixels tall. It is centred, moved up or down to keep its accent
+    /// or tail if there is room for them, and cut where it still does not fit.
+    fn fittedGlyph(self: *const Renderer, cp: u21) ?Glyph {
+        const cell_w: i32 = @intCast(self.cell_w / self.scale);
+        const cell_h: i32 = @intCast(self.cell_h / self.scale);
+        for (self.fonts) |f| {
+            const w: i32 = @intCast(f.width);
+            const h: i32 = @intCast(f.height);
+            // More than a third over or under would be unreadable, or a speck.
+            if (w * 3 > cell_w * 4 or h * 3 > cell_h * 4 or w * 4 < cell_w * 3 or h * 4 < cell_h * 3) continue;
+            const bm = f.lookup(cp) orelse continue;
+            var first: i32 = h;
+            var last: i32 = -1;
+            var gy: u32 = 0;
+            while (gy < f.height) : (gy += 1) {
+                var gx: u32 = 0;
+                while (gx < f.width) : (gx += 1) if (f.pixel(bm, gx, gy)) {
+                    first = @min(first, @as(i32, @intCast(gy)));
+                    last = @intCast(gy);
+                    break;
+                };
+            }
+            var y = @divFloor(cell_h - h, 2);
+            // Line drawing fills the whole height and must stay centred to join up.
+            if (last >= 0 and last - first < cell_h) y = std.math.clamp(y, -first, cell_h - 1 - last);
+            return .{ .bitmap = .{ .font = f, .bitmap = bm, .x = @divFloor(cell_w - w, 2), .y = y } };
         }
         return null;
     }
@@ -174,7 +206,7 @@ pub const Renderer = struct {
         if (!is_blank) {
             if (self.glyphFor(cp, cells_wide > 1, flags.bold)) |g| {
                 switch (g) {
-                    .bitmap => |b| self.blit(buf, px, py, b.font, b.bitmap, fg, flags.bold),
+                    .bitmap => |b| self.blit(buf, px, py, b.font, b.bitmap, b.x, b.y, fg, flags.bold),
                     .coverage => |c| self.blend(buf, px, py, c, w, fg, bg),
                 }
             } else if (!self.blank(cp)) self.box(buf, px, py, fg);
@@ -191,7 +223,7 @@ pub const Renderer = struct {
         const w = self.cell_w * cells_wide;
         const glyph = self.glyphFor(cp, cells_wide > 1, bold) orelse return;
         switch (glyph) {
-            .bitmap => |b| self.blit(buf, px, py, b.font, b.bitmap, fg, bold),
+            .bitmap => |b| self.blit(buf, px, py, b.font, b.bitmap, b.x, b.y, fg, bold),
             .coverage => |c| self.blend(buf, px, py, c, w, fg, null),
         }
     }
@@ -214,13 +246,16 @@ pub const Renderer = struct {
         }
     }
 
-    fn blit(self: *const Renderer, buf: *const Canvas, px: u32, py: u32, f: *const psf.Font, bitmap: []const u8, fg: u32, bold: bool) void {
+    fn blit(self: *const Renderer, buf: *const Canvas, px: u32, py: u32, f: *const psf.Font, bitmap: []const u8, at_x: i32, at_y: i32, fg: u32, bold: bool) void {
         const s = self.scale;
         var gy: u32 = 0;
         while (gy < f.height) : (gy += 1) {
+            // A glyph placed by `fittedGlyph` is cut at the cell's edges.
+            const down = @as(i32, @intCast(gy)) + at_y;
+            if (down < 0 or down >= self.cell_h / s) continue;
             var sy: u32 = 0;
             while (sy < s) : (sy += 1) {
-                const y = py + gy * s + sy;
+                const y = py + @as(u32, @intCast(down)) * s + sy;
                 if (y >= buf.height) return;
                 const row = buf.row(y);
                 var gx: u32 = 0;
@@ -229,9 +264,11 @@ pub const Renderer = struct {
                     // No bold font: smear the glyph one pixel to the right.
                     if (!on and bold and gx > 0) on = f.pixel(bitmap, gx - 1, gy);
                     if (!on) continue;
+                    const across = @as(i32, @intCast(gx)) + at_x;
+                    if (across < 0 or across >= self.cell_w / s) continue;
                     var sx: u32 = 0;
                     while (sx < s) : (sx += 1) {
-                        const x = px + gx * s + sx;
+                        const x = px + @as(u32, @intCast(across)) * s + sx;
                         if (x < buf.width) row[x] = fg;
                     }
                 }
@@ -630,6 +667,36 @@ test "pointer position to history row" {
     try testing.expectEqual(@as(usize, 0), rowAt(10, 24, 100, 400));
 }
 const termcore = @import("termcore");
+
+test "a letter the font lacks is fitted from a built-in font of nearly its size" {
+    const a = testing.allocator;
+    var spare = try psf.Font.parse(a, psf.builtin_data[0].data);
+    defer spare.deinit(a);
+    // A PSF1 font 14 tall, as CyrAsia-Terminus14 is, with no table: it has only code points 0 to 255.
+    var small: [4 + 256 * 14]u8 = @splat(0);
+    small[0..4].* = .{ 0x36, 0x04, 0, 14 };
+    var main = try psf.Font.parse(a, &small);
+    defer main.deinit(a);
+    const fonts = [_]*const psf.Font{ &main, &spare };
+    const r = Renderer.init(&fonts, 2);
+    const fitted = r.glyphFor(0x0160, false, false).?.bitmap;
+    try testing.expectEqual(@as(*const psf.Font, &spare), fitted.font);
+    // All of its ink is inside the 14 rows.
+    var gy: u32 = 0;
+    while (gy < 16) : (gy += 1) {
+        for (0..8) |gx| if (spare.pixel(fitted.bitmap, @intCast(gx), gy)) {
+            const down = @as(i32, @intCast(gy)) + fitted.y;
+            try testing.expect(down >= 0 and down < 14);
+        };
+    }
+    // A font twice the height of the cell is not squeezed in: that stays a box.
+    var tiny: [4 + 256 * 8]u8 = @splat(0);
+    tiny[0..4].* = .{ 0x36, 0x04, 0, 8 };
+    var eight = try psf.Font.parse(a, &tiny);
+    defer eight.deinit(a);
+    const low = [_]*const psf.Font{ &eight, &spare };
+    try testing.expect(Renderer.init(&low, 1).glyphFor(0x0160, false, false) == null);
+}
 
 /// A buffer in ordinary memory, for drawing without a display.
 fn fakeBuffer(a: std.mem.Allocator, w: u32, h: u32) !Canvas {
