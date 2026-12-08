@@ -2,7 +2,7 @@
 #
 # Not published to the AUR yet. For a new release: set pkgver, then run `updpkgsums`.
 pkgname=dkconsole
-pkgver=0.5.0
+pkgver=0.6.0
 pkgrel=1
 pkgdesc="Terminal for the Linux virtual consoles, drawn with DRM/KMS, in place of agetty"
 arch=('x86_64')
@@ -15,7 +15,7 @@ install=dkconsole.install
 options=('!debug')
 # The vendored tarball holds every dependency, so nothing is fetched while building.
 source=("$url/releases/download/v$pkgver/$pkgname-$pkgver-vendored.tar.gz")
-sha256sums=('792ce88a315ed9526e754a84c21ab8c21fc4e87d0e715d472c364b570409b103')
+sha256sums=('4220f3d86b165fc950ec90f2a8e7e4fd756218423c1fb84d9e136684ff82af41')
 
 # A static musl binary, the build that is tested: it needs no libraries. cpu=baseline, so that a
 # package built on one processor runs on every x86_64 one.
