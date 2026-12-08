@@ -30,6 +30,9 @@ const commands = @import("commands.zig");
 const record = @import("record.zig");
 const status = @import("status.zig");
 const view = @import("view.zig");
+const boxes = @import("boxes.zig");
+const Popup = boxes.Popup;
+const isModifierKey = boxes.isModifierKey;
 const vtmod = @import("vt.zig");
 
 const log = std.log.scoped(.console);
@@ -146,20 +149,6 @@ fn saveDir(buf: []u8, configured: []const u8, home: ?[]const u8, usual: []const 
 /// How long a few words about recording stay on the screen.
 const notice_ms = 3000;
 
-/// How long the box about a failed command stays, from when it is first seen.
-const popup_ms = 15000;
-
-/// The box about a command that did not work.
-const Popup = struct {
-    title: [64]u8 = undefined,
-    title_len: usize = 0,
-    /// The command, what went wrong, and the last thing it said.
-    lines: [3][160]u8 = undefined,
-    lens: [3]usize = @splat(0),
-    /// Set when it is first drawn.
-    until: ?i64 = null,
-};
-
 /// The shortest time between two screenshots.
 const screenshot_gap_ms = 1000;
 
@@ -178,118 +167,7 @@ const max_fallback_fonts = 8;
 /// The largest font file read, packed or unpacked.
 const font_file_max = 32 << 20;
 
-const HelpLine = struct { keys: []const u8, text: []const u8 };
-
-/// Columns taken by the keys, and the space after them.
-const help_key_cols = 27;
-const help_gap = 3;
-/// The console's own lines, and room for commands: past that, or past the screen, the rest are counted.
-const max_help_lines = 17 + 40;
-
-const Help = struct {
-    lines: [max_help_lines]HelpLine = undefined,
-    len: usize = 0,
-    /// Where the bound keys are written; `lines` point into it.
-    text: [max_help_lines][help_key_cols]u8 = undefined,
-
-    fn add(self: *Help, keys: []const u8, text: []const u8) void {
-        self.lines[self.len] = .{ .keys = keys, .text = text };
-        self.len += 1;
-    }
-
-    /// A line for the keys bound to `actions`; none when nothing is bound to them.
-    fn bound(self: *Help, table: *const binds.Table, actions: []const binds.Action, text: []const u8) bool {
-        const keys = table.describe(&self.text[self.len], actions);
-        if (keys.len == 0) return false;
-        self.add(keys, text);
-        return true;
-    }
-
-    /// The user's commands, as many as `room` lines in all allow, and then how many more.
-    fn addCommands(self: *Help, table: *const commands.Table, room: usize) void {
-        const limit = @min(room, max_help_lines);
-        var count: usize = 0;
-        var counting = table.iterator();
-        while (counting.next()) |_| count += 1;
-        var it = table.iterator();
-        var shown: usize = 0;
-        while (it.next()) |c| : (shown += 1) {
-            // The last line that fits says how many are left, if any would be.
-            if (self.len + 1 >= limit and count - shown > 1) break;
-            if (self.len >= limit) break;
-            self.add(binds.show(&self.text[self.len], c.combo), c.shown);
-        }
-        if (shown < count and self.len < limit) {
-            const more = std.fmt.bufPrint(&self.text[self.len], "and {d} more commands", .{count - shown}) catch return;
-            self.add("", more);
-        }
-    }
-
-    /// The key help: keys on the left, what they do on the right, with room between them.
-    fn fill(self: *Help, table: *const binds.Table, can_record: bool) void {
-        self.len = 0;
-        _ = self.bound(table, &.{ .scroll_up, .scroll_down }, "scroll back and forward");
-        _ = self.bound(table, &.{ .scroll_top, .scroll_bottom }, "oldest line / newest line");
-        self.add("Drag, left button", "select (copies on release)");
-        const click = "Right click / ";
-        const copy = table.describe(self.text[self.len][click.len..], &.{.copy});
-        @memcpy(self.text[self.len][0..click.len], click);
-        self.add(self.text[self.len][0..if (copy.len == 0) click.len - 3 else click.len + copy.len], "copy the selection");
-        if (!self.bound(table, &.{.paste}, "paste (middle click too)")) self.add("Middle click", "paste");
-        if (self.bound(table, &.{.copy_mode}, "copy mode, without a mouse:")) {
-            self.add("", "  arrows move, v or V selects");
-            self.add("", "  y copies, Esc leaves");
-        }
-        self.add("Alt+F1 to F12", "switch tty (Ctrl+Alt+F too)");
-        self.add("Alt+Left / Right", "previous / next tty");
-        self.add("Scroll Lock / Ctrl+Alt+Del", "hold output / reboot");
-        _ = self.bound(table, &.{.help}, "this help (any key closes)");
-        _ = self.bound(table, &.{.blank}, "blank the screen (any key wakes)");
-        _ = self.bound(table, &.{.screenshot}, "save a screenshot (PNG)");
-        if (can_record) _ = self.bound(table, &.{.record}, "start or stop recording");
-        self.add("Settings", "dkconsole config tui");
-    }
-};
-
-/// Which of the four colors a key combination gets.
-fn helpTint(piece: []const u8) usize {
-    if (std.mem.startsWith(u8, piece, "Ctrl+Alt")) return 0;
-    if (std.mem.startsWith(u8, piece, "Ctrl+Shift")) return 1;
-    if (std.mem.startsWith(u8, piece, "Shift")) return 2;
-    return 3;
-}
-
-fn luminance(c: u32) f32 {
-    const ch = struct {
-        fn f(v: u32) f32 {
-            const x = @as(f32, @floatFromInt(v)) / 255.0;
-            return if (x <= 0.03928) x / 12.92 else std.math.pow(f32, (x + 0.055) / 1.055, 2.4);
-        }
-    }.f;
-    return 0.2126 * ch((c >> 16) & 255) + 0.7152 * ch((c >> 8) & 255) + 0.0722 * ch(c & 255);
-}
-
-/// WCAG contrast ratio of two colors.
-fn contrastRatio(a: u32, b: u32) f32 {
-    const la = luminance(a);
-    const lb = luminance(b);
-    return (@max(la, lb) + 0.05) / (@min(la, lb) + 0.05);
-}
-
-/// `tint` when it reads on `bg` (contrast 4.5), otherwise the plain text color.
-fn pickContrast(tint: u32, plain: u32, bg: u32) u32 {
-    return if (contrastRatio(tint, bg) >= 4.5) tint else plain;
-}
-
 const helpHint = view.helpHint;
-
-/// Shift, Ctrl, Alt, AltGr and Meta, which do not close the help box on their own.
-fn isModifierKey(code: u16) bool {
-    return switch (code) {
-        29, 42, 54, 56, 97, 100, 125, 126 => true,
-        else => false,
-    };
-}
 
 /// The most a program may put in the paste buffer.
 const max_osc52_bytes = 1 << 20;
@@ -432,7 +310,7 @@ pub const Console = struct {
     /// The screen changed since the last frame recorded.
     record_changed: bool = false,
     ffmpeg: ?[:0]const u8 = null,
-    running: [4]commands.Running = @splat(.{}),
+    running: commands.Set = .{},
     popup: ?Popup = null,
     /// A few words about recording at the top right, until `notice_until`.
     notice: []const u8 = "",
@@ -1599,7 +1477,7 @@ pub const Console = struct {
             fds[n] = .{ .fd = if (self.recorder.pending()) self.recorder.fd else -1, .events = evdev.POLLOUT, .revents = 0 };
             n += 1;
             const command_i = n;
-            for (&self.running) |*r| {
+            for (&self.running.slots) |*r| {
                 fds[n] = .{ .fd = r.fd, .events = evdev.POLLIN, .revents = 0 };
                 n += 1;
             }
@@ -1627,7 +1505,7 @@ pub const Console = struct {
                     dirty = true;
                 }
             }
-            for (&self.running, fds[command_i..][0..self.running.len]) |*running, p| if (p.revents != 0) running.drain();
+            for (&self.running.slots, fds[command_i..][0..self.running.slots.len]) |*running, p| if (p.revents != 0) running.drain();
             if (self.have_input) {
                 events.clearRetainingCapacity();
                 for (fds[input_i..n]) |p| {
@@ -2120,7 +1998,7 @@ pub const Console = struct {
         };
         // The box about a failed command closes on Esc or Enter; other keys are typed as ever, since
         // it can appear while something is being written.
-        if (self.popup != null and ev.action == .press and (code == 1 or code == 28 or code == 96)) return self.closePopup(dirty);
+        if (self.popup != null and ev.action == .press and boxes.closesPopup(code)) return self.closePopup(dirty);
         const bound = self.settings.binds.match(code, ev.unshifted, ev.ctrl, ev.shift, ev.alt, ev.super);
         // A command's key comes before the console's own: whoever set it meant it.
         if (!self.help_open and !self.copy_mode) if (self.settings.commands.match(code, ev.unshifted, ev.ctrl, ev.shift, ev.alt, ev.super)) |command| {
@@ -2893,50 +2771,9 @@ pub const Console = struct {
     }
 
     fn drawHelp(self: *Console, buf: *const drm.Buffer) void {
-        const w: u32 = @min(self.cols, 2 + help_key_cols + help_gap + 33);
-        var help: Help = .{};
-        help.fill(&self.settings.binds, self.ffmpeg != null);
-        help.addCommands(&self.settings.commands, self.rows -| 4);
-        const lines = help.lines[0..help.len];
-        const h: u32 = @intCast(lines.len + 4);
-        if (w < 40 or self.rows < h) return; // no room: a tiny screen shows nothing rather than a cut-off box
-        const fg = render.pack(self.state.colors.foreground);
-        const bg = render.mix(render.pack(self.state.colors.background), fg, 40);
-        const col = (self.cols - w) / 2;
-        const row = (self.rows - h) / 2;
         // Colors unless NO_COLOR is set to something (https://no-color.org).
         const color = if (sys.env("NO_COLOR")) |v| v.len == 0 else true;
-        const title_fg = if (color) pickContrast(render.pack(self.state.colors.palette[11]), fg, bg) else fg;
-        // Keys are colored by their modifiers: Ctrl+Alt one color, Ctrl+Shift another, Shift a third,
-        // the rest a fourth. A bare key after a slash (PageDown) takes the color before it.
-        const tints = [4]u32{
-            pickContrast(render.pack(self.state.colors.palette[14]), fg, bg),
-            pickContrast(render.pack(self.state.colors.palette[10]), fg, bg),
-            pickContrast(render.pack(self.state.colors.palette[11]), fg, bg),
-            pickContrast(render.pack(self.state.colors.palette[13]), fg, bg),
-        };
-        var blanks: [max_help_lines + 2][]const u8 = undefined;
-        @memset(&blanks, "");
-        self.renderer.drawPanel(buf, self.origin_x, self.origin_y, col, row, w, blanks[0 .. lines.len + 2], fg, bg);
-        const y0 = self.origin_y + (row + 1) * self.renderer.cell_h;
-        self.renderer.drawText(buf, self.origin_x, y0, col + 1, w - 2, "dkconsole keys", title_fg, bg);
-        for (lines, 0..) |l, i| {
-            const y = y0 + @as(u32, @intCast(i + 2)) * self.renderer.cell_h;
-            var x: u32 = col + 1;
-            var tint: u32 = fg;
-            var pieces = std.mem.splitSequence(u8, l.keys, " / ");
-            var first = true;
-            while (pieces.next()) |piece| : (first = false) {
-                if (!first) {
-                    self.renderer.drawText(buf, self.origin_x, y, x, 3, " / ", fg, bg);
-                    x += 3;
-                }
-                if (color and (first or std.mem.indexOfScalar(u8, piece, '+') != null)) tint = tints[helpTint(piece)];
-                self.renderer.drawText(buf, self.origin_x, y, x, @intCast(piece.len), piece, tint, bg);
-                x += @intCast(piece.len);
-            }
-            self.renderer.drawText(buf, self.origin_x, y, col + 1 + help_key_cols + help_gap, w -| (2 + help_key_cols + help_gap), l.text, fg, bg);
-        }
+        boxes.drawHelp(self.frame(), buf, .{ .record = self.ffmpeg != null }, color);
     }
 
     // ---- the user's commands ------------------------------------------------------------
@@ -2950,49 +2787,28 @@ pub const Console = struct {
             self.term.scrollViewport(.bottom);
             return;
         }
-        for (&self.running) |*r| r.drain();
-        const slot = for (&self.running) |*r| {
-            if (r.idle()) break r;
-        } else for (&self.running) |*r| {
-            // Ended, but something it started still holds its output.
-            if (r.pid <= 0) {
-                r.end();
-                break r;
-            }
-        } else return self.showPopup("Command not run", command.text, "four commands are still running", "");
-        var buf: [1024]u8 = undefined;
-        const user = commands.User.lookup(self.session_uid orelse 0, &buf) orelse
-            return self.showPopup("Command not run", command.text, "your user has no passwd entry", "");
-        slot.start(command.text, &user, self.settings.term) catch
-            return self.showPopup("Command not run", command.text, "it could not be started", "");
+        if (self.running.run(command.text, self.session_uid orelse 0, self.settings.term, null)) |why|
+            return self.showPopup("Command not run", command.text, why, "");
         log.info("started: {s}", .{command.text});
     }
 
     fn reapCommands(self: *Console, dirty: *bool) void {
-        for (&self.running) |*r| if (r.reap()) |wait_status| {
-            var why_buf: [64]u8 = undefined;
-            const why = commands.explain(&why_buf, wait_status);
-            log.warn("command {s}: {s}", .{ r.command(), why });
-            self.showPopup("Command failed", r.command(), why, r.lastLine());
+        var why: [64]u8 = undefined;
+        while (self.running.failure(&why)) |failed| {
+            log.warn("command {s}: {s}", .{ failed.command, failed.why });
+            self.showPopup("Command failed", failed.command, failed.why, failed.said);
             dirty.* = true;
-        };
+        }
     }
 
     /// Logout, or the console stopping: nothing a command started outlives the session.
     fn endCommands(self: *Console) void {
-        for (&self.running) |*r| r.end();
+        self.running.end();
         self.popup = null;
     }
 
     fn showPopup(self: *Console, title: []const u8, command: []const u8, why: []const u8, said: []const u8) void {
-        var p: Popup = .{};
-        p.title_len = @min(title.len, p.title.len);
-        @memcpy(p.title[0..p.title_len], title[0..p.title_len]);
-        for ([_][]const u8{ command, why, said }, &p.lines, &p.lens) |text, *line, *len| {
-            len.* = @min(text.len, line.len);
-            @memcpy(line[0..len.*], text[0..len.*]);
-        }
-        self.popup = p;
+        self.popup = .make(title, command, why, said);
         self.markAll();
     }
 
@@ -3003,27 +2819,7 @@ pub const Console = struct {
     }
 
     fn drawPopup(self: *Console, buf: *const drm.Buffer) void {
-        const p = if (self.popup) |*p| p else return;
-        const w: u32 = @min(self.cols, 64);
-        if (w < 24 or self.rows < 9) return;
-        if (p.until == null) p.until = nowMs() + popup_ms;
-        const fg = render.pack(self.state.colors.foreground);
-        const bg = render.mix(render.pack(self.state.colors.background), fg, 40);
-        const lines = [_][]const u8{
-            p.title[0..p.title_len],
-            "",
-            p.lines[0][0..p.lens[0]],
-            p.lines[1][0..p.lens[1]],
-            p.lines[2][0..p.lens[2]],
-            "",
-            "Esc or Enter closes",
-        };
-        const col = (self.cols - w) / 2;
-        const row = (self.rows - 9) / 2;
-        self.renderer.drawPanel(buf, self.origin_x, self.origin_y, col, row, w, &lines, fg, bg);
-        const title_y = self.origin_y + (row + 1) * self.renderer.cell_h;
-        const red = pickContrast(render.pack(self.state.colors.palette[9]), fg, bg);
-        self.renderer.drawText(buf, self.origin_x, title_y, col + 1, w - 2, lines[0], red, bg);
+        if (self.popup) |*p| p.draw(self.frame(), buf, nowMs());
     }
 
     fn handleButton(self: *Console, code: u16, pressed: bool, dirty: *bool) void {
@@ -3892,8 +3688,8 @@ test "the keys that open the help follow the bindings" {
     moved[@backingInt(binds.Action.paste)] = "ctrl+alt+v";
     table = binds.Table.from(moved);
     try std.testing.expectEqualStrings("", helpHint(&buf, &table));
-    var help: Help = .{};
-    help.fill(&table, false);
+    var help: boxes.Help = .{};
+    help.fill(&table, .{});
     var paste = false;
     for (help.lines[0..help.len]) |l| {
         try std.testing.expect(std.mem.indexOf(u8, l.text, "copy mode") == null);
@@ -4050,15 +3846,6 @@ test "the bell flashes only when asked to, and for a short while" {
     c.have_display = false;
 }
 
-test "help colors group the modifiers, and a color that does not read gives way to the text color" {
-    try std.testing.expectEqual(@as(usize, 0), helpTint("Ctrl+Alt+H"));
-    try std.testing.expectEqual(@as(usize, 1), helpTint("Ctrl+Shift+V"));
-    try std.testing.expectEqual(@as(usize, 2), helpTint("Shift+F2"));
-    try std.testing.expectEqual(@as(usize, 3), helpTint("Print Screen"));
-    try std.testing.expect(contrastRatio(0xffffff, 0x000000) > 20);
-    try std.testing.expectEqual(@as(u32, 0xcccccc), pickContrast(0x303030, 0xcccccc, 0x202020));
-    try std.testing.expectEqual(@as(u32, 0x00ffff), pickContrast(0x00ffff, 0xcccccc, 0x202020));
-}
 
 test "Shift+F1 opens the key help, and the next key closes it without typing" {
     const c = try testConsole(std.testing.allocator);

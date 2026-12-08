@@ -179,6 +179,8 @@ const cannot_start = 125;
 /// How much of what a command says on its error output is kept.
 const said_max = 512;
 
+pub const Environment = [*:null]const ?[*:0]const u8;
+
 /// A command that has been started: running, or ended with something still holding its output.
 pub const Running = struct {
     /// -1 once it has been reaped.
@@ -203,7 +205,9 @@ pub const Running = struct {
         return self.line[0..self.line_len];
     }
 
-    pub fn start(self: *Running, line: []const u8, user: *const User, term: []const u8) error{Failed}!void {
+    /// `inherited`, if given, is the environment the command gets instead of a login's: for a
+    /// program already running as the user, in their desktop session. It is not used otherwise.
+    pub fn start(self: *Running, line: []const u8, user: *const User, term: []const u8, inherited: ?Environment) error{Failed}!void {
         std.debug.assert(self.idle());
         var line_buf: [512]u8 = undefined;
         const line_z = std.fmt.bufPrintSentinel(&line_buf, "{s}", .{line}, 0) catch return error.Failed;
@@ -242,7 +246,8 @@ pub const Running = struct {
         if (forked < 0) return error.Failed;
         if (forked == 0) {
             @import("vt.zig").forgetTaken();
-            become(user, line_z, ends[1], &envp);
+            const own = if (user.uid == linux.getuid() and user.uid == linux.geteuid()) inherited else null;
+            become(user, line_z, ends[1], own orelse &envp);
         }
         self.* = .{ .pid = @intCast(forked), .group = @intCast(forked), .fd = ends[0] };
         self.line_len = @min(line.len, self.line.len);
@@ -339,6 +344,44 @@ pub const Running = struct {
     }
 };
 
+/// The commands running at once: a few, so that a key held down cannot fill the machine.
+pub const Set = struct {
+    slots: [4]Running = @splat(.{}),
+
+    pub const Failure = struct { command: []const u8, why: []const u8, said: []const u8 };
+
+    /// Starts `line` as `uid`. Null when it started, else why not.
+    pub fn run(self: *Set, line: []const u8, uid: u32, term: []const u8, inherited: ?Environment) ?[]const u8 {
+        for (&self.slots) |*r| r.drain();
+        const slot = for (&self.slots) |*r| {
+            if (r.idle()) break r;
+        } else for (&self.slots) |*r| {
+            // Ended, but something it started still holds its output.
+            if (r.pid <= 0) {
+                r.end();
+                break r;
+            }
+        } else return "four commands are still running";
+        var buf: [1024]u8 = undefined;
+        const user = User.lookup(uid, &buf) orelse return "your user has no passwd entry";
+        slot.start(line, &user, term, inherited) catch return "it could not be started";
+        return null;
+    }
+
+    /// A command that has just ended and did not succeed; call until null. The strings last until
+    /// the next `run`.
+    pub fn failure(self: *Set, why: []u8) ?Failure {
+        for (&self.slots) |*r| if (r.reap()) |wait_status| {
+            return .{ .command = r.command(), .why = explain(why, wait_status), .said = r.lastLine() };
+        };
+        return null;
+    }
+
+    pub fn end(self: *Set) void {
+        for (&self.slots) |*r| r.end();
+    }
+};
+
 /// What a wait status means, for the message.
 pub fn explain(out: []u8, status: u32) []const u8 {
     if (status & 0x7f != 0) return std.fmt.bufPrint(out, "ended by signal {d}", .{status & 0x7f}) catch "";
@@ -398,7 +441,7 @@ fn finish(r: *Running, line: []const u8) !?u32 {
     var buf: [1024]u8 = undefined;
     var user = User.lookup(std.c.getuid(), &buf) orelse return error.SkipZigTest;
     user.gid = std.c.getgid();
-    try r.start(line, &user, "xterm");
+    try r.start(line, &user, "xterm", null);
     for (0..2000) |_| {
         r.drain();
         if (r.reap()) |status| return status;
@@ -445,7 +488,7 @@ test "as root, a command runs as the user with their groups" {
     var buf: [1024]u8 = undefined;
     const user = User.lookup(65534, &buf) orelse return error.SkipZigTest;
     var r: Running = .{};
-    try r.start("echo $(id -u):$(id -g):$HOME >&2; exit 1", &user, "xterm");
+    try r.start("echo $(id -u):$(id -g):$HOME >&2; exit 1", &user, "xterm", null);
     for (0..2000) |_| {
         r.drain();
         if (r.reap() != null) break;

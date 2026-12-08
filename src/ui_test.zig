@@ -56,4 +56,20 @@ test "a program draws a terminal into its own memory with the console's renderer
     const whole: ui.canvas.Canvas = .{ .pitch = 640 * 4, .width = 640, .height = 200, .pixels = screen };
     ui.view.drawStatusBar(.{ .renderer = &renderer, .settings = &settings, .colors = &state.colors, .layout = placed }, &whole);
     try std.testing.expectEqual(text, whole.row(placed.bar_y.?)[0]);
+
+    // The boxes, and a command run as the program's own user with its own environment.
+    var popup: ui.boxes.Popup = .make("Command failed", "x", "not found", "");
+    const frame: ui.view.Frame = .{ .renderer = &renderer, .settings = &settings, .colors = &state.colors, .layout = placed };
+    popup.draw(frame, &whole, 1000);
+    ui.boxes.drawHelp(frame, &whole, .{ .tty = false }, true);
+    var running: ui.commands.Set = .{};
+    defer running.end();
+    const env = [_:null]?[*:0]const u8{"DKUI_SEEN=yes"};
+    try std.testing.expect(running.run("test \"$DKUI_SEEN\" = yes || exit 3; exit 4", std.os.linux.getuid(), "linux", &env) == null);
+    var why: [64]u8 = undefined;
+    const failed = for (0..2000) |_| {
+        if (running.failure(&why)) |failed| break failed;
+        _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 5_000_000 }, null);
+    } else return error.NeverEnded;
+    try std.testing.expect(std.mem.indexOfScalar(u8, failed.why, '4') != null);
 }
