@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.7.0-rc1
 
+- The screen layout, status bar, corner clock, scroll bar, background, key help, command popup, selection
+  and copy mode are now a module, `dkconsole-ui`, that other programs can use. The console should look
+  and behave as it did.
 - Letters a font lacks are no longer boxes when the font is not the size of a built-in one (such as 14
   pixels tall): the built-in letter is fitted into the cell.
 
