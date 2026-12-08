@@ -51,6 +51,11 @@ colorterm = "truecolor"
 # colours, swapped, and is redrawn once a minute, only while its VT is on screen;
 # off, the console never wakes for it.
 status-bar = "top"
+# A clock in a corner, with or without the bar: off, top-left, top-right, bottom-left or
+# bottom-right. It covers the text under it. {host} {vt} {date} {time} are filled in; the colours and
+# the clock and date formats are the bar's.
+clock-overlay = "off"
+clock-overlay-text = "{date}  {time}"
 # What the bar shows at its left and right ends. {host} is the host name, {vt}
 # the VT number, {date} follows date-format, {time} is HH:MM (see clock-24h), and {help} is a reminder of the help key, Shift+F1. Anything
 # else is shown as written; each is 200 bytes at most.
@@ -178,6 +183,23 @@ bind-scroll-down = "shift+pagedown"
 bind-scroll-top = "shift+home"
 bind-scroll-bottom = "shift+end"
 
+# ---- Commands ----------------------------------------------------------------
+# Up to eight keys of your own, written "KEY: run COMMAND" or "KEY: type TEXT":
+#   command-1 = "ctrl+alt+b: run ~/bin/backup.sh"
+#   command-2 = "ctrl+alt+t: type htop"
+# run: started with /bin/sh as the logged-in user, in their home, with its output thrown away; if it is
+# not found, not executable or fails, a box says so with the last line it printed. Logging out ends it.
+# type: sent to the terminal followed by Enter. Both only inside a login. A key is named as for
+# bind-* above, and takes precedence over the console's own.
+command-1 = ""
+command-2 = ""
+command-3 = ""
+command-4 = ""
+command-5 = ""
+command-6 = ""
+command-7 = ""
+command-8 = ""
+
 # ---- Power and bell ----------------------------------------------------------
 # Seconds without input before the screen goes black (0: never). Any key or
 # click wakes it and is not passed on; Shift+F2 blanks at once. The screen is
@@ -194,7 +216,7 @@ visual-bell = false
 # cursor, scrollbar, padding, font-size, scale, visual-bell, blank-timeout, key
 # repeat, mouse, scrollback-lines, font, fallback-fonts, mode, display, osc52,
 # screenshot-dir, record-dir, record-max-minutes, background-image, background-opacity,
-# bind-*); never a program to run.
+# bind-*, command-*, clock-overlay*); a user's commands run with that user's rights only.
 # Files a user names are read with that user's rights. `locked` takes settings
 # away from users as well:
 #   locked = "status-bar, blank-timeout"

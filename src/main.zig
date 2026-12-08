@@ -65,6 +65,7 @@ test {
     // Only the files named here run their tests. `truetype.zig` is its own
     // module (see build.zig).
     _ = @import("binds.zig");
+        _ = @import("commands.zig");
     _ = @import("config.zig");
     _ = @import("terminfo.zig");
     _ = @import("status.zig");

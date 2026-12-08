@@ -171,6 +171,15 @@ test "Alt+Left and Right go to the next open VT, wrapping" {
 // ---- signals through a pipe -----------------------------------------------------
 
 extern fn signal(sig: c_int, handler: *const fn (c_int) callconv(.c) void) ?*anyopaque;
+
+/// For a child about to run another program: no signal blocked, ignored or caught.
+pub fn defaultSignals() void {
+    const linux = std.os.linux;
+    const default: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.DFL }, .mask = linux.sigemptyset(), .flags = 0 };
+    inline for (.{ linux.SIG.HUP, linux.SIG.INT, linux.SIG.QUIT, linux.SIG.PIPE, linux.SIG.ALRM, linux.SIG.TERM, linux.SIG.CHLD, linux.SIG.USR1, linux.SIG.USR2, linux.SIG.TSTP, linux.SIG.TTIN, linux.SIG.TTOU, linux.SIG.XFSZ }) |s| _ = linux.sigaction(s, &default, null);
+    const none = linux.sigemptyset();
+    _ = linux.sigprocmask(linux.SIG.SETMASK, &none, null);
+}
 extern fn tcflush(fd: c_int, queue: c_int) c_int;
 extern fn pipe2(fds: *[2]c_int, flags: c_int) c_int;
 

@@ -1,0 +1,378 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! The `command-1` to `command-8` settings: a key that runs a command, or types one into the
+//! terminal. Each is written `ctrl+alt+b: run ~/bin/backup.sh` or `ctrl+alt+t: type htop`.
+//!
+//! A command that is run gets the logged-in user's rights and groups, never more, and nothing of
+//! the console's. Nothing here waits for it; its error messages are read as they come, and the
+//! last of them kept to show if it fails.
+
+const std = @import("std");
+const binds = @import("binds.zig");
+const sys = @import("sys.zig");
+
+const linux = std.os.linux;
+
+pub const count = 8;
+pub const setting_names = [count][]const u8{
+    "command-1", "command-2", "command-3", "command-4",
+    "command-5", "command-6", "command-7", "command-8",
+};
+
+pub const Kind = enum { run, type };
+
+pub const Command = struct {
+    combo: binds.Combo,
+    kind: Kind,
+    /// The command line, or what is typed.
+    text: []const u8,
+    /// `run ...` or `type ...`, as the help box lists it.
+    shown: []const u8,
+};
+
+pub const Error = error{ Form, Key, Control, TooLong };
+
+/// A setting's value; null for an empty one.
+pub fn parse(value: []const u8) Error!?Command {
+    const all = std.mem.trim(u8, value, " \t");
+    if (all.len == 0) return null;
+    if (all.len > 400) return error.TooLong;
+    for (all) |ch| if (ch < 0x20 and ch != '\t' or ch == 0x7f) return error.Control;
+    const colon = std.mem.indexOfScalar(u8, all, ':') orelse return error.Form;
+    const combo = binds.parse(all[0..colon]) catch return error.Key;
+    const shown = std.mem.trim(u8, all[colon + 1 ..], " \t");
+    const space = std.mem.indexOfAny(u8, shown, " \t") orelse return error.Form;
+    const kind = std.meta.stringToEnum(Kind, shown[0..space]) orelse return error.Form;
+    return .{ .combo = combo, .kind = kind, .text = std.mem.trim(u8, shown[space..], " \t"), .shown = shown };
+}
+
+/// Why a setting's value is refused, or null for a good one.
+pub fn why(value: []const u8) ?[]const u8 {
+    _ = parse(value) catch |e| return switch (e) {
+        error.Form => "expected KEY: run COMMAND or KEY: type TEXT, such as ctrl+alt+b: run ~/bin/backup.sh",
+        error.Key => "the key before the colon is not one that can be bound (such as ctrl+alt+b or shift+f5)",
+        error.Control => "control characters cannot be used",
+        error.TooLong => "too long (400 bytes at most)",
+    };
+    return null;
+}
+
+pub const Table = struct {
+    slots: [count]?Command = @splat(null),
+
+    pub fn from(values: [count][]const u8) Table {
+        var t: Table = .{};
+        for (&t.slots, values) |*slot, value| slot.* = parse(value) catch null;
+        return t;
+    }
+
+    pub fn match(self: *const Table, code: u16, unshifted: u21, ctrl: bool, shift: bool, alt: bool, super: bool) ?*const Command {
+        const wanted = binds.keyOf(code, unshifted);
+        for (&self.slots) |*slot| if (slot.*) |*c| {
+            if (binds.is(c.combo, wanted, ctrl, shift, alt, super)) return c;
+        };
+        return null;
+    }
+};
+
+/// Who a command runs as. Made before the fork: looking up groups is not for the child.
+pub const User = struct {
+    uid: u32,
+    gid: u32,
+    groups: [64]u32 = undefined,
+    group_count: usize = 0,
+    home: [:0]const u8,
+    name: []const u8,
+    shell: []const u8,
+
+    extern fn getgrouplist(user: [*:0]const u8, group: u32, groups: [*]u32, ngroups: *c_int) c_int;
+
+    /// The strings are copied into `buf`.
+    pub fn lookup(uid: u32, buf: []u8) ?User {
+        const pw = std.c.getpwuid(uid) orelse return null;
+        const name = std.mem.span(pw.name orelse return null);
+        const home = std.mem.span(pw.dir orelse return null);
+        const shell = if (pw.shell) |s| std.mem.span(s) else "/bin/sh";
+        const gid: u32 = pw.gid;
+        var w: std.Io.Writer = .fixed(buf);
+        w.print("{s}\x00{s}\x00{s}", .{ home, name, shell }) catch return null;
+        const kept = w.buffered();
+        const name_at = home.len + 1;
+        const shell_at = name_at + name.len + 1;
+        var user: User = .{
+            .uid = uid,
+            .gid = gid,
+            .home = kept[0..home.len :0],
+            .name = kept[name_at..][0..name.len],
+            .shell = kept[shell_at..],
+        };
+        var n: c_int = user.groups.len;
+        if (getgrouplist(@ptrCast(kept[name_at..].ptr), gid, &user.groups, &n) >= 0) {
+            user.group_count = @intCast(@max(0, n));
+        } else {
+            // More groups than fit: the first ones, which getgrouplist has filled in or not at all.
+            user.groups[0] = gid;
+            user.group_count = 1;
+        }
+        return user;
+    }
+};
+
+/// The exit status of a child that could not become the user.
+const cannot_start = 125;
+
+/// How much of what a command says on its error output is kept.
+const said_max = 512;
+
+/// A command that has been started: running, or ended with something still holding its output.
+pub const Running = struct {
+    /// -1 once it has been reaped.
+    pid: i32 = -1,
+    /// Its process group, to end what it started at logout.
+    group: i32 = -1,
+    /// Its error output; -1 once closed.
+    fd: i32 = -1,
+    said: [said_max]u8 = undefined,
+    said_len: usize = 0,
+    /// The command line, for the message.
+    line: [96]u8 = undefined,
+    line_len: usize = 0,
+    /// Ended by the console: how it exits is of no interest.
+    quiet: bool = false,
+
+    pub fn idle(self: *const Running) bool {
+        return self.pid <= 0 and self.fd < 0;
+    }
+
+    pub fn command(self: *const Running) []const u8 {
+        return self.line[0..self.line_len];
+    }
+
+    pub fn start(self: *Running, line: []const u8, user: *const User, term: []const u8) error{Failed}!void {
+        std.debug.assert(self.idle());
+        var line_buf: [512]u8 = undefined;
+        const line_z = std.fmt.bufPrintSentinel(&line_buf, "{s}", .{line}, 0) catch return error.Failed;
+
+        var env_buf: [4096]u8 = undefined;
+        var env_fixed: std.heap.FixedBufferAllocator = .init(&env_buf);
+        const a = env_fixed.allocator();
+        var envp: [10:null]?[*:0]const u8 = @splat(null);
+        var n: usize = 0;
+        const put = struct {
+            fn one(alloc: std.mem.Allocator, list: *[10:null]?[*:0]const u8, at: *usize, comptime fmt: []const u8, args: anytype) error{Failed}!void {
+                list[at.*] = (std.fmt.allocPrintSentinel(alloc, fmt, args, 0) catch return error.Failed).ptr;
+                at.* += 1;
+            }
+        }.one;
+        try put(a, &envp, &n, "HOME={s}", .{user.home});
+        try put(a, &envp, &n, "USER={s}", .{user.name});
+        try put(a, &envp, &n, "LOGNAME={s}", .{user.name});
+        try put(a, &envp, &n, "SHELL={s}", .{user.shell});
+        try put(a, &envp, &n, "TERM={s}", .{term});
+        try put(a, &envp, &n, "PATH={s}/.local/bin:{s}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", .{ user.home, user.home });
+        var runtime: [32]u8 = undefined;
+        const runtime_dir = std.fmt.bufPrint(&runtime, "/run/user/{d}", .{user.uid}) catch return error.Failed;
+        if (sys.exists(runtime_dir)) try put(a, &envp, &n, "XDG_RUNTIME_DIR={s}", .{runtime_dir});
+
+        var ends: [2]i32 = undefined;
+        if (linux.errno(linux.pipe2(&ends, .{ .CLOEXEC = true })) != .SUCCESS) return error.Failed;
+        errdefer _ = sys.close(ends[0]);
+        defer _ = sys.close(ends[1]);
+        // Ours does not wait; the command's end stays an ordinary pipe.
+        const nonblock: u32 = @bitCast(linux.O{ .NONBLOCK = true });
+        if (linux.errno(linux.fcntl(ends[0], linux.F.SETFL, nonblock)) != .SUCCESS) return error.Failed;
+
+        // libc's fork: see sys.zig.
+        const forked = std.c.fork();
+        if (forked < 0) return error.Failed;
+        if (forked == 0) {
+            @import("vt.zig").forgetTaken();
+            become(user, line_z, ends[1], &envp);
+        }
+        self.* = .{ .pid = @intCast(forked), .group = @intCast(forked), .fd = ends[0] };
+        self.line_len = @min(line.len, self.line.len);
+        @memcpy(self.line[0..self.line_len], line[0..self.line_len]);
+    }
+
+    /// The child's side: only system calls, nothing that allocates or locks.
+    fn become(user: *const User, line: [:0]const u8, errors: i32, envp: [*:null]const ?[*:0]const u8) noreturn {
+        @import("vt.zig").defaultSignals();
+        _ = linux.setsid();
+        const null_fd = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
+        if (linux.errno(null_fd) != .SUCCESS) linux.exit_group(cannot_start);
+        if (linux.errno(linux.dup2(@intCast(null_fd), 0)) != .SUCCESS) linux.exit_group(cannot_start);
+        if (linux.errno(linux.dup2(@intCast(null_fd), 1)) != .SUCCESS) linux.exit_group(cannot_start);
+        if (linux.errno(linux.dup2(errors, 2)) != .SUCCESS) linux.exit_group(cannot_start);
+        if (linux.errno(linux.syscall3(.close_range, 3, std.math.maxInt(u32), 0)) != .SUCCESS) linux.exit_group(cannot_start);
+        if (linux.geteuid() == 0) {
+            if (linux.errno(linux.syscall2(.setgroups, user.group_count, @intFromPtr(&user.groups))) != .SUCCESS) linux.exit_group(cannot_start);
+            if (linux.errno(linux.setresgid(user.gid, user.gid, user.gid)) != .SUCCESS) linux.exit_group(cannot_start);
+            if (linux.errno(linux.setresuid(user.uid, user.uid, user.uid)) != .SUCCESS) linux.exit_group(cannot_start);
+        }
+        if (linux.getuid() != user.uid or linux.geteuid() != user.uid) linux.exit_group(cannot_start);
+        _ = linux.syscall1(.umask, 0o022);
+        if (linux.errno(linux.chdir(user.home.ptr)) != .SUCCESS) _ = linux.chdir("/");
+        const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", line.ptr };
+        _ = linux.execve("/bin/sh", &argv, envp);
+        linux.exit_group(cannot_start);
+    }
+
+    /// Takes what the command has said, keeping the last of it, and closes its output at the end.
+    pub fn drain(self: *Running) void {
+        if (self.fd < 0) return;
+        var buf: [1024]u8 = undefined;
+        // Bounded, so a command that never stops talking cannot hold the console.
+        for (0..16) |_| {
+            const rc = linux.read(self.fd, &buf, buf.len);
+            switch (linux.errno(rc)) {
+                .SUCCESS => {
+                    if (rc == 0) return self.close();
+                    self.keep(buf[0..rc]);
+                },
+                .INTR => {},
+                .AGAIN => return,
+                else => return self.close(),
+            }
+        }
+    }
+
+    fn keep(self: *Running, text: []const u8) void {
+        if (text.len >= said_max) {
+            @memcpy(&self.said, text[text.len - said_max ..]);
+            self.said_len = said_max;
+            return;
+        }
+        const over = (self.said_len + text.len) -| said_max;
+        std.mem.copyForwards(u8, self.said[0 .. self.said_len - over], self.said[over..self.said_len]);
+        self.said_len -= over;
+        @memcpy(self.said[self.said_len..][0..text.len], text);
+        self.said_len += text.len;
+    }
+
+    fn close(self: *Running) void {
+        if (self.fd >= 0) _ = sys.close(self.fd);
+        self.fd = -1;
+    }
+
+    /// The wait status if the command has just ended and did not succeed.
+    pub fn reap(self: *Running) ?u32 {
+        if (self.pid <= 0) return null;
+        var status: i32 = 0;
+        const rc = linux.waitpid(self.pid, &status, linux.W.NOHANG);
+        if (linux.errno(rc) == .SUCCESS and rc == 0) return null;
+        self.pid = -1;
+        self.drain();
+        if (self.quiet or linux.errno(rc) != .SUCCESS or status == 0) return null;
+        return @bitCast(status);
+    }
+
+    /// The last line it said, made safe to show.
+    pub fn lastLine(self: *Running) []const u8 {
+        const all = std.mem.trimEnd(u8, self.said[0..self.said_len], " \t\r\n");
+        const from = if (std.mem.lastIndexOfScalar(u8, all, '\n')) |i| i + 1 else 0;
+        sys.scrub(self.said[from..all.len], false);
+        return self.said[from..all.len];
+    }
+
+    /// Logout or the console stopping: what the command started is told to go.
+    pub fn end(self: *Running) void {
+        if (self.idle()) return;
+        if (self.group > 0) _ = linux.kill(-self.group, .HUP);
+        self.quiet = true;
+        self.close();
+        _ = self.reap();
+    }
+};
+
+/// What a wait status means, for the message.
+pub fn explain(out: []u8, status: u32) []const u8 {
+    if (status & 0x7f != 0) return std.fmt.bufPrint(out, "ended by signal {d}", .{status & 0x7f}) catch "";
+    return switch ((status >> 8) & 0xff) {
+        127 => "not found",
+        126 => "not executable (chmod +x), or not a program",
+        cannot_start => "could not be started as your user",
+        else => |code| std.fmt.bufPrint(out, "failed with exit status {d}", .{code}) catch "",
+    };
+}
+
+const testing = std.testing;
+
+test "a command is a key, run or type, and the rest" {
+    const c = (try parse("ctrl+alt+b: run ~/bin/backup.sh --all: now")).?;
+    try testing.expectEqual(Kind.run, c.kind);
+    try testing.expectEqualStrings("~/bin/backup.sh --all: now", c.text);
+    try testing.expectEqualStrings("run ~/bin/backup.sh --all: now", c.shown);
+    try testing.expectEqual(Kind.type, (try parse(" Shift+F5 :  type htop ")).?.kind);
+    try testing.expect((try parse("")) == null);
+    try testing.expectError(error.Form, parse("ctrl+alt+b run x"));
+    try testing.expectError(error.Form, parse("ctrl+alt+b: x"));
+    try testing.expectError(error.Form, parse("ctrl+alt+b: run"));
+    try testing.expectError(error.Key, parse("b: run x"));
+    try testing.expectError(error.Control, parse("f5: type a\nrm"));
+    const t = Table.from(.{ "f5: run one", "junk", "", "f6: type two", "", "", "", "" });
+    try testing.expectEqualStrings("one", t.match(63, 0, false, false, false, false).?.text);
+    try testing.expectEqualStrings("two", t.match(64, 0, false, false, false, false).?.text);
+    try testing.expect(t.match(63, 0, true, false, false, false) == null);
+}
+
+/// Runs `line` to its end as the user running the tests.
+fn finish(r: *Running, line: []const u8) !?u32 {
+    var buf: [1024]u8 = undefined;
+    var user = User.lookup(std.c.getuid(), &buf) orelse return error.SkipZigTest;
+    user.gid = std.c.getgid();
+    try r.start(line, &user, "xterm");
+    for (0..2000) |_| {
+        r.drain();
+        if (r.reap()) |status| return status;
+        if (r.pid < 0) return null;
+        _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 5_000_000 }, null);
+    }
+    return error.DidNotEnd;
+}
+
+test "a command that is missing, not executable or failing is told apart" {
+    var out: [64]u8 = undefined;
+    var r: Running = .{};
+    try testing.expect((try finish(&r, "true")) == null);
+    try testing.expect(r.idle());
+
+    var status = (try finish(&r, "/nonexistent/thing")).?;
+    try testing.expectEqualStrings("not found", explain(&out, status));
+    try testing.expect(std.mem.indexOf(u8, r.lastLine(), "/nonexistent/thing") != null);
+    r.end();
+
+    var path_buf: [64]u8 = undefined;
+    const script = sys.testPath(&path_buf, "plain-file");
+    try sys.writePrivateFile(script, "#!/bin/sh\n");
+    defer _ = std.c.unlink(script.ptr);
+    status = (try finish(&r, script)).?;
+    try testing.expectEqualStrings("not executable (chmod +x), or not a program", explain(&out, status));
+    r.end();
+
+    status = (try finish(&r, "echo first >&2; printf 'last\\033[2J\\n' >&2; exit 3")).?;
+    try testing.expectEqualStrings("failed with exit status 3", explain(&out, status));
+    try testing.expectEqualStrings("last?[2J", r.lastLine());
+}
+
+test "only the end of a talkative command is kept" {
+    var r: Running = .{};
+    const status = try finish(&r, "i=0; while [ $i -lt 300 ]; do echo line-$i >&2; i=$((i+1)); done; exit 1");
+    try testing.expect(status != null);
+    try testing.expectEqualStrings("line-299", r.lastLine());
+    try testing.expectEqual(@as(usize, said_max), r.said_len);
+}
+
+test "as root, a command runs as the user with their groups" {
+    if (std.c.geteuid() != 0) return error.SkipZigTest;
+    var buf: [1024]u8 = undefined;
+    const user = User.lookup(65534, &buf) orelse return error.SkipZigTest;
+    var r: Running = .{};
+    try r.start("echo $(id -u):$(id -g):$HOME >&2; exit 1", &user, "xterm");
+    for (0..2000) |_| {
+        r.drain();
+        if (r.reap() != null) break;
+        _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 5_000_000 }, null);
+    }
+    var want: [256]u8 = undefined;
+    try testing.expectEqualStrings(try std.fmt.bufPrint(&want, "65534:{d}:{s}", .{ user.gid, user.home }), r.lastLine());
+    r.end();
+}

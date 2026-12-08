@@ -148,6 +148,25 @@ dkconsole.toml(5) lists the keys that can be named. A key that types needs Ctrl,
 Switching tty, Scroll Lock and Ctrl+Alt+Del follow the kernel's keymap. Edits to a settings file take
 effect when it is saved; there is nothing to reload.
 
+## Your own commands
+
+Eight keys of your own can run a script, or type a command into the terminal:
+
+```toml
+[console]
+command-1 = "ctrl+alt+b: run ~/bin/backup.sh"   # in the background
+command-2 = "ctrl+alt+t: type htop"             # typed, then Enter
+```
+
+- `run` starts it with `/bin/sh`, as the logged-in user, in their home. Its output is not shown. If it is
+  not found, not executable or exits with an error, a box says so with the last line it printed
+  (Esc or Enter closes it). Logging out ends what it started.
+- `type` is for what you want to see. It goes to whatever has the terminal, so inside an editor it is
+  typed into the editor.
+- Both work only inside a login. A command's key takes precedence over the console's own.
+
+The menu has them under Commands, where `f` browses for the program. The help box lists them.
+
 ## Screenshots and pictures
 
 Print Screen (or Shift+F3) saves a PNG of the screen, with the status bar and any pictures, to
@@ -195,6 +214,10 @@ The status bar is on by default, at the top, with a 12-hour clock and US dates. 
 date and time on the right by default (`status-left`, `status-right`, `clock-24h`, `date-format`). The terminal
 and the login's window size are one row smaller, so programs never write under it. It costs
 one wake-up a minute while its VT is on screen, and nothing otherwise. `status-bar = "off"` removes it.
+
+For the clock without the bar, `clock-overlay` puts it in a corner (`top-left`, `top-right`,
+`bottom-left` or `bottom-right`). It covers the text under it instead of taking a row.
+`clock-overlay-text` says what it shows (`{date}  {time}`); its colours and clock format are the bar's.
 
 ## What it costs
 

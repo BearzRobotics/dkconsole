@@ -181,6 +181,33 @@ pub const defaults = [action_count][]const u8{
     "shift+pagedown", "shift+home",                 "shift+end",
 };
 
+/// The key a press counts as: a letter or digit is found where the layout puts it.
+pub fn keyOf(code: u16, unshifted: u21) u16 {
+    if (unshifted < 128) {
+        const byte = [1]u8{@intCast(unshifted)};
+        if (std.ascii.isAlphanumeric(byte[0])) if (byText(&byte)) |n| {
+            // The number pad types digits too, and is not the digit row.
+            if (byCode(code) != null) return n.code;
+        };
+    }
+    return code;
+}
+
+/// Whether the key `wanted` (from `keyOf`) with these modifiers is the combination `c`.
+pub fn is(c: Combo, wanted: u16, ctrl: bool, shift: bool, alt: bool, super: bool) bool {
+    if (c.code != wanted) return false;
+    // Print Screen bound bare takes it with any modifier held, as it always has.
+    const any = c.code == 99 and !c.ctrl and !c.shift and !c.alt and !c.super;
+    return any or (c.ctrl == ctrl and c.shift == shift and c.alt == alt and c.super == super);
+}
+
+/// One combination as the help box writes it.
+pub fn show(out: []u8, c: Combo) []const u8 {
+    var w: std.Io.Writer = .fixed(out);
+    Table.write(&w, c, true) catch {};
+    return w.buffered();
+}
+
 pub const Table = struct {
     lists: [action_count]List,
 
@@ -196,19 +223,9 @@ pub const Table = struct {
     /// digit is found where the layout puts it, and where the layout has none (Cyrillic, Greek)
     /// the key's place decides. With two actions on one key, the first in `Action` has it.
     pub fn match(self: *const Table, code: u16, unshifted: u21, ctrl: bool, shift: bool, alt: bool, super: bool) ?Action {
-        var wanted = code;
-        if (unshifted < 128) {
-            const byte = [1]u8{@intCast(unshifted)};
-            if (std.ascii.isAlphanumeric(byte[0])) if (byText(&byte)) |n| {
-                // The number pad types digits too, and is not the digit row.
-                if (byCode(code) != null) wanted = n.code;
-            };
-        }
+        const wanted = keyOf(code, unshifted);
         for (&self.lists, 0..) |*list, i| for (list.slice()) |c| {
-            if (c.code != wanted) continue;
-            // Print Screen bound bare takes it with any modifier held, as it always has.
-            const any = c.code == 99 and !c.ctrl and !c.shift and !c.alt and !c.super;
-            if (any or (c.ctrl == ctrl and c.shift == shift and c.alt == alt and c.super == super)) return @fromBackingInt(@intCast(i));
+            if (is(c, wanted, ctrl, shift, alt, super)) return @fromBackingInt(@intCast(i));
         };
         return null;
     }

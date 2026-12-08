@@ -14,7 +14,7 @@ pub const Info = struct {
 };
 
 /// The order the menu shows its groups in.
-pub const groups = [_][]const u8{ "Display", "Fonts", "Colors", "Layout", "Status bar", "Terminal", "Capture", "Input", "Keys", "Power and bell", "Login", "Logging", "Users" };
+pub const groups = [_][]const u8{ "Display", "Fonts", "Colors", "Layout", "Status bar", "Terminal", "Capture", "Input", "Keys", "Commands", "Power and bell", "Login", "Logging", "Users" };
 
 pub const table = [_]Info{
     .{ .name = "bind-copy", .group = "Keys", .help = "Copy the selection. Such as ctrl+shift+c or shift+f1, commas between several, or none." },
@@ -28,6 +28,14 @@ pub const table = [_]Info{
     .{ .name = "bind-scroll-down", .group = "Keys", .help = "Scroll forward a screen. Such as ctrl+shift+c or shift+f1, commas between several, or none." },
     .{ .name = "bind-scroll-top", .group = "Keys", .help = "Go to the oldest line. Such as ctrl+shift+c or shift+f1, commas between several, or none." },
     .{ .name = "bind-scroll-bottom", .group = "Keys", .help = "Go to the newest line. Such as ctrl+shift+c or shift+f1, commas between several, or none." },
+    .{ .name = "command-1", .group = "Commands", .help = "KEY: run COMMAND, or KEY: type TEXT. Such as ctrl+alt+b: run ~/bin/backup.sh. f: browse." },
+    .{ .name = "command-2", .group = "Commands", .help = "KEY: run COMMAND, or KEY: type TEXT. Such as ctrl+alt+b: run ~/bin/backup.sh. f: browse." },
+    .{ .name = "command-3", .group = "Commands", .help = "KEY: run COMMAND, or KEY: type TEXT. Such as ctrl+alt+b: run ~/bin/backup.sh. f: browse." },
+    .{ .name = "command-4", .group = "Commands", .help = "KEY: run COMMAND, or KEY: type TEXT. Such as ctrl+alt+b: run ~/bin/backup.sh. f: browse." },
+    .{ .name = "command-5", .group = "Commands", .help = "KEY: run COMMAND, or KEY: type TEXT. Such as ctrl+alt+b: run ~/bin/backup.sh. f: browse." },
+    .{ .name = "command-6", .group = "Commands", .help = "KEY: run COMMAND, or KEY: type TEXT. Such as ctrl+alt+b: run ~/bin/backup.sh. f: browse." },
+    .{ .name = "command-7", .group = "Commands", .help = "KEY: run COMMAND, or KEY: type TEXT. Such as ctrl+alt+b: run ~/bin/backup.sh. f: browse." },
+    .{ .name = "command-8", .group = "Commands", .help = "KEY: run COMMAND, or KEY: type TEXT. Such as ctrl+alt+b: run ~/bin/backup.sh. f: browse." },
     .{ .name = "mode", .group = "Display", .help = "Display mode, e.g. 1920x1080 or 1920x1080@60. Empty: the display's preferred mode." },
     .{ .name = "display", .group = "Display", .help = "Connector to use, e.g. HDMI-A-1 (see `dkconsole report`). Empty: the first connected one." },
     .{ .name = "scale", .group = "Display", .help = "1, or 2 to double every pixel on very dense screens." },
@@ -53,6 +61,8 @@ pub const table = [_]Info{
     .{ .name = "date-format", .group = "Status bar", .help = "iso 2026-12-05, us 12/05/2026, eu 05/12/2026 or long Sat 5 Dec 2026." },
     .{ .name = "status-foreground", .group = "Status bar", .help = "Bar text color as #rrggbb. Empty: the terminal's background color." },
     .{ .name = "status-background", .group = "Status bar", .help = "Bar background as #rrggbb. Empty: the terminal's text color." },
+    .{ .name = "clock-overlay", .group = "Status bar", .help = "A clock in a corner, with or without the bar: off, top-left, top-right, bottom-left or bottom-right." },
+    .{ .name = "clock-overlay-text", .group = "Status bar", .help = "What the corner clock says. {host} {vt} {date} {time} are filled in." },
     .{ .name = "term", .group = "Terminal", .help = "TERM for the login. xterm-256color suits the emulator; linux and screen/tmux adjust key codes." },
     .{ .name = "colorterm", .group = "Terminal", .help = "COLORTERM for the login: truecolor, 24bit, or empty to leave it unset." },
     .{ .name = "cursor-style", .group = "Terminal", .help = "Cursor shape unless a program chooses one: block, bar or underline." },

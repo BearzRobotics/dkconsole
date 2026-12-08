@@ -26,6 +26,7 @@ const png_mod = @import("png.zig");
 const terminfo = @import("terminfo.zig");
 const keycompat = @import("keycompat.zig");
 const binds = @import("binds.zig");
+const commands = @import("commands.zig");
 const record = @import("record.zig");
 const status = @import("status.zig");
 const vtmod = @import("vt.zig");
@@ -144,6 +145,20 @@ fn saveDir(buf: []u8, configured: []const u8, home: ?[]const u8, usual: []const 
 /// How long a few words about recording stay on the screen.
 const notice_ms = 3000;
 
+/// How long the box about a failed command stays, from when it is first seen.
+const popup_ms = 15000;
+
+/// The box about a command that did not work.
+const Popup = struct {
+    title: [64]u8 = undefined,
+    title_len: usize = 0,
+    /// The command, what went wrong, and the last thing it said.
+    lines: [3][160]u8 = undefined,
+    lens: [3]usize = @splat(0),
+    /// Set when it is first drawn.
+    until: ?i64 = null,
+};
+
 /// The shortest time between two screenshots.
 const screenshot_gap_ms = 1000;
 
@@ -167,7 +182,8 @@ const HelpLine = struct { keys: []const u8, text: []const u8 };
 /// Columns taken by the keys, and the space after them.
 const help_key_cols = 27;
 const help_gap = 3;
-const max_help_lines = 17;
+/// The console's own lines, and one for each command.
+const max_help_lines = 17 + commands.count;
 
 const Help = struct {
     lines: [max_help_lines]HelpLine = undefined,
@@ -186,6 +202,14 @@ const Help = struct {
         if (keys.len == 0) return false;
         self.add(keys, text);
         return true;
+    }
+
+    /// The user's commands, as many as `room` lines in all allow.
+    fn addCommands(self: *Help, table: *const commands.Table, room: usize) void {
+        for (&table.slots) |*slot| if (slot.*) |c| {
+            if (self.len >= @min(room, max_help_lines)) return;
+            self.add(binds.show(&self.text[self.len], c.combo), c.shown);
+        };
     }
 
     /// The key help: keys on the left, what they do on the right, with room between them.
@@ -407,6 +431,8 @@ pub const Console = struct {
     /// The screen changed since the last frame recorded.
     record_changed: bool = false,
     ffmpeg: ?[:0]const u8 = null,
+    running: [4]commands.Running = @splat(.{}),
+    popup: ?Popup = null,
     /// A few words about recording at the top right, until `notice_until`.
     notice: []const u8 = "",
     notice_until: ?i64 = null,
@@ -658,6 +684,7 @@ pub const Console = struct {
 
     fn shutdown(self: *Console) void {
         self.stopRecording("recording saved");
+        self.endCommands();
         self.releaseDisplayResources();
         self.input.deinit();
         self.keymap.deinit();
@@ -1061,6 +1088,34 @@ pub const Console = struct {
         return if (self.settings.clock_seconds) 1000 else 60_000;
     }
 
+    fn clockOverlayOn(self: *const Console) bool {
+        return !std.mem.eql(u8, self.settings.clock_overlay, "off");
+    }
+
+    /// The row of the grid the corner clock is on.
+    fn overlayRow(self: *const Console) u16 {
+        return if (std.mem.startsWith(u8, self.settings.clock_overlay, "bottom")) self.rows -| 1 else 0;
+    }
+
+    /// The clock in a corner, over whatever text is there.
+    fn drawClockOverlay(self: *Console, buf: *const drm.Buffer) void {
+        if (!self.clockOverlayOn()) return;
+        var host: [65]u8 = undefined;
+        var fields = status.now(&host, self.vt_num, self.statusStyle());
+        var hint_buf: [96]u8 = undefined;
+        fields.help = helpHint(&hint_buf, &self.settings.binds);
+        var out: [256]u8 = undefined;
+        var padded: [260]u8 = undefined;
+        const text = std.fmt.bufPrint(&padded, " {s} ", .{status.expand(&out, self.settings.clock_overlay_text, fields)}) catch return;
+        const chars = std.unicode.utf8CountCodepoints(text) catch text.len;
+        const len: u32 = @intCast(@min(chars, self.cols));
+        const col: u32 = if (std.mem.endsWith(u8, self.settings.clock_overlay, "right")) self.cols - len else 0;
+        const fg = if (config.parseColor(self.settings.status_foreground)) |c| @as(u32, c) else render.pack(self.state.colors.background);
+        const bg = if (config.parseColor(self.settings.status_background)) |c| @as(u32, c) else render.pack(self.state.colors.foreground);
+        const y = self.origin_y + @as(u32, self.overlayRow()) * self.renderer.cell_h;
+        self.renderer.drawText(buf, self.origin_x, y, col, len, text, fg, bg);
+    }
+
     /// Draws the status bar into `buf`.
     fn drawStatusBar(self: *Console, buf: *const drm.Buffer) void {
         const y = self.bar_y orelse return;
@@ -1129,12 +1184,14 @@ pub const Console = struct {
 
     /// The minute changed since the bar was drawn: draw it again.
     fn barDue(self: *Console) bool {
-        if (!self.have_display or self.bar_y == null) return false;
+        if (!self.have_display or (self.bar_y == null and !self.clockOverlayOn())) return false;
         const minute = @divFloor(wallMs(), self.barTickMs());
         if (minute == self.bar_minute) return false;
         self.bar_minute = minute;
         // Both frame buffers need the new time; the cells under them are unchanged.
         for (&self.damage) |*dm| dm.bar = true;
+        // The text under the corner clock is drawn again first: a new date can be shorter.
+        if (self.clockOverlayOn()) self.markRow(self.overlayRow());
         return true;
     }
 
@@ -1563,6 +1620,7 @@ pub const Console = struct {
         log.info("login ended; starting it again", .{});
         // First: nothing of what follows belongs in that user's video.
         self.stopRecording("recording saved");
+        self.endCommands();
         const quick = self.login_started_at != 0 and nowMs() - self.login_started_at < quick_login_ms;
         self.pty.deinit();
         self.pty_resume_at = null;
@@ -1613,6 +1671,11 @@ pub const Console = struct {
             n += 1;
             fds[n] = .{ .fd = if (self.recorder.pending()) self.recorder.fd else -1, .events = evdev.POLLOUT, .revents = 0 };
             n += 1;
+            const command_i = n;
+            for (&self.running) |*r| {
+                fds[n] = .{ .fd = r.fd, .events = evdev.POLLIN, .revents = 0 };
+                n += 1;
+            }
             const input_i = n;
             if (self.have_input) n += self.input.pollFds(fds[n..]);
 
@@ -1637,6 +1700,7 @@ pub const Console = struct {
                     dirty = true;
                 }
             }
+            for (&self.running, fds[command_i..][0..self.running.len]) |*running, p| if (p.revents != 0) running.drain();
             if (self.have_input) {
                 events.clearRetainingCapacity();
                 for (fds[input_i..n]) |p| {
@@ -1669,6 +1733,7 @@ pub const Console = struct {
                 self.markAll();
                 dirty = true;
             };
+            if (self.popup) |p| if (p.until) |t| if (nowMs() >= t) self.closePopup(&dirty);
             if (dirty) self.record_changed = true;
             // Sends what is left of a frame, or the next one when it is due.
             self.recordTick(nowMs());
@@ -1694,7 +1759,7 @@ pub const Console = struct {
             ms = if (ms < 0) 500 else @min(ms, 500);
         }
         // The status bar shows the time to the minute: wake when it changes, and only while it is on screen.
-        if (self.have_display and self.bar_y != null) {
+        if (self.have_display and (self.bar_y != null or self.clockOverlayOn())) {
             const left = self.barTickMs() - @mod(wallMs(), self.barTickMs());
             ms = if (ms < 0) left else @min(ms, left);
         }
@@ -1714,7 +1779,7 @@ pub const Console = struct {
             else
                 self.record_began + @as(i64, self.settings.record_max_minutes) * 60_000;
         }
-        for ([_]?i64{ self.session_check_at, self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at, self.flip_retry_at, self.notice_until, frame_due }) |deadline| {
+        for ([_]?i64{ self.session_check_at, self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at, self.flip_retry_at, self.notice_until, frame_due, if (self.popup) |p| p.until else null }) |deadline| {
             const left = @max(0, (deadline orelse continue) - nowMs());
             ms = if (ms < 0) left else @min(ms, left);
         }
@@ -1745,6 +1810,7 @@ pub const Console = struct {
                 },
                 vtmod.SIGCHLD => {
                     for (&self.endings) |*e| _ = e.reap();
+                    self.reapCommands(dirty);
                     if (self.login_running and self.pty.poll() != null) {
                         self.loginExited();
                         dirty.* = true;
@@ -1924,9 +1990,11 @@ pub const Console = struct {
         @memset(dm.rows.items, false);
         if (!self.blanked) {
             self.drawStatusBar(buf);
+            self.drawClockOverlay(buf);
             self.drawScrollbar(buf);
             self.drawNotice(buf);
             if (self.help_open) self.drawHelp(buf);
+            self.drawPopup(buf);
             if (self.bell_until != null) self.drawBellFrame(buf);
         }
         if (self.pointer_visible and !self.blanked) render.drawPointer(buf, @intCast(@max(0, self.pointer_x)), @intCast(@max(0, self.pointer_y)));
@@ -2123,7 +2191,18 @@ pub const Console = struct {
             };
             return;
         };
+        // The box about a failed command closes on Esc or Enter; other keys are typed as ever, since
+        // it can appear while something is being written.
+        if (self.popup != null and ev.action == .press and (code == 1 or code == 28 or code == 96)) return self.closePopup(dirty);
         const bound = self.settings.binds.match(code, ev.unshifted, ev.ctrl, ev.shift, ev.alt, ev.super);
+        // A command's key comes before the console's own: whoever set it meant it.
+        if (!self.help_open and !self.copy_mode) if (self.settings.commands.match(code, ev.unshifted, ev.ctrl, ev.shift, ev.alt, ev.super)) |command| {
+            if (ev.action == .press) {
+                self.runCommand(command);
+                dirty.* = true;
+            }
+            return;
+        };
         // These two work over the help box and in copy mode.
         if (ev.action == .press and bound == .screenshot and self.have_display) {
             self.takeScreenshot();
@@ -2646,6 +2725,7 @@ pub const Console = struct {
         const cursor = self.cursorToDraw();
         self.paintGrid(buf, cursor, null);
         self.drawStatusBar(buf);
+        self.drawClockOverlay(buf);
         self.drawScrollbar(buf);
     }
 
@@ -2838,6 +2918,7 @@ pub const Console = struct {
         self.state.update(self.allocator, &self.term) catch return;
         self.paintScene(&buf);
         if (self.help_open) self.drawHelp(&buf);
+        self.drawPopup(&buf);
         if (self.pointer_visible) render.drawPointer(&buf, @intCast(@max(0, self.pointer_x)), @intCast(@max(0, self.pointer_y)));
         self.recorder.sent = 0;
         self.record_frame_at = now;
@@ -2853,9 +2934,11 @@ pub const Console = struct {
         var text_buf: [48]u8 = undefined;
         const text = std.fmt.bufPrint(&text_buf, " {s} ", .{if (recording) "REC" else self.notice}) catch return;
         const len: u32 = @intCast(@min(text.len, self.cols));
+        // Below the corner clock when that has the top right.
+        const down: u32 = if (std.mem.eql(u8, self.settings.clock_overlay, "top-right")) self.renderer.cell_h else 0;
         const bg: u32 = if (recording) 0xC00000 else render.pack(self.state.colors.foreground);
         const fg: u32 = if (recording) 0xFFFFFF else render.pack(self.state.colors.background);
-        self.renderer.drawText(buf, self.origin_x, self.origin_y, self.cols - len, len, text, fg, bg);
+        self.renderer.drawText(buf, self.origin_x, self.origin_y + down, self.cols - len, len, text, fg, bg);
     }
 
     fn drawBellFrame(self: *Console, buf: *const drm.Buffer) void {
@@ -2891,6 +2974,7 @@ pub const Console = struct {
         const w: u32 = @min(self.cols, 2 + help_key_cols + help_gap + 33);
         var help: Help = .{};
         help.fill(&self.settings.binds, self.ffmpeg != null);
+        help.addCommands(&self.settings.commands, self.rows -| 4);
         const lines = help.lines[0..help.len];
         const h: u32 = @intCast(lines.len + 4);
         if (w < 40 or self.rows < h) return; // no room: a tiny screen shows nothing rather than a cut-off box
@@ -2933,8 +3017,96 @@ pub const Console = struct {
         }
     }
 
+    // ---- the user's commands ------------------------------------------------------------
+
+    fn runCommand(self: *Console, command: *const commands.Command) void {
+        // Only inside a login: at the prompt there is nobody to run it as, or to type it for.
+        if (!self.session_known) return self.say("log in to use commands");
+        if (command.kind == .type) {
+            if (!self.login_running) return;
+            self.send(&.{ command.text, "\r" });
+            self.term.scrollViewport(.bottom);
+            return;
+        }
+        for (&self.running) |*r| r.drain();
+        const slot = for (&self.running) |*r| {
+            if (r.idle()) break r;
+        } else for (&self.running) |*r| {
+            // Ended, but something it started still holds its output.
+            if (r.pid <= 0) {
+                r.end();
+                break r;
+            }
+        } else return self.showPopup("Command not run", command.text, "four commands are still running", "");
+        var buf: [1024]u8 = undefined;
+        const user = commands.User.lookup(self.session_uid orelse 0, &buf) orelse
+            return self.showPopup("Command not run", command.text, "your user has no passwd entry", "");
+        slot.start(command.text, &user, self.settings.term) catch
+            return self.showPopup("Command not run", command.text, "it could not be started", "");
+        log.info("started: {s}", .{command.text});
+    }
+
+    fn reapCommands(self: *Console, dirty: *bool) void {
+        for (&self.running) |*r| if (r.reap()) |wait_status| {
+            var why_buf: [64]u8 = undefined;
+            const why = commands.explain(&why_buf, wait_status);
+            log.warn("command {s}: {s}", .{ r.command(), why });
+            self.showPopup("Command failed", r.command(), why, r.lastLine());
+            dirty.* = true;
+        };
+    }
+
+    /// Logout, or the console stopping: nothing a command started outlives the session.
+    fn endCommands(self: *Console) void {
+        for (&self.running) |*r| r.end();
+        self.popup = null;
+    }
+
+    fn showPopup(self: *Console, title: []const u8, command: []const u8, why: []const u8, said: []const u8) void {
+        var p: Popup = .{};
+        p.title_len = @min(title.len, p.title.len);
+        @memcpy(p.title[0..p.title_len], title[0..p.title_len]);
+        for ([_][]const u8{ command, why, said }, &p.lines, &p.lens) |text, *line, *len| {
+            len.* = @min(text.len, line.len);
+            @memcpy(line[0..len.*], text[0..len.*]);
+        }
+        self.popup = p;
+        self.markAll();
+    }
+
+    fn closePopup(self: *Console, dirty: *bool) void {
+        self.popup = null;
+        self.markAll();
+        dirty.* = true;
+    }
+
+    fn drawPopup(self: *Console, buf: *const drm.Buffer) void {
+        const p = if (self.popup) |*p| p else return;
+        const w: u32 = @min(self.cols, 64);
+        if (w < 24 or self.rows < 9) return;
+        if (p.until == null) p.until = nowMs() + popup_ms;
+        const fg = render.pack(self.state.colors.foreground);
+        const bg = render.mix(render.pack(self.state.colors.background), fg, 40);
+        const lines = [_][]const u8{
+            p.title[0..p.title_len],
+            "",
+            p.lines[0][0..p.lens[0]],
+            p.lines[1][0..p.lens[1]],
+            p.lines[2][0..p.lens[2]],
+            "",
+            "Esc or Enter closes",
+        };
+        const col = (self.cols - w) / 2;
+        const row = (self.rows - 9) / 2;
+        self.renderer.drawPanel(buf, self.origin_x, self.origin_y, col, row, w, &lines, fg, bg);
+        const title_y = self.origin_y + (row + 1) * self.renderer.cell_h;
+        const red = pickContrast(render.pack(self.state.colors.palette[9]), fg, bg);
+        self.renderer.drawText(buf, self.origin_x, title_y, col + 1, w - 2, lines[0], red, bg);
+    }
+
     fn handleButton(self: *Console, code: u16, pressed: bool, dirty: *bool) void {
         dirty.* = true;
+        if (self.popup != null and pressed) return self.closePopup(dirty);
         if (self.help_open) {
             if (pressed) self.setHelp(false, dirty);
             return;
@@ -4071,6 +4243,76 @@ test "a rebound key does the console's work, and the old one goes to the program
     c.handleKey(42, 0, &dirty);
     try std.testing.expect(!c.help_open);
     try std.testing.expect(pty.typed(&got).len > 0);
+}
+
+test "a command's key types it or runs it, only inside a login, and a failure is shown" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    try useShiftCtrlKeymap(c);
+    defer c.keymap.deinit();
+    setTestOutput(c, 1024, 768);
+    try c.buildLayout();
+    // F5 types, and F1 (with Shift, the help key) is taken by a command.
+    c.settings.commands = commands.Table.from(.{ "f5: type echo hi", "shift+f1: run /nonexistent/thing", "", "", "", "", "", "" });
+    var pty = try TestPty.init(c);
+    defer pty.deinit();
+    var got: [64]u8 = undefined;
+    var dirty = false;
+    c.handleKey(63, 1, &dirty);
+    c.handleKey(63, 0, &dirty);
+    try std.testing.expectEqualStrings("", pty.typed(&got));
+    try std.testing.expectEqualStrings("log in to use commands", c.notice);
+
+    c.session_known = true;
+    c.session_uid = std.c.getuid();
+    c.handleKey(63, 1, &dirty);
+    c.handleKey(63, 2, &dirty); // held: typed once
+    c.handleKey(63, 0, &dirty);
+    try std.testing.expectEqualStrings("echo hi\r", pty.typed(&got));
+
+    c.handleKey(42, 1, &dirty);
+    c.handleKey(59, 1, &dirty);
+    c.handleKey(59, 0, &dirty);
+    c.handleKey(42, 0, &dirty);
+    try std.testing.expect(!c.help_open);
+    for (0..2000) |_| {
+        c.reapCommands(&dirty);
+        if (c.popup != null) break;
+        _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 5_000_000 }, null);
+    }
+    const p = c.popup orelse return error.NoPopup;
+    try std.testing.expectEqualStrings("/nonexistent/thing", p.lines[0][0..p.lens[0]]);
+    try std.testing.expectEqualStrings("not found", p.lines[1][0..p.lens[1]]);
+    try std.testing.expect(p.lens[2] > 0);
+    // Another key is typed and leaves the box up; Esc closes it and is not typed.
+    _ = pty.typed(&got);
+    c.handleKey(30, 1, &dirty);
+    c.handleKey(30, 0, &dirty);
+    try std.testing.expectEqualStrings("a", pty.typed(&got));
+    try std.testing.expect(c.popup != null);
+    c.handleKey(1, 1, &dirty);
+    try std.testing.expect(c.popup == null);
+    try std.testing.expectEqualStrings("", pty.typed(&got));
+    c.endCommands();
+}
+
+test "the corner clock is drawn without a status bar, and wakes the console to change" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 640, 384);
+    var screen = try TestScreen.init(c, 640, 384);
+    defer screen.deinit();
+    c.settings.cursor_blink = false;
+    try std.testing.expect(c.bar_y == null);
+    c.settings.clock_overlay = "off";
+    try std.testing.expect(!c.clockOverlayOn());
+    c.settings.clock_overlay = "bottom-right";
+    c.settings.clock_overlay_text = "{time}";
+    try std.testing.expectEqual(c.rows - 1, c.overlayRow());
+    c.have_display = true;
+    defer c.have_display = false;
+    try std.testing.expect(c.timeoutMs() >= 0 and c.timeoutMs() <= 60_000);
+    try std.testing.expect(c.barDue());
 }
 
 test "recording needs ffmpeg and a login, and stops at its limit" {

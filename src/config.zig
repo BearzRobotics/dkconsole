@@ -10,6 +10,7 @@ const ini = @import("tomlcfg.zig");
 const drm = @import("drm.zig");
 const terminfo = @import("terminfo.zig");
 const binds = @import("binds.zig");
+const commands = @import("commands.zig");
 
 pub const group = "console";
 
@@ -105,6 +106,18 @@ pub const keys = [_]Key{
     .{ .name = "bind-scroll-down", .kind = .list, .default = binds.defaults[8] },
     .{ .name = "bind-scroll-top", .kind = .list, .default = binds.defaults[9] },
     .{ .name = "bind-scroll-bottom", .kind = .list, .default = binds.defaults[10] },
+    // Keys that run or type a command (commands.zig): "ctrl+alt+b: run ~/bin/backup.sh".
+    .{ .name = "command-1", .kind = .string, .default = "" },
+    .{ .name = "command-2", .kind = .string, .default = "" },
+    .{ .name = "command-3", .kind = .string, .default = "" },
+    .{ .name = "command-4", .kind = .string, .default = "" },
+    .{ .name = "command-5", .kind = .string, .default = "" },
+    .{ .name = "command-6", .kind = .string, .default = "" },
+    .{ .name = "command-7", .kind = .string, .default = "" },
+    .{ .name = "command-8", .kind = .string, .default = "" },
+    // A clock in a corner of the screen, with or without the status bar.
+    .{ .name = "clock-overlay", .kind = .string, .default = "off", .choices = &.{ "off", "top-left", "top-right", "bottom-left", "bottom-right" } },
+    .{ .name = "clock-overlay-text", .kind = .string, .default = "{date}  {time}" },
     // Settings a user may not change in their own file, separated by commas (see `user_keys`).
     .{ .name = "locked", .kind = .list, .default = "" },
     .{ .name = "image-memory", .kind = .int, .default = "256", .min = 0, .max = 4096 },
@@ -148,13 +161,14 @@ pub fn check(key: *const Key, value: []const u8) ?[]const u8 {
             if (std.mem.eql(u8, key.name, "fallback") and (value.len == 0 or value[0] != '/')) return "must be a command starting with an absolute path";
             if (std.mem.eql(u8, key.name, "login-program") and value.len > 0 and value[0] != '/') return "must be an absolute path";
             if (std.mem.eql(u8, key.name, "term") and !terminfo.validName(value)) return "expected a terminal name such as xterm-256color or linux";
-            if ((std.mem.eql(u8, key.name, "status-left") or std.mem.eql(u8, key.name, "status-right")) and value.len > 200) return "too long (200 bytes at most)";
+            if ((std.mem.eql(u8, key.name, "status-left") or std.mem.eql(u8, key.name, "status-right") or std.mem.eql(u8, key.name, "clock-overlay-text")) and value.len > 200) return "too long (200 bytes at most)";
             if (std.mem.eql(u8, key.name, "locked")) {
                 var it = std.mem.tokenizeAny(u8, value, ", ");
                 while (it.next()) |name| if (find(name) == null) return "expected setting names separated by commas";
             }
             if ((std.mem.eql(u8, key.name, "screenshot-dir") or std.mem.eql(u8, key.name, "record-dir")) and (value.len > 200 or (value.len > 0 and value[0] != '/' and !(value[0] == '~' and (value.len == 1 or value[1] == '/'))))) return "expected an absolute directory path, or one starting with ~/ (empty: your Pictures or Videos folder, or your home)";
             if (std.mem.startsWith(u8, key.name, "bind-")) return binds.why(value);
+            if (std.mem.startsWith(u8, key.name, "command-")) return commands.why(value);
             if (isColorKey(key.name) and value.len > 0 and parseColor(value) == null) return "expected a colour as #rrggbb";
             if (std.mem.eql(u8, key.name, "palette")) {
                 var n: usize = 0;
@@ -215,9 +229,9 @@ pub const Layers = struct {
     defaults: ?*const ini.Document = null,
 };
 
-/// What a user may set in their own file: how the console looks and feels. Nothing that starts a
-/// program, reads a file or reaches the hardware for root (login-program, fonts, issue-file, mode,
-/// display, screenshot-dir, osc52, image-memory, term).
+/// What a user may set in their own file: how the console looks and feels, and their own keys.
+/// Nothing is done with more than the user's rights: their commands run as them, and their files
+/// are read as them. Not login-program, fallback, issue-file, term or image-memory.
 pub const user_keys = [_][]const u8{
     "status-bar",    "status-left",        "status-right",      "clock-24h",
     "clock-seconds", "date-format",        "status-foreground", "status-background",
@@ -228,8 +242,8 @@ pub const user_keys = [_][]const u8{
     "blank-timeout", "key-repeat-delay",   "key-repeat-rate",   "mouse",
     "font",          "fallback-fonts",     "mode",              "display",
     "osc52",         "screenshot-dir",     "background-image",  "background-opacity",
-    "record-dir",    "record-max-minutes",
-} ++ binds.setting_names;
+    "record-dir",    "record-max-minutes", "clock-overlay",     "clock-overlay-text",
+} ++ binds.setting_names ++ commands.setting_names;
 
 /// A path as a shell writes it (`My\ File.jpg`, or in quotes) made plain, in `buf`.
 pub fn unshell(buf: []u8, text: []const u8) []const u8 {
@@ -372,6 +386,9 @@ pub const Settings = struct {
     visual_bell: bool,
     log_level: []const u8,
     binds: binds.Table,
+    commands: commands.Table,
+    clock_overlay: []const u8,
+    clock_overlay_text: []const u8,
 
     pub fn resolve(layers: Layers, vt: u32) Settings {
         const L = struct {
@@ -385,8 +402,13 @@ pub const Settings = struct {
         const shared = sharedOptions(L.get(layers, vt, "color-scheme"), L.get(layers, vt, "cursor-style"), L.int(layers, vt, "scrollback-lines"), ini.parseBool(L.get(layers, vt, "osc52")) orelse false);
         var bound: [binds.setting_names.len][]const u8 = undefined;
         for (&bound, binds.setting_names) |*b, name| b.* = L.get(layers, vt, name);
+        var lines: [commands.count][]const u8 = undefined;
+        for (&lines, commands.setting_names) |*l, name| l.* = L.get(layers, vt, name);
         return .{
             .binds = binds.Table.from(bound),
+            .commands = commands.Table.from(lines),
+            .clock_overlay = L.get(layers, vt, "clock-overlay"),
+            .clock_overlay_text = L.get(layers, vt, "clock-overlay-text"),
             .font = L.get(layers, vt, "font"),
             .font_from_user = lookup(layers, vt, find("font").?).source == .user,
             .fallback_from_user = lookup(layers, vt, find("fallback-fonts").?).source == .user,

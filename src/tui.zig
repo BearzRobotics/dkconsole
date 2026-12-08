@@ -196,6 +196,7 @@ pub const App = struct {
             .{ "issue-file", .file },
         };
         inline for (table) |entry| if (std.mem.eql(u8, name, entry[0])) return entry[1];
+        if (std.mem.startsWith(u8, name, "command-")) return .program;
         return null;
     }
 
@@ -222,6 +223,12 @@ pub const App = struct {
             var words = std.mem.tokenizeAny(u8, value, " \t");
             return words.next() orelse "";
         }
+        if (std.mem.startsWith(u8, name, "command-")) {
+            const command = (@import("commands.zig").parse(value) catch null) orelse return "";
+            const text = command.text;
+            if (text[0] == '\'') return text[1 .. std.mem.indexOfScalarPos(u8, text, 1, '\'') orelse text.len];
+            return text[0 .. std.mem.indexOfAny(u8, text, " \t") orelse text.len];
+        }
         return value;
     }
 
@@ -240,6 +247,8 @@ pub const App = struct {
         // A file's value names it in the folder to show.
         if (kind != .folder) {
             value = namedIn(key.name, value);
+            // A command's program may be written from the home, inside the value.
+            if (std.mem.startsWith(u8, value, "~/")) value = std.fmt.bufPrint(&full, "{s}{s}", .{ home, value[1..] }) catch "";
             value = if (std.mem.lastIndexOfScalar(u8, value, '/')) |i| value[0..@max(i, 1)] else "";
         }
         self.picker_kind = kind;
@@ -251,6 +260,16 @@ pub const App = struct {
                 else => &.{},
             };
             value = home;
+            var scripts: [std.fs.max_path_bytes]u8 = undefined;
+            // Your own commands are more likely your own scripts than the system's programs.
+            if (std.mem.startsWith(u8, key.name, "command-")) {
+                const bin = std.fmt.bufPrint(&scripts, "{s}/bin", .{home}) catch home;
+                if (isDirectory(bin)) value = bin;
+                self.message_len = 0;
+                self.showDirectory(value);
+                self.picker_open = true;
+                return;
+            }
             for (usual) |dir| if (isDirectory(dir)) {
                 value = dir;
                 break;
@@ -384,6 +403,7 @@ pub const App = struct {
             return null;
         }
         const old = self.current(key).text;
+        if (std.mem.startsWith(u8, key.name, "command-")) return commandValue(out, old, key.name["command-".len..], chosen);
         if (list) {
             var it = std.mem.tokenizeAny(u8, old, ", ");
             var there = false;
@@ -1009,7 +1029,39 @@ pub const App = struct {
 };
 
 /// What the list shows for a setting left empty, where that says more than "(empty)".
+/// A command setting with the program just browsed to: its key and arguments are kept. An empty
+/// one gets Ctrl+Alt and its number, to be changed with Enter.
+fn commandValue(out: []u8, old: []const u8, number: []const u8, chosen: []const u8) ?[]const u8 {
+    var quoted_buf: [std.fs.max_path_bytes + 2]u8 = undefined;
+    // The shell would split or expand a name like this.
+    const plain = std.mem.indexOfAny(u8, chosen, " \t'\"\\$`&|;<>()*?[]#!{}") == null;
+    const path = if (plain) chosen else quoted: {
+        if (std.mem.indexOfScalar(u8, chosen, '\'') != null) return null;
+        break :quoted std.fmt.bufPrint(&quoted_buf, "'{s}'", .{chosen}) catch return null;
+    };
+    const parsed = (@import("commands.zig").parse(old) catch null) orelse
+        return std.fmt.bufPrint(out, "ctrl+alt+{s}: run {s}", .{ number, path }) catch null;
+    const text = parsed.text;
+    const end = if (text[0] == '\'')
+        (if (std.mem.indexOfScalarPos(u8, text, 1, '\'')) |i| i + 1 else text.len)
+    else
+        std.mem.indexOfAny(u8, text, " \t") orelse text.len;
+    const key = std.mem.trim(u8, old[0..std.mem.indexOfScalar(u8, old, ':').?], " \t");
+    return std.fmt.bufPrint(out, "{s}: {s} {s}{s}", .{ key, @tagName(parsed.kind), path, text[end..] }) catch null;
+}
+
+test "browsing for a command keeps its key and arguments" {
+    var out: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("ctrl+alt+3: run /bin/x", commandValue(&out, "", "3", "/bin/x").?);
+    try std.testing.expectEqualStrings("f5: type /bin/new -a b", commandValue(&out, "f5: type old -a b", "1", "/bin/new").?);
+    try std.testing.expectEqualStrings("f5: run '/a b/c' -v", commandValue(&out, "f5: run '/old one' -v", "1", "/a b/c").?);
+    try std.testing.expect(commandValue(&out, "", "1", "/it's here") == null);
+    try std.testing.expectEqualStrings("~/bin/x", App.namedIn("command-1", "f5: run ~/bin/x -a"));
+    try std.testing.expectEqualStrings("/a b/c", App.namedIn("command-1", "f5: run '/a b/c' -v"));
+}
+
 fn emptyMeans(name: []const u8) []const u8 {
+    if (std.mem.startsWith(u8, name, "command-")) return "(not used)";
     if (std.mem.eql(u8, name, "screenshot-dir")) return "(~/Pictures, or home)";
     if (std.mem.eql(u8, name, "record-dir")) return "(~/Videos, or home)";
     return "(empty)";
