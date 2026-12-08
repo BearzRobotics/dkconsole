@@ -46,4 +46,14 @@ test "a program draws a terminal into its own memory with the console's renderer
         for (memory[y * pitch + width * 4 .. (y + 1) * pitch]) |byte| try std.testing.expectEqual(@as(u8, 0), byte);
     }
     try std.testing.expect(lit > 0);
+
+    // The status bar, placed and drawn as the console does it.
+    const placed = ui.view.layout(640, 200, renderer.cell_w, renderer.cell_h, &settings);
+    try std.testing.expect(placed.bar_y != null);
+    const screen = try a.alignedAlloc(u8, .@"4", 640 * 200 * 4);
+    defer a.free(screen);
+    @memset(screen, 0);
+    const whole: ui.canvas.Canvas = .{ .pitch = 640 * 4, .width = 640, .height = 200, .pixels = screen };
+    ui.view.drawStatusBar(.{ .renderer = &renderer, .settings = &settings, .colors = &state.colors, .layout = placed }, &whole);
+    try std.testing.expectEqual(text, whole.row(placed.bar_y.?)[0]);
 }

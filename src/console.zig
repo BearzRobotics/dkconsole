@@ -29,6 +29,7 @@ const binds = @import("binds.zig");
 const commands = @import("commands.zig");
 const record = @import("record.zig");
 const status = @import("status.zig");
+const view = @import("view.zig");
 const vtmod = @import("vt.zig");
 
 const log = std.log.scoped(.console);
@@ -95,8 +96,8 @@ const render_hold_ms = 1000;
 const hangup_wait_ms = 100;
 
 /// A main font must leave at least this many cells on the screen.
-const min_cols = 20;
-const min_rows = 5;
+const min_cols = view.min_cols;
+const min_rows = view.min_rows;
 
 /// The terminal's PNG hook: programs such as icat send the file as it is. The picture is decoded in a
 /// child process (see imgdecode.zig), so a damaged one cannot end the console.
@@ -280,19 +281,7 @@ fn pickContrast(tint: u32, plain: u32, bg: u32) u32 {
     return if (contrastRatio(tint, bg) >= 4.5) tint else plain;
 }
 
-/// What the status bar's `{help}` says: how to open the key help, if any key does.
-fn helpHint(out: []u8, table: *const binds.Table) []const u8 {
-    var w: std.Io.Writer = .fixed(out);
-    for (table.combos(.help), 0..) |_, i| {
-        var one = table.*;
-        one.lists[@backingInt(binds.Action.help)].combos[0] = table.combos(.help)[i];
-        one.lists[@backingInt(binds.Action.help)].len = 1;
-        var piece: [32]u8 = undefined;
-        w.print("{s}{s}", .{ if (i == 0) "" else " or ", one.describe(&piece, &.{.help}) }) catch break;
-    }
-    if (w.end > 0) w.writeAll(": help") catch {};
-    return w.buffered();
-}
+const helpHint = view.helpHint;
 
 /// Shift, Ctrl, Alt, AltGr and Meta, which do not close the help box on their own.
 fn isModifierKey(code: u16) bool {
@@ -530,9 +519,8 @@ pub const Console = struct {
     /// Pictures were drawn last time, so the rows under them must be drawn again when they go.
     images_shown: bool = false,
     /// The picture behind the text, and what it was made from (see `updateBackdrop`).
-    backdrop: []u32 = &.{},
+    backdrop: view.Backdrop = .{},
     backdrop_made: u64 = 0,
-    backdrop_color: u32 = 0,
     /// The pointer was over a margin, which only a full redraw repaints.
     pointer_in_margin: bool = false,
     image_gen: u64 = 0,
@@ -1055,25 +1043,12 @@ pub const Console = struct {
             if (face.cell_h != self.renderer.cell_h) face.resize(self.renderer.cell_h);
         };
 
-        // Padding is space kept clear around the text; the grid is centred in what is left, and
-        // `max-columns` and `max-rows` cap it (0: as large as fits).
-        const pad = @min(self.settings.padding, (self.out.width() -| self.renderer.cell_w * min_cols) / 2, (self.out.height() -| self.renderer.cell_h * (min_rows + 1)) / 2);
-        const cols = (self.out.width() - 2 * pad) / self.renderer.cell_w;
-        const total_rows: u32 = @max(1, @min((self.out.height() - 2 * pad) / self.renderer.cell_h, 1000));
-        // The status bar takes one row from the terminal; a screen too small to spare one has none.
-        const bar_rows: u32 = if (self.barMode() != .off and total_rows > min_rows) 1 else 0;
-        var term_rows = total_rows - bar_rows;
-        if (self.settings.max_rows > 0) term_rows = @min(term_rows, @max(self.settings.max_rows, min_rows));
-        var grid_cols = @max(2, @min(cols, 1000));
-        if (self.settings.max_columns > 0) grid_cols = @min(grid_cols, @max(self.settings.max_columns, min_cols));
-        self.cols = @intCast(grid_cols);
-        self.rows = @intCast(term_rows);
-        self.origin_x = (self.out.width() - @as(u32, self.cols) * self.renderer.cell_w) / 2;
-        const block_h = (term_rows + bar_rows) * self.renderer.cell_h;
-        const base_y = (self.out.height() - block_h) / 2;
-        const top = self.barMode() == .top;
-        self.origin_y = base_y + if (bar_rows == 1 and top) self.renderer.cell_h else 0;
-        self.bar_y = if (bar_rows == 0) null else if (top) base_y else base_y + @as(u32, self.rows) * self.renderer.cell_h;
+        const placed = view.layout(self.out.width(), self.out.height(), self.renderer.cell_w, self.renderer.cell_h, &self.settings);
+        self.cols = placed.cols;
+        self.rows = placed.rows;
+        self.origin_x = placed.origin_x;
+        self.origin_y = placed.origin_y;
+        self.bar_y = placed.bar_y;
         log.info("layout: {s} font, cell {d}x{d}, {d} columns x {d} rows, margin {d},{d}", .{
             if (main_face) "TrueType" else "PSF", self.renderer.cell_w, self.renderer.cell_h,
             self.cols,                            self.rows,            self.origin_x,
@@ -1081,117 +1056,57 @@ pub const Console = struct {
         });
     }
 
-    const BarMode = enum { off, top, bottom };
-
-    fn barMode(self: *const Console) BarMode {
-        return std.meta.stringToEnum(BarMode, self.settings.status_bar) orelse .off;
-    }
-
-    fn statusStyle(self: *const Console) status.Style {
+    /// This frame as view.zig draws it.
+    fn frame(self: *const Console) view.Frame {
         return .{
-            .clock_24h = self.settings.clock_24h,
-            .seconds = self.settings.clock_seconds,
-            .date = status.DateFormat.parse(self.settings.date_format),
+            .renderer = &self.renderer,
+            .settings = &self.settings,
+            .colors = &self.state.colors,
+            .layout = .{ .cols = self.cols, .rows = self.rows, .origin_x = self.origin_x, .origin_y = self.origin_y, .bar_y = self.bar_y },
+            .vt_num = self.vt_num,
         };
     }
 
-    /// How often the bar's clock changes, in milliseconds.
     fn barTickMs(self: *const Console) i64 {
-        return if (self.settings.clock_seconds) 1000 else 60_000;
+        return view.tickMs(&self.settings);
     }
 
     fn clockOverlayOn(self: *const Console) bool {
-        return !std.mem.eql(u8, self.settings.clock_overlay, "off");
+        return view.clockOn(&self.settings);
     }
 
-    /// The row of the grid the corner clock is on.
     fn overlayRow(self: *const Console) u16 {
-        return if (std.mem.startsWith(u8, self.settings.clock_overlay, "bottom")) self.rows -| 1 else 0;
+        return view.clockRow(&self.settings, self.rows);
     }
 
-    /// The clock in a corner, over whatever text is there.
     fn drawClockOverlay(self: *Console, buf: *const drm.Buffer) void {
-        if (!self.clockOverlayOn()) return;
-        var host: [65]u8 = undefined;
-        var fields = status.now(&host, self.vt_num, self.statusStyle());
-        var hint_buf: [96]u8 = undefined;
-        fields.help = helpHint(&hint_buf, &self.settings.binds);
-        var out: [256]u8 = undefined;
-        var padded: [260]u8 = undefined;
-        const text = std.fmt.bufPrint(&padded, " {s} ", .{status.expand(&out, self.settings.clock_overlay_text, fields)}) catch return;
-        const chars = std.unicode.utf8CountCodepoints(text) catch text.len;
-        const len: u32 = @intCast(@min(chars, self.cols));
-        const col: u32 = if (std.mem.endsWith(u8, self.settings.clock_overlay, "right")) self.cols - len else 0;
-        const fg = if (config.parseColor(self.settings.status_foreground)) |c| @as(u32, c) else render.pack(self.state.colors.background);
-        const bg = if (config.parseColor(self.settings.status_background)) |c| @as(u32, c) else render.pack(self.state.colors.foreground);
-        const y = self.origin_y + @as(u32, self.overlayRow()) * self.renderer.cell_h;
-        self.renderer.drawText(buf, self.origin_x, y, col, len, text, fg, bg);
+        view.drawClock(self.frame(), buf);
     }
 
-    /// Draws the status bar into `buf`.
     fn drawStatusBar(self: *Console, buf: *const drm.Buffer) void {
-        const y = self.bar_y orelse return;
-        var host: [65]u8 = undefined;
-        var fields = status.now(&host, self.vt_num, self.statusStyle());
-        var hint_buf: [96]u8 = undefined;
-        fields.help = helpHint(&hint_buf, &self.settings.binds);
-        var left_buf: [256]u8 = undefined;
-        var right_buf: [256]u8 = undefined;
-        const left = status.expand(&left_buf, self.settings.status_left, fields);
-        const right = status.expand(&right_buf, self.settings.status_right, fields);
-        // The terminal's colours, swapped, unless the settings say otherwise: the bar reads as a title line.
-        const fg = if (config.parseColor(self.settings.status_foreground)) |c| @as(u32, c) else render.pack(self.state.colors.background);
-        const bg = if (config.parseColor(self.settings.status_background)) |c| @as(u32, c) else render.pack(self.state.colors.foreground);
-        self.renderer.drawBar(buf, self.origin_x, y, self.cols, left, right, fg, bg);
+        view.drawStatusBar(self.frame(), buf);
     }
 
-    const ScrollbarMode = enum { off, auto, always };
-
-    /// The scroll bar's position in the history, or null while it is not shown: off, the
-    /// history fits the screen, or (auto) the screen is already at the bottom.
-    fn scrollbarState(self: *Console) ?@TypeOf(self.term.screens.active.pages.scrollbar()) {
-        const mode = std.meta.stringToEnum(ScrollbarMode, self.settings.scrollbar) orelse .auto;
-        if (mode == .off or !self.have_display) return null;
+    /// Where the screen is in the history, or null while the scroll bar is not shown.
+    fn scrollbarState(self: *Console) ?view.History {
+        if (!self.have_display) return null;
         const sb = self.term.screens.active.pages.scrollbar();
-        if (sb.total <= sb.len) return null;
-        if (mode == .auto and sb.offset + sb.len >= sb.total) return null;
-        return sb;
-    }
-
-    /// The pixel column just past the last cell of the grid.
-    fn gridRight(self: *const Console) u32 {
-        return self.origin_x + @as(u32, self.cols) * self.renderer.cell_w;
-    }
-
-    /// Width of the strip, and so of the place where a click counts as on it.
-    fn scrollbarWidth(self: *const Console) u32 {
-        return @max(4, self.renderer.cell_w / 2);
+        const at: view.History = .{ .total = sb.total, .offset = sb.offset, .len = sb.len };
+        return if (view.scrollbarShown(&self.settings, at)) at else null;
     }
 
     fn drawScrollbar(self: *Console, buf: *const drm.Buffer) void {
-        const sb = self.scrollbarState() orelse return;
-        const h = @as(u32, self.rows) * self.renderer.cell_h;
-        const thumb = render.thumbFor(sb.total, sb.offset, sb.len, h) orelse return;
-        const w = self.scrollbarWidth();
-        const bg = render.pack(self.state.colors.background);
-        const fg = render.pack(self.state.colors.foreground);
-        render.drawScrollbar(buf, self.gridRight() -| w, self.origin_y, w, h, thumb, render.mix(bg, fg, 70), render.mix(bg, fg, 210));
+        view.drawScrollbar(self.frame(), buf, self.scrollbarState() orelse return);
     }
 
-    /// Whether (x, y) is on the scroll bar, which takes a wider strip to click on than it shows.
     fn onScrollbar(self: *Console, x: i32, y: i32) bool {
-        if (self.scrollbarState() == null) return false;
-        const grid_top: i32 = @intCast(self.origin_y);
-        const grid_h: i32 = @intCast(@as(u32, self.rows) * self.renderer.cell_h);
-        return x >= @as(i32, @intCast(self.gridRight())) - @as(i32, @intCast(self.scrollbarWidth() * 2)) and y >= grid_top and y < grid_top + grid_h;
+        return self.scrollbarState() != null and view.onScrollbar(self.frame(), x, y);
     }
 
     /// Show the part of the history the pointer's height on the scroll bar stands for.
     fn dragScrollbar(self: *Console) void {
-        const sb = self.scrollbarState() orelse return;
-        const h = @as(u32, self.rows) * self.renderer.cell_h;
-        const y: u32 = @intCast(@max(0, self.pointer_y - @as(i32, @intCast(self.origin_y))));
-        self.term.scrollViewport(.{ .row = render.rowAt(sb.total, sb.len, y, h) });
+        const at = self.scrollbarState() orelse return;
+        self.term.scrollViewport(.{ .row = view.scrollbarLine(self.frame(), self.pointer_y, at) });
     }
 
     /// The minute changed since the bar was drawn: draw it again.
@@ -2597,16 +2512,15 @@ pub const Console = struct {
         self.dropBackdrop();
         self.backdrop_made = made;
         if (made == 0) return;
-        self.backdrop_color = color;
         const began = nowMs();
-        self.makeBackdrop(path, w, h) catch |e| {
+        self.makeBackdrop(path, w, h, color) catch |e| {
             log.warn("background-image {s}: not used ({s})", .{ path, @errorName(e) });
             return;
         };
         log.info("background-image {s}: ready after {d} ms", .{ path, nowMs() - began });
     }
 
-    fn makeBackdrop(self: *Console, path: []const u8, w: u32, h: u32) !void {
+    fn makeBackdrop(self: *Console, path: []const u8, w: u32, h: u32, color: u32) !void {
         const a = self.allocator;
         var uid: u32 = 0;
         var gid: u32 = 0;
@@ -2629,22 +2543,18 @@ pub const Console = struct {
         defer a.free(bytes);
         const img = try imgdecode.decodeConfigured(a, bytes);
         defer img.deinit(a);
-        self.backdrop = try a.alloc(u32, @as(usize, w) * h);
-        render.coverBackdrop(self.backdrop, w, h, img.rgba, img.width, img.height, self.backdrop_color, self.settings.background_opacity);
+        try self.backdrop.make(a, w, h, img.rgba, img.width, img.height, color, self.settings.background_opacity);
     }
 
     fn dropBackdrop(self: *Console) void {
-        self.allocator.free(self.backdrop);
-        self.backdrop = &.{};
+        self.backdrop.drop(self.allocator);
         self.renderer.backdrop = null;
     }
 
-    /// Whether this frame has the picture behind it. A program that changes the background colour
-    /// gets the plain colour it asked for.
+    /// Puts the picture behind this frame, if it is to have it.
     fn useBackdrop(self: *Console, buf: *const drm.Buffer) void {
         self.updateBackdrop();
-        const fits = self.backdrop.len == @as(usize, buf.width) * buf.height and render.pack(self.state.colors.background) == self.backdrop_color;
-        self.renderer.backdrop = if (fits) self.backdrop else null;
+        self.renderer.backdrop = self.backdrop.behind(buf, render.pack(self.state.colors.background));
     }
 
     /// The cells and the pictures, for the whole grid or one row of it. A picture with a negative

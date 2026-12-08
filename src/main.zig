@@ -66,6 +66,7 @@ test {
     // module (see build.zig).
     _ = @import("binds.zig");
         _ = @import("canvas.zig");
+        _ = @import("view.zig");
         _ = @import("commands.zig");
     _ = @import("config.zig");
     _ = @import("terminfo.zig");

@@ -14,6 +14,7 @@
 //! Not yet a stable interface.
 
 pub const canvas = @import("canvas.zig");
+pub const view = @import("view.zig");
 pub const render = @import("render.zig");
 pub const psf = @import("psf.zig");
 pub const ttf = @import("ttf.zig");
