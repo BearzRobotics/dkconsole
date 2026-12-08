@@ -12,6 +12,7 @@ const std = @import("std");
 
 extern fn access(path: [*:0]const u8, mode: c_int) c_int;
 const config = @import("config.zig");
+const commands = @import("commands.zig");
 const configtool = @import("configtool.zig");
 const help = @import("settings_help.zig");
 const ini = @import("tomlcfg.zig");
@@ -94,6 +95,9 @@ pub const App = struct {
     group: usize = 0,
     row: usize = 0,
     editing: bool = false,
+    /// The key of the command being edited, to take away if it moves to another.
+    command_key: [64]u8 = undefined,
+    command_key_len: usize = 0,
     buf: [4096]u8 = undefined,
     len: usize = 0,
     /// Where the cursor is in `buf` while editing.
@@ -196,7 +200,6 @@ pub const App = struct {
             .{ "issue-file", .file },
         };
         inline for (table) |entry| if (std.mem.eql(u8, name, entry[0])) return entry[1];
-        if (std.mem.startsWith(u8, name, "command-")) return .program;
         return null;
     }
 
@@ -223,8 +226,8 @@ pub const App = struct {
             var words = std.mem.tokenizeAny(u8, value, " \t");
             return words.next() orelse "";
         }
-        if (std.mem.startsWith(u8, name, "command-")) {
-            const command = (@import("commands.zig").parse(value) catch null) orelse return "";
+        if (std.mem.eql(u8, name, commands.group)) {
+            const command = (commands.parse(value) catch null) orelse return "";
             const text = command.text;
             if (text[0] == '\'') return text[1 .. std.mem.indexOfScalarPos(u8, text, 1, '\'') orelse text.len];
             return text[0 .. std.mem.indexOfAny(u8, text, " \t") orelse text.len];
@@ -260,16 +263,6 @@ pub const App = struct {
                 else => &.{},
             };
             value = home;
-            var scripts: [std.fs.max_path_bytes]u8 = undefined;
-            // Your own commands are more likely your own scripts than the system's programs.
-            if (std.mem.startsWith(u8, key.name, "command-")) {
-                const bin = std.fmt.bufPrint(&scripts, "{s}/bin", .{home}) catch home;
-                if (isDirectory(bin)) value = bin;
-                self.message_len = 0;
-                self.showDirectory(value);
-                self.picker_open = true;
-                return;
-            }
             for (usual) |dir| if (isDirectory(dir)) {
                 value = dir;
                 break;
@@ -278,6 +271,221 @@ pub const App = struct {
         self.message_len = 0;
         self.showDirectory(value);
         self.picker_open = true;
+    }
+
+    // ---- the commands ----------------------------------------------------------
+
+    const commands_group = for (help.groups, 0..) |g, i| {
+        if (std.mem.eql(u8, g, "Commands")) break i;
+    } else unreachable;
+
+    fn inCommands(self: *const App) bool {
+        return self.group == commands_group;
+    }
+
+    /// One row of the Commands list.
+    const Row = struct {
+        key: []const u8,
+        value: []const u8,
+        /// The system's, seen from the user's menu.
+        system: bool,
+    };
+
+    /// The file's own commands, then (in the user's menu) the system's that they do not replace.
+    /// Null: the row that adds one.
+    fn commandRow(self: *const App, index: usize) ?Row {
+        const own: *const ini.Document = if (self.mine) |*m| m else &self.etc;
+        var n: usize = 0;
+        for (own.keyNames(commands.group)) |key| {
+            if (n == index) return .{ .key = key, .value = own.get(commands.group, key) orelse "", .system = false };
+            n += 1;
+        }
+        if (self.mine != null) next: for (self.etc.keyNames(commands.group)) |key| {
+            for (own.keyNames(commands.group)) |mine| if (commands.sameKey(mine, key)) continue :next;
+            if (n == index) return .{ .key = key, .value = self.etc.get(commands.group, key) orelse "", .system = true };
+            n += 1;
+        };
+        return null;
+    }
+
+    fn commandCount(self: *const App) usize {
+        var n: usize = 0;
+        while (self.commandRow(n) != null) n += 1;
+        return n + 1;
+    }
+
+    fn commandsRefused(self: *App) bool {
+        if (!self.user or !config.isLocked(&self.etc, commands.group)) return false;
+        self.say(true, "the administrator has locked commands", .{});
+        return true;
+    }
+
+    /// The selected command as `KEY: run COMMAND`; empty on the row that adds one.
+    fn commandLine(self: *const App, out: []u8) []const u8 {
+        const row = self.commandRow(self.row) orelse return "";
+        return std.fmt.bufPrint(out, "{s}: {s}", .{ row.key, row.value }) catch "";
+    }
+
+    fn editLine(self: *App, line: []const u8, cursor: usize) void {
+        self.len = @min(line.len, self.buf.len);
+        @memcpy(self.buf[0..self.len], line[0..self.len]);
+        self.at = @min(cursor, self.len);
+        self.editing = true;
+        self.message_len = 0;
+    }
+
+    /// Remembers which of the file's own commands is being replaced.
+    fn noteCommandKey(self: *App) void {
+        self.command_key_len = 0;
+        const row = self.commandRow(self.row) orelse return;
+        if (row.system or row.key.len > self.command_key.len) return;
+        @memcpy(self.command_key[0..row.key.len], row.key);
+        self.command_key_len = row.key.len;
+    }
+
+    fn editCommand(self: *App) void {
+        if (self.commandsRefused()) return;
+        self.noteCommandKey();
+        var line: [600]u8 = undefined;
+        const text = self.commandLine(&line);
+        // A new one: the cursor is where the key goes.
+        if (text.len == 0) self.editLine(": run ", 0) else self.editLine(text, text.len);
+    }
+
+    fn writeCommand(self: *App, old: ?[]const u8, new: ?commands.Line) bool {
+        self.say(false, "Saving ...", .{});
+        if (self.redraw) |f| f(self);
+        var problem: configtool.Problem = .{};
+        if (!configtool.changeCommand(self.allocator, self.path(), self.user, old, new, &problem)) {
+            self.say(true, "{s}", .{problem.text()});
+            return false;
+        }
+        self.reload();
+        self.saved = true;
+        self.row = @min(self.row, self.commandCount() - 1);
+        self.say(false, "Saved   (consoles read it again by themselves)", .{});
+        return true;
+    }
+
+    /// Takes the line typed. What cannot be saved stays to be corrected.
+    fn saveCommand(self: *App) void {
+        var kept: [4096]u8 = undefined;
+        @memcpy(kept[0..self.len], self.buf[0..self.len]);
+        const text = std.mem.trim(u8, kept[0..self.len], " \t");
+        const old: ?[]const u8 = if (self.command_key_len > 0) self.command_key[0..self.command_key_len] else null;
+        self.editing = false;
+        // Emptied: the command goes.
+        if (text.len == 0 or std.mem.eql(u8, text, ": run")) {
+            if (old) |key| _ = self.writeCommand(key, null);
+            return;
+        }
+        const line = commands.split(text) catch |e| return self.keepEditing(commands.explainRefusal(e));
+        _ = commands.parseEntry(line.key, line.value) catch |e| return self.keepEditing(commands.explainRefusal(e));
+        const own: *const ini.Document = if (self.mine) |*m| m else &self.etc;
+        for (own.keyNames(commands.group)) |other| {
+            if (commands.sameKey(other, line.key) and !(old != null and commands.sameKey(other, old.?)))
+                return self.keepEditing("that key already has a command");
+        }
+        if (!self.writeCommand(old, line)) self.editing = true;
+    }
+
+    fn keepEditing(self: *App, why: []const u8) void {
+        self.editing = true;
+        self.say(true, "{s}", .{why});
+    }
+
+    /// Takes the selected command away; one of the system's is turned off in the user's file.
+    fn deleteCommand(self: *App) void {
+        if (self.commandsRefused()) return;
+        const row = self.commandRow(self.row) orelse return;
+        var key: [64]u8 = undefined;
+        if (row.key.len > key.len) return;
+        @memcpy(key[0..row.key.len], row.key);
+        const k = key[0..row.key.len];
+        _ = if (row.system) self.writeCommand(null, .{ .key = k, .value = "none" }) else self.writeCommand(k, null);
+    }
+
+    /// Your own commands are more likely your own scripts than the system's programs.
+    fn browseCommand(self: *App) void {
+        if (self.commandsRefused()) return;
+        self.noteCommandKey();
+        const home = sys.env("HOME") orelse "/";
+        var line: [600]u8 = undefined;
+        var full: [std.fs.max_path_bytes]u8 = undefined;
+        var value = namedIn(commands.group, self.commandLine(&line));
+        if (std.mem.startsWith(u8, value, "~/")) value = std.fmt.bufPrint(&full, "{s}{s}", .{ home, value[1..] }) catch "";
+        value = if (std.mem.lastIndexOfScalar(u8, value, '/')) |i| value[0..@max(i, 1)] else "";
+        var scripts: [std.fs.max_path_bytes]u8 = undefined;
+        if (value.len == 0 or value[0] != '/' or !printable(value) or !isDirectory(value)) {
+            const bin = std.fmt.bufPrint(&scripts, "{s}/bin", .{home}) catch home;
+            value = if (isDirectory(bin)) bin else home;
+        }
+        self.picker_kind = .program;
+        self.message_len = 0;
+        self.showDirectory(value);
+        self.picker_open = true;
+    }
+
+    /// The program browsed to goes into the command; a new one still needs its key.
+    fn commandChosen(self: *App, chosen: []const u8) void {
+        var line: [600]u8 = undefined;
+        var out: [std.fs.max_path_bytes + 700]u8 = undefined;
+        const value = commandValue(&out, self.commandLine(&line), chosen) orelse return self.say(true, "a name with a quote in it cannot be used here", .{});
+        self.editLine(value, 0);
+        if (value[0] == ':') return self.say(false, "type the key in front, such as ctrl+alt+b, then Enter", .{});
+        self.saveCommand();
+    }
+
+    fn renderCommands(self: *const App, w: *std.Io.Writer, width: usize, height: usize) !void {
+        const list_h = height - 8;
+        const count = self.commandCount();
+        const top = if (self.row < list_h) 0 else self.row - list_h + 1;
+        const name_w: usize = 21;
+        var i = top;
+        while (i < count and i - top < list_h) : (i += 1) {
+            const sel = i == self.row;
+            const row = self.commandRow(i);
+            const system = row != null and row.?.system;
+            if (system) try w.writeAll("\x1b[2m");
+            if (sel) try w.writeAll("\x1b[7m");
+            try w.writeAll(if (sel) "> " else "  ");
+            if (sel and self.editing) {
+                try self.renderEdit(w, width -| 5);
+            } else if (row) |r| {
+                try oneLine(w, r.key, name_w - 1);
+                for (@min(r.key.len, name_w - 1)..name_w) |_| try w.writeByte(' ');
+                const note: []const u8 = if (system) "  (system)" else "";
+                try oneLine(w, if (std.mem.eql(u8, r.value, "none")) "(turned off)" else r.value, width -| (name_w + 3 + note.len));
+                try w.writeAll(note);
+            } else try w.writeAll("+ add a command");
+            if (sel or system) try w.writeAll("\x1b[0m");
+            try w.writeAll("\x1b[K\r\n");
+        }
+        try w.print("\x1b[{d};1H\x1b[2m", .{height - 4});
+        try wrapped(w, "A key that runs a command or types one: KEY: run COMMAND, or KEY: type TEXT. Such as ctrl+alt+b: run ~/bin/backup.sh", width - 2);
+        try w.writeAll("\x1b[0m");
+        try self.renderMessage(w, width, height);
+        const keys: [2][]const u8 = if (self.editing) .{
+            " type KEY: run COMMAND   Left/Right/Home/End: move   Enter: save   Esc: cancel",
+            " Enter: save   Esc: cancel   arrows, Home, End: move",
+        } else if (self.user) .{
+            " Up/Down: move   Left/Right: group   Enter: edit   f: browse   d: delete   S: system settings (sudo)   q: quit",
+            " Arrows: move  Enter: edit  f: browse  d: delete  S: system (sudo)  q: quit",
+        } else .{
+            " Up/Down: move   Left/Right: group   Enter: edit   f: browse   d: delete   q: quit",
+            " Arrows: move  Enter: edit  f: browse  d: delete  q: quit",
+        };
+        try w.print("\x1b[{d};1H\x1b[7m", .{height});
+        try padded(w, if (keys[0].len <= width) keys[0] else keys[1], width);
+        try w.writeAll("\x1b[0m");
+    }
+
+    fn renderMessage(self: *const App, w: *std.Io.Writer, width: usize, height: usize) !void {
+        try w.print("\x1b[{d};1H", .{height - 1});
+        if (self.message_len == 0) return;
+        if (self.message_bad) try w.writeAll("\x1b[31;1m") else try w.writeAll("\x1b[32m");
+        try w.writeAll(self.message[0..@min(self.message_len, width)]);
+        try w.writeAll("\x1b[0m");
     }
 
     /// Only names the terminal can be shown as they are: no control characters, and valid UTF-8.
@@ -384,6 +592,10 @@ pub const App = struct {
         const p = if (std.mem.eql(u8, chosen, "./")) self.browseDir() else std.fmt.bufPrint(&full, "{s}{s}{s}", .{ self.browseDir(), sep, name }) catch return;
         if (!std.mem.eql(u8, chosen, "./") and std.mem.endsWith(u8, chosen, "/")) return self.showDirectory(p);
         if (!take) return;
+        if (self.inCommands()) {
+            self.picker_open = false;
+            return self.commandChosen(p);
+        }
         var value: [2 * std.fs.max_path_bytes]u8 = undefined;
         const whole = self.chosenValue(&value, p) orelse return;
         self.picker_open = false;
@@ -403,7 +615,6 @@ pub const App = struct {
             return null;
         }
         const old = self.current(key).text;
-        if (std.mem.startsWith(u8, key.name, "command-")) return commandValue(out, old, key.name["command-".len..], chosen);
         if (list) {
             var it = std.mem.tokenizeAny(u8, old, ", ");
             var there = false;
@@ -568,6 +779,8 @@ pub const App = struct {
     }
 
     fn groupSize(self: *const App, g: usize) usize {
+        // Commands are for every console: not shown while editing one console's settings.
+        if (g == commands_group) return if (self.vt == 0) self.commandCount() else 0;
         var n: usize = 0;
         for (&help.table) |*i| if (std.mem.eql(u8, i.group, help.groups[g]) and self.isShown(i)) {
             n += 1;
@@ -629,6 +842,7 @@ pub const App = struct {
     /// Puts the menu on the setting called `name` (for tests).
     fn selectName(self: *App, name: []const u8) void {
         for (help.groups, 0..) |_, g| {
+            if (g == commands_group) continue;
             self.group = g;
             for (0..self.groupSize(g)) |r| {
                 self.row = r;
@@ -776,6 +990,7 @@ pub const App = struct {
         if (self.editing) {
             switch (input) {
                 .enter => {
+                    if (self.inCommands()) return self.saveCommand();
                     self.editing = false;
                     self.apply(self.buf[0..self.len]);
                 },
@@ -803,6 +1018,18 @@ pub const App = struct {
             }
             return;
         }
+        // The Commands list is not made of settings: its own keys first.
+        if (self.inCommands()) switch (input) {
+            .enter => return self.editCommand(),
+            .delete => return self.deleteCommand(),
+            .char => |c| switch (c) {
+                ' ', 'e' => return self.editCommand(),
+                'r', 'd' => return self.deleteCommand(),
+                'f' => return self.browseCommand(),
+                else => {},
+            },
+            else => {},
+        };
         switch (input) {
             .up => self.row -|= 1,
             .down => self.row = @min(self.row + 1, self.rowCount() - 1),
@@ -951,6 +1178,8 @@ pub const App = struct {
         }
         try w.writeAll("\r\n\r\n");
 
+        if (self.inCommands()) return self.renderCommands(w, width, height);
+
         // Settings: leave the title, groups, blank, help (2), message and keys (2) lines.
         const list_h = height - 8;
         const count = self.rowCount();
@@ -992,13 +1221,7 @@ pub const App = struct {
         try w.writeAll("\x1b[2m");
         try wrapped(w, sel_info.help, width - 2);
         try w.writeAll("\x1b[0m");
-        // Message.
-        try w.print("\x1b[{d};1H", .{height - 1});
-        if (self.message_len > 0) {
-            if (self.message_bad) try w.writeAll("\x1b[31;1m") else try w.writeAll("\x1b[32m");
-            try w.writeAll(self.message[0..@min(self.message_len, width)]);
-            try w.writeAll("\x1b[0m");
-        }
+        try self.renderMessage(w, width, height);
         // Keys. The short line fits 80 columns.
         try w.print("\x1b[{d};1H\x1b[7m", .{height});
         const keys: [2][]const u8 = if (self.editing) .{
@@ -1028,10 +1251,9 @@ pub const App = struct {
     }
 };
 
-/// What the list shows for a setting left empty, where that says more than "(empty)".
-/// A command setting with the program just browsed to: its key and arguments are kept. An empty
-/// one gets Ctrl+Alt and its number, to be changed with Enter.
-fn commandValue(out: []u8, old: []const u8, number: []const u8, chosen: []const u8) ?[]const u8 {
+/// A command line with the program just browsed to: its key and arguments are kept. A new one has
+/// no key yet.
+fn commandValue(out: []u8, old: []const u8, chosen: []const u8) ?[]const u8 {
     var quoted_buf: [std.fs.max_path_bytes + 2]u8 = undefined;
     // The shell would split or expand a name like this.
     const plain = std.mem.indexOfAny(u8, chosen, " \t'\"\\$`&|;<>()*?[]#!{}") == null;
@@ -1039,29 +1261,83 @@ fn commandValue(out: []u8, old: []const u8, number: []const u8, chosen: []const 
         if (std.mem.indexOfScalar(u8, chosen, '\'') != null) return null;
         break :quoted std.fmt.bufPrint(&quoted_buf, "'{s}'", .{chosen}) catch return null;
     };
-    const parsed = (@import("commands.zig").parse(old) catch null) orelse
-        return std.fmt.bufPrint(out, "ctrl+alt+{s}: run {s}", .{ number, path }) catch null;
+    const parsed = (commands.parse(old) catch null) orelse {
+        const key = if (commands.split(old)) |line| line.key else |_| "";
+        return std.fmt.bufPrint(out, "{s}: run {s}", .{ key, path }) catch null;
+    };
     const text = parsed.text;
     const end = if (text[0] == '\'')
         (if (std.mem.indexOfScalarPos(u8, text, 1, '\'')) |i| i + 1 else text.len)
     else
         std.mem.indexOfAny(u8, text, " \t") orelse text.len;
-    const key = std.mem.trim(u8, old[0..std.mem.indexOfScalar(u8, old, ':').?], " \t");
+    const key = (commands.split(old) catch return null).key;
     return std.fmt.bufPrint(out, "{s}: {s} {s}{s}", .{ key, @tagName(parsed.kind), path, text[end..] }) catch null;
 }
 
 test "browsing for a command keeps its key and arguments" {
     var out: [256]u8 = undefined;
-    try std.testing.expectEqualStrings("ctrl+alt+3: run /bin/x", commandValue(&out, "", "3", "/bin/x").?);
-    try std.testing.expectEqualStrings("f5: type /bin/new -a b", commandValue(&out, "f5: type old -a b", "1", "/bin/new").?);
-    try std.testing.expectEqualStrings("f5: run '/a b/c' -v", commandValue(&out, "f5: run '/old one' -v", "1", "/a b/c").?);
-    try std.testing.expect(commandValue(&out, "", "1", "/it's here") == null);
-    try std.testing.expectEqualStrings("~/bin/x", App.namedIn("command-1", "f5: run ~/bin/x -a"));
-    try std.testing.expectEqualStrings("/a b/c", App.namedIn("command-1", "f5: run '/a b/c' -v"));
+    try std.testing.expectEqualStrings(": run /bin/x", commandValue(&out, "", "/bin/x").?);
+    try std.testing.expectEqualStrings("f5: run /bin/x", commandValue(&out, "f5: none", "/bin/x").?);
+    try std.testing.expectEqualStrings("f5: type /bin/new -a b", commandValue(&out, "f5: type old -a b", "/bin/new").?);
+    try std.testing.expectEqualStrings("f5: run '/a b/c' -v", commandValue(&out, "f5: run '/old one' -v", "/a b/c").?);
+    try std.testing.expect(commandValue(&out, "", "/it's here") == null);
+    try std.testing.expectEqualStrings("~/bin/x", App.namedIn("commands", "f5: run ~/bin/x -a"));
+    try std.testing.expectEqualStrings("/a b/c", App.namedIn("commands", "f5: run '/a b/c' -v"));
+}
+
+test "the Commands list adds, edits and deletes, as many as you like" {
+    const a = testing.allocator;
+    var nb: [64]u8 = undefined;
+    const file = sys.testPath(&nb, "commands.toml");
+    _ = std.c.unlink(file.ptr);
+    defer _ = std.c.unlink(file.ptr);
+    var app: App = .{ .allocator = a, .vt = 0, .etc = ini.Document.init(a), .defaults = ini.Document.init(a), .mine = ini.Document.init(a), .user = true };
+    defer app.deinit();
+    @memcpy(app.path_buf[0..file.len], file);
+    app.path_len = file.len;
+    app.group = App.commands_group;
+    try testing.expectEqual(@as(usize, 1), app.rowCount());
+    var buf: [16384]u8 = undefined;
+    for ("abcdefghijkl", 0..) |letter, i| {
+        app.row = app.rowCount() - 1;
+        app.handle(.enter);
+        for ("ctrl+alt+") |ch| app.handle(.{ .char = ch });
+        app.handle(.{ .char = letter });
+        app.handle(.page_down);
+        for ("htop") |ch| app.handle(.{ .char = ch });
+        app.handle(.enter);
+        try testing.expect(!app.editing);
+        try testing.expectEqual(i + 2, app.rowCount());
+    }
+    var w: std.Io.Writer = .fixed(&buf);
+    try app.render(&w, 80, 30);
+    try testing.expect(std.mem.indexOf(u8, w.buffered(), "ctrl+alt+l") != null);
+    try testing.expect(std.mem.indexOf(u8, w.buffered(), "+ add a command") != null);
+    // A key in use is refused and the line kept.
+    app.row = app.rowCount() - 1;
+    app.handle(.enter);
+    for ("ctrl+alt+a") |ch| app.handle(.{ .char = ch });
+    app.handle(.page_down);
+    app.handle(.{ .char = 'x' });
+    app.handle(.enter);
+    try testing.expect(app.editing and app.message_bad);
+    app.handle(.esc);
+    // Editing one moves it; deleting takes it away.
+    app.row = 0;
+    app.handle(.enter);
+    app.handle(.page_up);
+    for (0.."ctrl+alt+a".len) |_| app.handle(.delete);
+    for ("f9") |ch| app.handle(.{ .char = ch });
+    app.handle(.enter);
+    try testing.expectEqualStrings("run htop", app.mine.?.get("commands", "f9").?);
+    try testing.expect(app.mine.?.get("commands", "ctrl+alt+a") == null);
+    try testing.expectEqual(@as(usize, 13), app.rowCount());
+    app.row = 0;
+    app.handle(.{ .char = 'd' });
+    try testing.expectEqual(@as(usize, 12), app.rowCount());
 }
 
 fn emptyMeans(name: []const u8) []const u8 {
-    if (std.mem.startsWith(u8, name, "command-")) return "(not used)";
     if (std.mem.eql(u8, name, "screenshot-dir")) return "(~/Pictures, or home)";
     if (std.mem.eql(u8, name, "record-dir")) return "(~/Videos, or home)";
     return "(empty)";
@@ -1277,6 +1553,7 @@ test "a user's menu shows every setting, greys the administrator's, and offers s
     var rows: usize = 0;
     var admin: usize = 0;
     for (0..help.groups.len) |g| {
+        if (g == App.commands_group) continue;
         app.group = g;
         rows += app.rowCount();
         for (0..app.rowCount()) |r| {
@@ -1289,6 +1566,7 @@ test "a user's menu shows every setting, greys the administrator's, and offers s
     // An administrator setting refuses Enter, and says how to change it.
     var found = false;
     for (0..help.groups.len) |g| {
+        if (g == App.commands_group) continue;
         app.group = g;
         for (0..app.rowCount()) |r| if (std.mem.eql(u8, app.rowInfo(r).name, "login-program")) {
             app.row = r;
@@ -1306,6 +1584,7 @@ test "a user's menu shows every setting, greys the administrator's, and offers s
     // A setting the administrator locked refuses too.
     found = false;
     for (0..help.groups.len) |g| {
+        if (g == App.commands_group) continue;
         app.group = g;
         for (0..app.rowCount()) |r| if (std.mem.eql(u8, app.rowInfo(r).name, "scrollbar")) {
             app.row = r;
@@ -1454,6 +1733,7 @@ test "a long value is edited whole" {
     var app: App = .{ .allocator = testing.allocator, .vt = 0, .etc = etc, .defaults = ini.Document.init(testing.allocator) };
     defer app.deinit();
     for (0..help.groups.len) |g| {
+        if (g == App.commands_group) continue;
         app.group = g;
         for (0..app.rowCount()) |r| if (std.mem.eql(u8, app.rowInfo(r).name, "fallback")) {
             app.row = r;

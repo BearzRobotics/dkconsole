@@ -150,12 +150,12 @@ effect when it is saved; there is nothing to reload.
 
 ## Your own commands
 
-Eight keys of your own can run a script, or type a command into the terminal:
+Keys of your own can run a script, or type a command into the terminal. As many as you like, one line each:
 
 ```toml
-[console]
-command-1 = "ctrl+alt+b: run ~/bin/backup.sh"   # in the background
-command-2 = "ctrl+alt+t: type htop"             # typed, then Enter
+[commands]
+"ctrl+alt+b" = "run ~/bin/backup.sh"   # in the background
+"ctrl+alt+t" = "type htop"             # typed, then Enter
 ```
 
 - `run` starts it with `/bin/sh`, as the logged-in user, in their home. Its output is not shown. If it is
@@ -164,8 +164,11 @@ command-2 = "ctrl+alt+t: type htop"             # typed, then Enter
 - `type` is for what you want to see. It goes to whatever has the terminal, so inside an editor it is
   typed into the editor.
 - Both work only inside a login. A command's key takes precedence over the console's own.
+- The system's commands apply to everyone; your own come first, and `"none"` turns one of the system's
+  off. `locked = "commands"` keeps users from adding any.
 
-The menu has them under Commands, where `f` browses for the program. The help box lists them.
+The menu has them under Commands (Enter edits, `f` browses for the program, `d` deletes), and the help
+box lists them. From a shell: `dkconsole config set --user commands.ctrl+alt+b "run ~/bin/backup.sh"`.
 
 ## Screenshots and pictures
 

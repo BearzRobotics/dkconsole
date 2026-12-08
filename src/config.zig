@@ -106,15 +106,6 @@ pub const keys = [_]Key{
     .{ .name = "bind-scroll-down", .kind = .list, .default = binds.defaults[8] },
     .{ .name = "bind-scroll-top", .kind = .list, .default = binds.defaults[9] },
     .{ .name = "bind-scroll-bottom", .kind = .list, .default = binds.defaults[10] },
-    // Keys that run or type a command (commands.zig): "ctrl+alt+b: run ~/bin/backup.sh".
-    .{ .name = "command-1", .kind = .string, .default = "" },
-    .{ .name = "command-2", .kind = .string, .default = "" },
-    .{ .name = "command-3", .kind = .string, .default = "" },
-    .{ .name = "command-4", .kind = .string, .default = "" },
-    .{ .name = "command-5", .kind = .string, .default = "" },
-    .{ .name = "command-6", .kind = .string, .default = "" },
-    .{ .name = "command-7", .kind = .string, .default = "" },
-    .{ .name = "command-8", .kind = .string, .default = "" },
     // A clock in a corner of the screen, with or without the status bar.
     .{ .name = "clock-overlay", .kind = .string, .default = "off", .choices = &.{ "off", "top-left", "top-right", "bottom-left", "bottom-right" } },
     .{ .name = "clock-overlay-text", .kind = .string, .default = "{date}  {time}" },
@@ -164,11 +155,10 @@ pub fn check(key: *const Key, value: []const u8) ?[]const u8 {
             if ((std.mem.eql(u8, key.name, "status-left") or std.mem.eql(u8, key.name, "status-right") or std.mem.eql(u8, key.name, "clock-overlay-text")) and value.len > 200) return "too long (200 bytes at most)";
             if (std.mem.eql(u8, key.name, "locked")) {
                 var it = std.mem.tokenizeAny(u8, value, ", ");
-                while (it.next()) |name| if (find(name) == null) return "expected setting names separated by commas";
+                while (it.next()) |name| if (find(name) == null and !std.mem.eql(u8, name, commands.group)) return "expected setting names separated by commas";
             }
             if ((std.mem.eql(u8, key.name, "screenshot-dir") or std.mem.eql(u8, key.name, "record-dir")) and (value.len > 200 or (value.len > 0 and value[0] != '/' and !(value[0] == '~' and (value.len == 1 or value[1] == '/'))))) return "expected an absolute directory path, or one starting with ~/ (empty: your Pictures or Videos folder, or your home)";
             if (std.mem.startsWith(u8, key.name, "bind-")) return binds.why(value);
-            if (std.mem.startsWith(u8, key.name, "command-")) return commands.why(value);
             if (isColorKey(key.name) and value.len > 0 and parseColor(value) == null) return "expected a colour as #rrggbb";
             if (std.mem.eql(u8, key.name, "palette")) {
                 var n: usize = 0;
@@ -243,7 +233,7 @@ pub const user_keys = [_][]const u8{
     "font",          "fallback-fonts",     "mode",              "display",
     "osc52",         "screenshot-dir",     "background-image",  "background-opacity",
     "record-dir",    "record-max-minutes", "clock-overlay",     "clock-overlay-text",
-} ++ binds.setting_names ++ commands.setting_names;
+} ++ binds.setting_names;
 
 /// A path as a shell writes it (`My\ File.jpg`, or in quotes) made plain, in `buf`.
 pub fn unshell(buf: []u8, text: []const u8) []const u8 {
@@ -267,6 +257,8 @@ test "a path pasted from a shell is made plain" {
 }
 
 pub fn userMay(name: []const u8) bool {
+    // Not a setting but a table of them; the user's run with the user's rights.
+    if (std.mem.eql(u8, name, commands.group)) return true;
     for (user_keys) |k| if (std.mem.eql(u8, k, name)) return true;
     return false;
 }
@@ -402,11 +394,12 @@ pub const Settings = struct {
         const shared = sharedOptions(L.get(layers, vt, "color-scheme"), L.get(layers, vt, "cursor-style"), L.int(layers, vt, "scrollback-lines"), ini.parseBool(L.get(layers, vt, "osc52")) orelse false);
         var bound: [binds.setting_names.len][]const u8 = undefined;
         for (&bound, binds.setting_names) |*b, name| b.* = L.get(layers, vt, name);
-        var lines: [commands.count][]const u8 = undefined;
-        for (&lines, commands.setting_names) |*l, name| l.* = L.get(layers, vt, name);
+        var gbuf: [24]u8 = undefined;
+        const vt_group = std.fmt.bufPrint(&gbuf, "vt:{d}", .{vt}) catch group;
+        const may_add = !isLocked(layers.etc, commands.group) and !isLockedIn(layers.etc, vt_group, commands.group);
         return .{
             .binds = binds.Table.from(bound),
-            .commands = commands.Table.from(lines),
+            .commands = .{ .docs = .{ if (may_add) layers.user else null, layers.etc } },
             .clock_overlay = L.get(layers, vt, "clock-overlay"),
             .clock_overlay_text = L.get(layers, vt, "clock-overlay-text"),
             .font = L.get(layers, vt, "font"),

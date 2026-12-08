@@ -9,6 +9,7 @@ const termcore = @import("termcore");
 const toml = @import("toml");
 const ini = @import("tomlcfg.zig");
 const config = @import("config.zig");
+const commands = @import("commands.zig");
 const psf = @import("psf.zig");
 const fontscan = @import("fontscan.zig");
 const terminfo = @import("terminfo.zig");
@@ -110,6 +111,7 @@ pub const usage =
     \\  sudo dkconsole config set status-bar top
     \\  dkconsole config set --user color-scheme solarized-dark
     \\  sudo dkconsole config set --vt 2 font-size 32
+    \\  dkconsole config set --user commands.ctrl+alt+b "run ~/bin/backup.sh"
     \\
     \\Saved settings reach running consoles at once. Every setting is described in
     \\/usr/share/dkconsole/config.example.toml. On a console, Shift+F1 or Ctrl+Alt+H lists the keys.
@@ -191,6 +193,44 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) u8 {
         };
     }
 
+    if (rest.len >= 1 and std.mem.startsWith(u8, rest[0], commands.group ++ ".")) {
+        const key = rest[0][commands.group.len + 1 ..];
+        if (vt != 0) {
+            sys.print(err_fd, "dkconsole: commands are for every console; leave --vt out\n", .{});
+            return 2;
+        }
+        if (user and changes) if (userRefusal(&etc, commands.group)) |why| {
+            sys.print(err_fd, "dkconsole: {s}: {s}\n", .{ rest[0], why });
+            return 1;
+        };
+        if (std.mem.eql(u8, cmd, "get") and rest.len == 1) {
+            for ([_]?*const ini.Document{ layers.user, layers.etc }) |maybe| {
+                const doc = maybe orelse continue;
+                for (doc.keyNames(commands.group)) |written| if (commands.sameKey(written, key)) {
+                    sys.print(out_fd, "{s}\n", .{doc.get(commands.group, written) orelse ""});
+                    return @intFromBool(broken);
+                };
+            }
+            return 1;
+        }
+        if (std.mem.eql(u8, cmd, "set") and rest.len == 2) {
+            _ = commands.parseEntry(key, rest[1]) catch |e| {
+                sys.print(err_fd, "dkconsole: {s}: '{s}' refused: {s}\n", .{ rest[0], rest[1], commands.explainRefusal(e) });
+                return 1;
+            };
+            const changed = assignCommand(target, key, rest[1]) catch {
+                sys.print(err_fd, "dkconsole: {s}: [commands] is not a table there; nothing was changed\n", .{scope_path});
+                return 1;
+            };
+            return if (changed) save(allocator, target, scope_path) else 0;
+        }
+        if (std.mem.eql(u8, cmd, "reset") and rest.len == 1) {
+            return if (removeCommand(target, key)) save(allocator, target, scope_path) else 0;
+        }
+        sys.print(err_fd, "{s}", .{usage});
+        return 2;
+    }
+
     // With an unreadable file these show what is left, and fail.
     if (std.mem.eql(u8, cmd, "list") and rest.len == 0) return @max(list(layers, vt, user), @intFromBool(broken));
     if (std.mem.eql(u8, cmd, "get") and rest.len == 1) return @max(get(layers, vt, rest[0]), @intFromBool(broken));
@@ -226,6 +266,15 @@ fn list(layers: config.Layers, vt: u32, only_user: bool) u8 {
         if (only_user and !config.userMay(k.name)) continue;
         const v = config.lookup(layers, vt, k);
         sys.print(out_fd, "{s} = {s}    ({s})\n", .{ k.name, v.text, sourceName(v.source) });
+    }
+    const table = config.Settings.resolve(layers, vt).commands;
+    var it = table.iterator();
+    while (it.next()) |c| {
+        var mine = false;
+        if (layers.user) |u| for (u.keyNames(commands.group)) |key| {
+            mine = mine or key.ptr == c.key.ptr;
+        };
+        sys.print(out_fd, "commands.{s} = {s}    ({s})\n", .{ c.key, c.shown, if (mine) "user" else "/etc" });
     }
     return 0;
 }
@@ -322,12 +371,31 @@ pub fn audit(allocator: std.mem.Allocator, path: []const u8, user: bool, w: *std
     var n: usize = 0;
     // Names that are not settings: a misspelled one is kept in the file and does nothing.
     for (doc.rootNames()) |name| {
+        if (std.mem.eql(u8, name, commands.group) and doc.hasGroup(name)) continue;
         if (std.mem.eql(u8, name, "console") or std.mem.eql(u8, name, "vt")) {
             if (std.mem.eql(u8, name, "vt") or doc.hasGroup(name)) continue;
         }
         w.print("[{s}]: not a table of settings; they go in [console] or [vt.N]\n", .{name}) catch {};
         n += 1;
     }
+    const keys = doc.keyNames(commands.group);
+    for (keys, 0..) |key, i| {
+        const value = doc.get(commands.group, key) orelse "";
+        if (commands.parseEntry(key, value)) |_| {
+            for (keys[0..i]) |earlier| if (commands.sameKey(earlier, key)) {
+                w.print("[commands] {s}: the same key as {s}, which is used\n", .{ key, earlier }) catch {};
+                n += 1;
+                break;
+            };
+        } else |e| {
+            w.print("[commands] {s} = {s}: {s}\n", .{ key, value, commands.explainRefusal(e) }) catch {};
+            n += 1;
+        }
+    }
+    if (user and keys.len > 0) if (userRefusal(&etc_doc, commands.group)) |why| {
+        w.print("[commands]: ignored, {s}\n", .{why}) catch {};
+        n += 1;
+    };
     for (doc.vtNames()) |name| {
         const num = std.fmt.parseInt(u32, name, 10) catch 0;
         // The console reads [vt.2], so [vt.02] is never seen.
@@ -477,26 +545,8 @@ pub fn change(allocator: std.mem.Allocator, path: []const u8, user: bool, vt: u3
         problem.set("'{s}' refused: {s}", .{ v, why });
         return false;
     };
-    if (user) {
-        var etc_doc = loadDoc(allocator, etcPath(), problem) catch {
-            var keep: [200]u8 = undefined;
-            const why = std.fmt.bufPrint(&keep, "{s}", .{problem.text()}) catch "";
-            problem.set("the system's settings, {s}, are broken ({s}); an administrator must repair it", .{ etcPath(), why });
-            return false;
-        };
-        defer etc_doc.deinit();
-        if (userRefusal(&etc_doc, name)) |why| {
-            problem.set("{s}", .{why});
-            return false;
-        }
-    }
-    if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| {
-        if (user) {
-            if (std.mem.lastIndexOfScalar(u8, path[0..i], '/')) |j| sys.makeDir(path[0..j]);
-            sys.makeDir(path[0..i]);
-        } else if (i > 0 and sys.geteuid() == 0) sys.makeDir(path[0..i]);
-    }
-    const lock = sys.lockDirectoryOf(path);
+    if (user and !userAllowed(allocator, name, problem)) return false;
+    const lock = lockForChange(path, user);
     defer if (lock) |fd| {
         _ = sys.close(fd);
     };
@@ -512,6 +562,81 @@ pub fn change(allocator: std.mem.Allocator, path: []const u8, user: bool, vt: u3
         unassign(&etc, groupFor(&gbuf, vt), k);
     if (!changed) return true;
     return saveDoc(allocator, &etc, path, problem);
+}
+
+/// Whether a user may change `name` in their own file just now.
+fn userAllowed(allocator: std.mem.Allocator, name: []const u8, problem: *Problem) bool {
+    var etc_doc = loadDoc(allocator, etcPath(), problem) catch {
+        var keep: [200]u8 = undefined;
+        const why = std.fmt.bufPrint(&keep, "{s}", .{problem.text()}) catch "";
+        problem.set("the system's settings, {s}, are broken ({s}); an administrator must repair it", .{ etcPath(), why });
+        return false;
+    };
+    defer etc_doc.deinit();
+    if (userRefusal(&etc_doc, name)) |why| {
+        problem.set("{s}", .{why});
+        return false;
+    }
+    return true;
+}
+
+/// Makes the file's directory if need be, and locks it.
+fn lockForChange(path: []const u8, user: bool) ?c_int {
+    if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| {
+        if (user) {
+            if (std.mem.lastIndexOfScalar(u8, path[0..i], '/')) |j| sys.makeDir(path[0..j]);
+            sys.makeDir(path[0..i]);
+        } else if (i > 0 and sys.geteuid() == 0) sys.makeDir(path[0..i]);
+    }
+    return sys.lockDirectoryOf(path);
+}
+
+/// Removes the command on `key`, however the key is spelled there.
+fn removeCommand(doc: *ini.Document, key: []const u8) bool {
+    var removed = false;
+    again: while (true) {
+        for (doc.keyNames(commands.group)) |written| if (commands.sameKey(written, key)) {
+            removed = doc.remove(commands.group, written) or removed;
+            continue :again;
+        };
+        return removed;
+    }
+}
+
+/// Puts `value` on `key`. A line already spelled that way keeps its place.
+fn assignCommand(doc: *ini.Document, key: []const u8, value: []const u8) !bool {
+    var buf: [64]u8 = undefined;
+    const lower = if (key.len <= buf.len) std.ascii.lowerString(&buf, key) else key;
+    var other = false;
+    for (doc.keyNames(commands.group)) |written| other = other or (commands.sameKey(written, lower) and !std.mem.eql(u8, written, lower));
+    const removed = other and removeCommand(doc, lower);
+    return try doc.set(commands.group, lower, value) or removed;
+}
+
+/// One change to the commands, for the menu: the command on `old` goes, and `new` is written. As
+/// `change`, it reads the file afresh under the lock.
+pub fn changeCommand(allocator: std.mem.Allocator, path: []const u8, user: bool, old: ?[]const u8, new: ?commands.Line, problem: *Problem) bool {
+    if (new) |line| _ = commands.parseEntry(line.key, line.value) catch |e| {
+        problem.set("{s}", .{commands.explainRefusal(e)});
+        return false;
+    };
+    if (user and !userAllowed(allocator, commands.group, problem)) return false;
+    const lock = lockForChange(path, user);
+    defer if (lock) |fd| {
+        _ = sys.close(fd);
+    };
+    var doc = loadDoc(allocator, path, problem) catch return false;
+    defer doc.deinit();
+    var changed = false;
+    if (old) |key| if (new == null or !commands.sameKey(key, new.?.key)) {
+        changed = removeCommand(&doc, key);
+    };
+    if (new) |line| changed = (assignCommand(&doc, line.key, line.value) catch {
+        problem.set("[commands] is not a table in {s}; nothing was changed", .{path});
+        return false;
+    }) or changed;
+    if (!changed) return true;
+    return saveDoc(allocator, &doc, path, problem);
 }
 
 /// Sets `key` under its present name, in place of its older one. False when

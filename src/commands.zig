@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! The `command-1` to `command-8` settings: a key that runs a command, or types one into the
-//! terminal. Each is written `ctrl+alt+b: run ~/bin/backup.sh` or `ctrl+alt+t: type htop`.
+//! The `[commands]` table: a key that runs a command, or types one into the terminal. Each line is
+//! `"ctrl+alt+b" = "run ~/bin/backup.sh"` or `"ctrl+alt+t" = "type htop"`; any number of them. The
+//! user's own come before the system's, and `"none"` takes one of the system's away.
 //!
 //! A command that is run gets the logged-in user's rights and groups, never more, and nothing of
 //! the console's. Nothing here waits for it; its error messages are read as they come, and the
@@ -8,20 +9,20 @@
 
 const std = @import("std");
 const binds = @import("binds.zig");
+const ini = @import("tomlcfg.zig");
 const sys = @import("sys.zig");
 
 const linux = std.os.linux;
 
-pub const count = 8;
-pub const setting_names = [count][]const u8{
-    "command-1", "command-2", "command-3", "command-4",
-    "command-5", "command-6", "command-7", "command-8",
-};
+/// The table's name in a settings file, and in a `locked` list.
+pub const group = "commands";
 
 pub const Kind = enum { run, type };
 
 pub const Command = struct {
     combo: binds.Combo,
+    /// The key as the file writes it.
+    key: []const u8,
     kind: Kind,
     /// The command line, or what is typed.
     text: []const u8,
@@ -31,46 +32,101 @@ pub const Command = struct {
 
 pub const Error = error{ Form, Key, Control, TooLong };
 
-/// A setting's value; null for an empty one.
-pub fn parse(value: []const u8) Error!?Command {
-    const all = std.mem.trim(u8, value, " \t");
-    if (all.len == 0) return null;
-    if (all.len > 400) return error.TooLong;
-    for (all) |ch| if (ch < 0x20 and ch != '\t' or ch == 0x7f) return error.Control;
-    const colon = std.mem.indexOfScalar(u8, all, ':') orelse return error.Form;
-    const combo = binds.parse(all[0..colon]) catch return error.Key;
-    const shown = std.mem.trim(u8, all[colon + 1 ..], " \t");
+/// One line of the table; null for a key that is turned off.
+pub fn parseEntry(key: []const u8, value: []const u8) Error!?Command {
+    const combo = binds.parse(key) catch return error.Key;
+    const shown = std.mem.trim(u8, value, " \t");
+    if (shown.len == 0 or std.mem.eql(u8, shown, "none")) return null;
+    if (shown.len > 400) return error.TooLong;
+    for (shown) |ch| if (ch < 0x20 and ch != '\t' or ch == 0x7f) return error.Control;
     const space = std.mem.indexOfAny(u8, shown, " \t") orelse return error.Form;
     const kind = std.meta.stringToEnum(Kind, shown[0..space]) orelse return error.Form;
-    return .{ .combo = combo, .kind = kind, .text = std.mem.trim(u8, shown[space..], " \t"), .shown = shown };
+    return .{ .combo = combo, .key = key, .kind = kind, .text = std.mem.trim(u8, shown[space..], " \t"), .shown = shown };
 }
 
-/// Why a setting's value is refused, or null for a good one.
-pub fn why(value: []const u8) ?[]const u8 {
-    _ = parse(value) catch |e| return switch (e) {
+pub const Line = struct { key: []const u8, value: []const u8 };
+
+/// `KEY: run COMMAND`, as the menu shows and takes a command, in its two parts.
+pub fn split(line: []const u8) Error!Line {
+    const colon = std.mem.indexOfScalar(u8, line, ':') orelse return error.Form;
+    return .{ .key = std.mem.trim(u8, line[0..colon], " \t"), .value = std.mem.trim(u8, line[colon + 1 ..], " \t") };
+}
+
+pub fn parse(line: []const u8) Error!?Command {
+    const parts = try split(line);
+    return parseEntry(parts.key, parts.value);
+}
+
+pub fn explainRefusal(e: Error) []const u8 {
+    return switch (e) {
         error.Form => "expected KEY: run COMMAND or KEY: type TEXT, such as ctrl+alt+b: run ~/bin/backup.sh",
-        error.Key => "the key before the colon is not one that can be bound (such as ctrl+alt+b or shift+f5)",
+        error.Key => "that key cannot be bound (such as ctrl+alt+b or shift+f5; a key that types needs ctrl, alt or super)",
         error.Control => "control characters cannot be used",
         error.TooLong => "too long (400 bytes at most)",
     };
-    return null;
 }
 
-pub const Table = struct {
-    slots: [count]?Command = @splat(null),
+/// Whether two keys are written for the same combination.
+pub fn sameKey(a: []const u8, b: []const u8) bool {
+    const x = binds.parse(a) catch return std.mem.eql(u8, a, b);
+    const y = binds.parse(b) catch return false;
+    return std.meta.eql(x, y);
+}
 
-    pub fn from(values: [count][]const u8) Table {
-        var t: Table = .{};
-        for (&t.slots, values) |*slot, value| slot.* = parse(value) catch null;
-        return t;
+/// The commands in force, read from the settings files where they are: no count is kept.
+pub const Table = struct {
+    /// The user's file, then the system's.
+    docs: [2]?*const ini.Document = @splat(null),
+
+    pub fn match(self: *const Table, code: u16, unshifted: u21, ctrl: bool, shift: bool, alt: bool, super: bool) ?Command {
+        const wanted = binds.keyOf(code, unshifted);
+        for (self.docs) |maybe| {
+            const doc = maybe orelse continue;
+            for (doc.keyNames(group)) |key| {
+                const combo = binds.parse(key) catch continue;
+                if (!binds.is(combo, wanted, ctrl, shift, alt, super)) continue;
+                // A line that cannot be used leaves the key to the file below.
+                return parseEntry(key, doc.get(group, key) orelse continue) catch continue;
+            }
+        }
+        return null;
     }
 
-    pub fn match(self: *const Table, code: u16, unshifted: u21, ctrl: bool, shift: bool, alt: bool, super: bool) ?*const Command {
-        const wanted = binds.keyOf(code, unshifted);
-        for (&self.slots) |*slot| if (slot.*) |*c| {
-            if (binds.is(c.combo, wanted, ctrl, shift, alt, super)) return c;
-        };
-        return null;
+    pub fn iterator(self: *const Table) Iterator {
+        return .{ .table = self };
+    }
+
+    /// Each command once, in the order of the files.
+    pub const Iterator = struct {
+        table: *const Table,
+        layer: usize = 0,
+        index: usize = 0,
+
+        pub fn next(self: *Iterator) ?Command {
+            while (self.layer < self.table.docs.len) {
+                const doc = self.table.docs[self.layer] orelse {
+                    self.layer += 1;
+                    continue;
+                };
+                const keys = doc.keyNames(group);
+                if (self.index >= keys.len) {
+                    self.layer += 1;
+                    self.index = 0;
+                    continue;
+                }
+                const key = keys[self.index];
+                self.index += 1;
+                const command = (parseEntry(key, doc.get(group, key) orelse continue) catch continue) orelse continue;
+                // Only if it is the one the key would run.
+                const found = self.table.lookup(command.combo) orelse continue;
+                if (found.shown.ptr == command.shown.ptr) return command;
+            }
+            return null;
+        }
+    };
+
+    fn lookup(self: *const Table, combo: binds.Combo) ?Command {
+        return self.match(combo.code, 0, combo.ctrl, combo.shift, combo.alt, combo.super);
     }
 };
 
@@ -302,16 +358,39 @@ test "a command is a key, run or type, and the rest" {
     try testing.expectEqualStrings("~/bin/backup.sh --all: now", c.text);
     try testing.expectEqualStrings("run ~/bin/backup.sh --all: now", c.shown);
     try testing.expectEqual(Kind.type, (try parse(" Shift+F5 :  type htop ")).?.kind);
-    try testing.expect((try parse("")) == null);
+    try testing.expect((try parse("f5: none")) == null);
     try testing.expectError(error.Form, parse("ctrl+alt+b run x"));
     try testing.expectError(error.Form, parse("ctrl+alt+b: x"));
     try testing.expectError(error.Form, parse("ctrl+alt+b: run"));
     try testing.expectError(error.Key, parse("b: run x"));
     try testing.expectError(error.Control, parse("f5: type a\nrm"));
-    const t = Table.from(.{ "f5: run one", "junk", "", "f6: type two", "", "", "", "" });
-    try testing.expectEqualStrings("one", t.match(63, 0, false, false, false, false).?.text);
-    try testing.expectEqualStrings("two", t.match(64, 0, false, false, false, false).?.text);
-    try testing.expect(t.match(63, 0, true, false, false, false) == null);
+    try testing.expect(sameKey("ctrl+alt+b", "Alt + Ctrl + B"));
+    try testing.expect(!sameKey("ctrl+alt+b", "ctrl+b"));
+}
+
+test "there is no limit to the commands, and the user's come before the system's" {
+    var text: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer text.deinit();
+    try text.writer.writeAll("[commands]\n");
+    var n: usize = 0;
+    for ([_][]const u8{ "ctrl", "alt", "ctrl+alt", "ctrl+shift" }) |mods| for ("abcdefghij") |letter| {
+        try text.writer.print("\"{s}+{c}\" = \"type {d}\"\n", .{ mods, letter, n });
+        n += 1;
+    };
+    try text.writer.writeAll("\"f5\" = \"type system\"\n\"f6\" = \"type off-for-me\"\n\"f7\" = \"type kept\"\n\"junk\" = \"type x\"\n");
+    var etc = try ini.Document.parse(testing.allocator, text.written());
+    defer etc.deinit();
+    var mine = try ini.Document.parse(testing.allocator, "[commands]\n\"f5\" = \"type mine\"\n\"f6\" = \"none\"\n\"f7\" = \"nonsense\"\n");
+    defer mine.deinit();
+    const t: Table = .{ .docs = .{ &mine, &etc } };
+    try testing.expectEqualStrings("39", t.match(36, 'j', true, true, false, false).?.text);
+    try testing.expectEqualStrings("mine", t.match(63, 0, false, false, false, false).?.text);
+    try testing.expect(t.match(64, 0, false, false, false, false) == null);
+    try testing.expectEqualStrings("kept", t.match(65, 0, false, false, false, false).?.text);
+    var it = t.iterator();
+    var seen: usize = 0;
+    while (it.next()) |_| seen += 1;
+    try testing.expectEqual(@as(usize, 42), seen); // 40, mine on f5, and f7
 }
 
 /// Runs `line` to its end as the user running the tests.

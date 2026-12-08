@@ -182,8 +182,8 @@ const HelpLine = struct { keys: []const u8, text: []const u8 };
 /// Columns taken by the keys, and the space after them.
 const help_key_cols = 27;
 const help_gap = 3;
-/// The console's own lines, and one for each command.
-const max_help_lines = 17 + commands.count;
+/// The console's own lines, and room for commands: past that, or past the screen, the rest are counted.
+const max_help_lines = 17 + 40;
 
 const Help = struct {
     lines: [max_help_lines]HelpLine = undefined,
@@ -204,12 +204,24 @@ const Help = struct {
         return true;
     }
 
-    /// The user's commands, as many as `room` lines in all allow.
+    /// The user's commands, as many as `room` lines in all allow, and then how many more.
     fn addCommands(self: *Help, table: *const commands.Table, room: usize) void {
-        for (&table.slots) |*slot| if (slot.*) |c| {
-            if (self.len >= @min(room, max_help_lines)) return;
+        const limit = @min(room, max_help_lines);
+        var count: usize = 0;
+        var counting = table.iterator();
+        while (counting.next()) |_| count += 1;
+        var it = table.iterator();
+        var shown: usize = 0;
+        while (it.next()) |c| : (shown += 1) {
+            // The last line that fits says how many are left, if any would be.
+            if (self.len + 1 >= limit and count - shown > 1) break;
+            if (self.len >= limit) break;
             self.add(binds.show(&self.text[self.len], c.combo), c.shown);
-        };
+        }
+        if (shown < count and self.len < limit) {
+            const more = std.fmt.bufPrint(&self.text[self.len], "and {d} more commands", .{count - shown}) catch return;
+            self.add("", more);
+        }
     }
 
     /// The key help: keys on the left, what they do on the right, with room between them.
@@ -2198,7 +2210,7 @@ pub const Console = struct {
         // A command's key comes before the console's own: whoever set it meant it.
         if (!self.help_open and !self.copy_mode) if (self.settings.commands.match(code, ev.unshifted, ev.ctrl, ev.shift, ev.alt, ev.super)) |command| {
             if (ev.action == .press) {
-                self.runCommand(command);
+                self.runCommand(&command);
                 dirty.* = true;
             }
             return;
@@ -4253,7 +4265,9 @@ test "a command's key types it or runs it, only inside a login, and a failure is
     setTestOutput(c, 1024, 768);
     try c.buildLayout();
     // F5 types, and F1 (with Shift, the help key) is taken by a command.
-    c.settings.commands = commands.Table.from(.{ "f5: type echo hi", "shift+f1: run /nonexistent/thing", "", "", "", "", "", "" });
+    var doc = try @import("tomlcfg.zig").Document.parse(std.testing.allocator, "[commands]\n\"f5\" = \"type echo hi\"\n\"shift+f1\" = \"run /nonexistent/thing\"\n");
+    defer doc.deinit();
+    c.settings.commands = .{ .docs = .{ &doc, null } };
     var pty = try TestPty.init(c);
     defer pty.deinit();
     var got: [64]u8 = undefined;

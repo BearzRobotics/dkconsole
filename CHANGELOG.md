@@ -4,7 +4,7 @@
 
 ### New
 
-- **Your own commands:** `command-1` to `command-8` give a key to a script or program (`run`) or to text typed into the terminal (`type`). A box says when a command cannot be found, is not executable or fails.
+- **Your own commands:** a `[commands]` table gives keys, as many as you like, to scripts and programs (`run`) or to text typed into the terminal (`type`). A box says when a command cannot be found, is not executable or fails.
 - **Corner clock:** `clock-overlay` shows the time and date in a corner, with or without the status bar.
 - **Screen recording:** Shift+F4 records the screen to a video when ffmpeg is installed (`record-dir`, `record-max-minutes`).
 - In `dkconsole config tui`, `f` browses on every setting that names a file or a folder. Screenshot and recording settings have their own group, Capture.

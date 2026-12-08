@@ -38,7 +38,7 @@ read from it in effect.
 .PP
 Users may set only how the console looks and feels (status bar and clock, colours, cursor, scrollbar,
 padding, font\-size, scale, visual\-bell, blank\-timeout, key repeat, mouse, scrollback\-lines, font,
-fallback\-fonts, mode, display, osc52, screenshot\-dir, record\-dir, record\-max\-minutes, background\-image, background\-opacity, bind\-*, command\-*, clock\-overlay*). A user's commands run with that user's rights. Files a user
+fallback\-fonts, mode, display, osc52, screenshot\-dir, record\-dir, record\-max\-minutes, background\-image, background\-opacity, bind\-*, clock\-overlay*, and [commands]). A user's commands run with that user's rights. Files a user
 names (fonts, a background picture) are read with that user's rights. Settings that choose a program run
 or a file read with the console's rights
 (login\-program, issue\-file, term, colorterm, fallback, locked, image\-memory, image\-max\-megapixels, log\-level,
@@ -277,46 +277,6 @@ Shift+F4 starts and stops a video of the screen, if ffmpeg is installed (/usr/bi
 .br
 A recording stops by itself after this many minutes.
 .TP
-.B command\-1
-(default (empty))
-.br
-A key of your own, written "KEY: run COMMAND" or "KEY: type TEXT", such as "ctrl+alt+b: run ~/bin/backup.sh". run starts the command with /bin/sh as the logged\-in user, in their home, with its output thrown away; if it is not found, not executable or fails, a box says so with the last line it printed (Esc or Enter closes it), and logging out ends it. type sends the text to the terminal followed by Enter. Both work only inside a login. The key is named as for bind\-*, and takes precedence over the console's own.
-.TP
-.B command\-2
-(default (empty))
-.br
-As command\-1.
-.TP
-.B command\-3
-(default (empty))
-.br
-As command\-1.
-.TP
-.B command\-4
-(default (empty))
-.br
-As command\-1.
-.TP
-.B command\-5
-(default (empty))
-.br
-As command\-1.
-.TP
-.B command\-6
-(default (empty))
-.br
-As command\-1.
-.TP
-.B command\-7
-(default (empty))
-.br
-As command\-1.
-.TP
-.B command\-8
-(default (empty))
-.br
-As command\-1.
-.TP
 .B clock\-overlay
 (default off)
 .br
@@ -410,7 +370,7 @@ Flash a frame around the screen when a program rings the bell (BEL).
 .B locked
 (default (empty))
 .br
-Every user may keep their own settings in ~/.config/dkconsole/config.toml (same keys, a [console] table and [vt.N] tables); they apply while that user is logged in on a console and are taken off at logout. This file stays the default. A user may set only how the console looks and feels (the status bar and clock, colors, cursor, scrollbar, padding, font\-size, scale, visual\-bell, blank\-timeout, key repeat, mouse, scrollback\-lines, font, fallback\-fonts, mode, display, osc52, screenshot\-dir, record\-dir, record\-max\-minutes, background\-image, background\-opacity, bind\-*, command\-*, clock\-overlay*); a user's commands run with that user's rights only. `locked` takes settings away from users as well: locked = "status\-bar, blank\-timeout" `dkconsole config tui` run without sudo edits the user's own file.
+Every user may keep their own settings in ~/.config/dkconsole/config.toml (same keys, a [console] table and [vt.N] tables); they apply while that user is logged in on a console and are taken off at logout. This file stays the default. A user may set only how the console looks and feels (the status bar and clock, colors, cursor, scrollbar, padding, font\-size, scale, visual\-bell, blank\-timeout, key repeat, mouse, scrollback\-lines, font, fallback\-fonts, mode, display, osc52, screenshot\-dir, record\-dir, record\-max\-minutes, background\-image, background\-opacity, bind\-*, clock\-overlay*, and [commands]); a user's commands run with that user's rights only. `locked` takes settings away from users as well: locked = "status\-bar, blank\-timeout" `dkconsole config tui` run without sudo edits the user's own file.
 .SH FILES
 .TP
 .I /etc/dkconsole/config.toml
@@ -421,5 +381,23 @@ a user's own settings
 .TP
 .I /usr/share/dkconsole/config.example.toml
 every setting with its default and a longer description
+.SH COMMANDS
+Keys of your own, any number of them, in a table of their own:
+.PP
+.nf
+[commands]
+"ctrl+alt+b" = "run ~/bin/backup.sh"
+"ctrl+alt+t" = "type htop"
+.fi
+.PP
+A key is named as for bind\-*, and takes precedence over the console's own.
+.B run
+starts the command with /bin/sh as the logged\-in user, in their home, with its output thrown away; if it is not found, not executable or fails, a box says so with the last line it printed (Esc or Enter closes it), and logging out ends it.
+.B type
+sends the text to the terminal followed by Enter. Both work only inside a login.
+.PP
+The system file's commands apply to everyone. A user's own come first, and "none" turns one of the system's off. locked = "commands" keeps users from adding any. From a shell:
+.B dkconsole config set commands.ctrl+alt+b
+"run ~/bin/backup.sh".
 .SH SEE ALSO
 .BR dkconsole (1)
