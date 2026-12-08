@@ -65,6 +65,7 @@ test {
     // Only the files named here run their tests. `truetype.zig` is its own
     // module (see build.zig).
     _ = @import("binds.zig");
+        _ = @import("canvas.zig");
         _ = @import("commands.zig");
     _ = @import("config.zig");
     _ = @import("terminfo.zig");
@@ -102,7 +103,7 @@ test "every file with tests is named above" {
     while (std.c.readdir(dir)) |entry| {
         const name = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&entry.name)), 0);
         // `truetype.zig` is a module of its own (build.zig), and this file is the root.
-        if (!std.mem.endsWith(u8, name, ".zig") or std.mem.eql(u8, name, "truetype.zig") or std.mem.eql(u8, name, "main.zig")) continue;
+        if (!std.mem.endsWith(u8, name, ".zig") or std.mem.eql(u8, name, "truetype.zig") or std.mem.eql(u8, name, "ui_test.zig") or std.mem.eql(u8, name, "main.zig")) continue;
         var pb: [128]u8 = undefined;
         const text = try sys.readFile(a, try std.fmt.bufPrint(&pb, "src/{s}", .{name}), 4 << 20);
         defer a.free(text);

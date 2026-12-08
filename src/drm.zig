@@ -199,20 +199,7 @@ pub const Output = struct {
     }
 };
 
-pub const Buffer = struct {
-    handle: u32,
-    fb_id: u32,
-    pitch: u32,
-    size: usize,
-    width: u32,
-    height: u32,
-    pixels: []align(4096) u8,
-
-    pub fn row(self: *const Buffer, y: u32) []u32 {
-        const bytes = self.pixels[@as(usize, y) * self.pitch ..][0 .. self.width * 4];
-        return @alignCast(std.mem.bytesAsSlice(u32, bytes));
-    }
-};
+pub const Buffer = @import("canvas.zig").Canvas;
 
 pub const Device = struct {
     fd: c_int,
@@ -540,7 +527,7 @@ pub const Device = struct {
     }
 
     pub fn destroyBuffer(self: *Device, b: *Buffer) void {
-        _ = munmap(@ptrCast(b.pixels.ptr), b.size);
+        _ = munmap(@ptrCast(@alignCast(b.pixels.ptr)), b.size);
         var id: c_uint = b.fb_id;
         _ = call(self.fd, IOCTL_RMFB, &id);
         _ = call(self.fd, IOCTL_DESTROY_DUMB, &DestroyDumb{ .handle = b.handle });
@@ -584,23 +571,7 @@ pub fn connectorName(buf: []u8, connector_type: u32, type_id: u32) []const u8 {
 
 /// A mode the administrator asked for: `1920x1080` or `1920x1080@60`.
 /// Zero fields mean "any".
-pub const ModeRequest = struct {
-    w: u16 = 0,
-    h: u16 = 0,
-    hz: u32 = 0,
-
-    pub fn parse(text: []const u8) ?ModeRequest {
-        if (text.len == 0) return .{};
-        const x = std.mem.indexOfScalar(u8, text, 'x') orelse return null;
-        const at = std.mem.indexOfScalar(u8, text, '@');
-        if (at != null and at.? < x) return null;
-        const w = std.fmt.parseInt(u16, text[0..x], 10) catch return null;
-        const h = std.fmt.parseInt(u16, text[x + 1 .. at orelse text.len], 10) catch return null;
-        const hz: u32 = if (at) |a| (std.fmt.parseInt(u32, text[a + 1 ..], 10) catch return null) else 0;
-        if (w == 0 or h == 0) return null;
-        return .{ .w = w, .h = h, .hz = hz };
-    }
-};
+pub const ModeRequest = @import("modes.zig").ModeRequest;
 
 /// The requested mode if the display has it, else the preferred mode, else
 /// the largest progressive one.

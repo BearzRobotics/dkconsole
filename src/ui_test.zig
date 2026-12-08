@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Uses `dkconsole-ui` as another program would, by its module name only.
+
+const std = @import("std");
+const ui = @import("dkconsole-ui");
+const vt = @import("ghostty-vt");
+const termcore = @import("termcore");
+
+test "a program draws a terminal into its own memory with the console's renderer and settings" {
+    const a = std.testing.allocator;
+    var doc = try ui.settings.Document.parse(a, "[console]\nstatus-bar = \"bottom\"\n[commands]\nf5 = \"type htop\"\n");
+    defer doc.deinit();
+    const settings = ui.config.Settings.resolve(.{ .etc = &doc }, 0);
+    try std.testing.expectEqualStrings("bottom", settings.status_bar);
+    try std.testing.expectEqualStrings("htop", settings.commands.match(63, 0, false, false, false, false).?.text);
+
+    var font = try ui.psf.Font.parse(a, ui.psf.builtin_data[0].data);
+    defer font.deinit(a);
+    const fonts = [_]*const ui.psf.Font{&font};
+    // Twice the size, as on a dense screen: the caller chooses the scale.
+    const renderer = ui.render.Renderer.init(&fonts, 2);
+
+    var io: vt.TinyIo = .init;
+    var term = try vt.Terminal.init(io.io(), a, .{ .cols = 4, .rows = 1, .colors = try termcore.glue.terminalColors(a, termcore.schemes.scheme("campbell")) });
+    defer term.deinit(a);
+    var stream = term.vtStream();
+    defer stream.deinit();
+    stream.nextSlice("hi");
+    var state: vt.RenderState = .empty;
+    defer state.deinit(a);
+    try state.update(a, &term);
+
+    // A surface with padding at the end of each row, as a toolkit may give.
+    const width = 4 * renderer.cell_w;
+    const pitch = (width + 3) * 4;
+    const memory = try a.alignedAlloc(u8, .@"4", pitch * renderer.cell_h);
+    defer a.free(memory);
+    @memset(memory, 0);
+    const canvas: ui.canvas.Canvas = .{ .pitch = pitch, .width = width, .height = renderer.cell_h, .pixels = memory };
+    renderer.drawRow(&canvas, 0, 0, &state, 0, null);
+    const text = ui.render.pack(state.colors.foreground);
+    var lit: usize = 0;
+    for (0..canvas.height) |y| {
+        for (canvas.row(@intCast(y))) |pixel| lit += @intFromBool(pixel == text);
+        // Nothing is written past the picture.
+        for (memory[y * pitch + width * 4 .. (y + 1) * pitch]) |byte| try std.testing.expectEqual(@as(u8, 0), byte);
+    }
+    try std.testing.expect(lit > 0);
+}

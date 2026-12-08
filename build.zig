@@ -32,6 +32,16 @@ pub fn build(b: *std.Build) void {
     const truetype = b.createModule(.{ .root_source_file = b.path("src/truetype.zig"), .target = target, .optimize = optimize, .link_libc = true });
     mod.addImport("truetype", truetype);
 
+    // The drawing, fonts and settings for another program (src/ui.zig says how to take it).
+    const ui = b.addModule("dkconsole-ui", .{ .root_source_file = b.path("src/ui.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    ui.addImport("ghostty-vt", dkterm.module("ghostty-vt"));
+    ui.addImport("termcore", dkterm.module("termcore"));
+    ui.addImport("toml", toml.module("toml"));
+    ui.addImport("truetype", truetype);
+    for ([_][]const u8{ "16", "24", "32", "64" }, [_][]const u8{ "8x16", "12x24", "16x32", "32x64" }) |height, size| {
+        ui.addAnonymousImport(b.fmt("spleen{s}", .{height}), .{ .root_source_file = b.path(b.fmt("third_party/spleen/spleen-{s}.psfu", .{size})) });
+    }
+
     const exe = b.addExecutable(.{ .name = "dkconsole", .root_module = mod });
     // A rescue system must not need a dynamic loader.
     if (target.result.abi.isMusl()) exe.linkage = .static;
@@ -65,4 +75,9 @@ pub fn build(b: *std.Build) void {
     tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod, .filters = filters })).step);
     // A module runs only its own tests.
     tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = truetype, .filters = filters })).step);
+    const as_consumer = b.createModule(.{ .root_source_file = b.path("src/ui_test.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    as_consumer.addImport("dkconsole-ui", ui);
+    as_consumer.addImport("ghostty-vt", dkterm.module("ghostty-vt"));
+    as_consumer.addImport("termcore", dkterm.module("termcore"));
+    tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = as_consumer, .filters = filters })).step);
 }

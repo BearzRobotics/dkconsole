@@ -7,7 +7,7 @@ const std = @import("std");
 const termcore = @import("termcore");
 const toml = @import("toml");
 const ini = @import("tomlcfg.zig");
-const drm = @import("drm.zig");
+const modes = @import("modes.zig");
 const terminfo = @import("terminfo.zig");
 const binds = @import("binds.zig");
 const commands = @import("commands.zig");
@@ -148,7 +148,7 @@ pub fn check(key: *const Key, value: []const u8) ?[]const u8 {
                 for (key.choices) |c| if (std.mem.eql(u8, c, value)) return null;
                 return "not one of the known choices";
             }
-            if (std.mem.eql(u8, key.name, "mode") and drm.ModeRequest.parse(value) == null) return "expected WIDTHxHEIGHT or WIDTHxHEIGHT@HZ";
+            if (std.mem.eql(u8, key.name, "mode") and modes.ModeRequest.parse(value) == null) return "expected WIDTHxHEIGHT or WIDTHxHEIGHT@HZ";
             if (std.mem.eql(u8, key.name, "fallback") and (value.len == 0 or value[0] != '/')) return "must be a command starting with an absolute path";
             if (std.mem.eql(u8, key.name, "login-program") and value.len > 0 and value[0] != '/') return "must be an absolute path";
             if (std.mem.eql(u8, key.name, "term") and !terminfo.validName(value)) return "expected a terminal name such as xterm-256color or linux";
@@ -331,7 +331,7 @@ pub const Settings = struct {
     fallback_fonts: []const u8,
     font_size: u32,
     scale: u32,
-    mode: drm.ModeRequest,
+    mode: modes.ModeRequest,
     mode_text: []const u8,
     display: []const u8,
     login_program: []const u8,
@@ -408,7 +408,7 @@ pub const Settings = struct {
             .fallback_fonts = L.get(layers, vt, "fallback-fonts"),
             .font_size = L.int(layers, vt, "font-size"),
             .scale = @max(1, L.int(layers, vt, "scale")),
-            .mode = drm.ModeRequest.parse(L.get(layers, vt, "mode")) orelse .{},
+            .mode = modes.ModeRequest.parse(L.get(layers, vt, "mode")) orelse .{},
             .mode_text = L.get(layers, vt, "mode"),
             .display = L.get(layers, vt, "display"),
             .login_program = L.get(layers, vt, "login-program"),
