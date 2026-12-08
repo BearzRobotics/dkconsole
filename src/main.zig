@@ -68,6 +68,7 @@ test {
         _ = @import("canvas.zig");
         _ = @import("view.zig");
         _ = @import("boxes.zig");
+        _ = @import("select.zig");
         _ = @import("commands.zig");
     _ = @import("config.zig");
     _ = @import("terminfo.zig");

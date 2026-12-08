@@ -57,6 +57,22 @@ test "a program draws a terminal into its own memory with the console's renderer
     ui.view.drawStatusBar(.{ .renderer = &renderer, .settings = &settings, .colors = &state.colors, .layout = placed }, &whole);
     try std.testing.expectEqual(text, whole.row(placed.bar_y.?)[0]);
 
+    // Selecting by mouse, then by copy mode.
+    var sel: ui.select.Selector = .{};
+    try std.testing.expect(sel.press(&term, 0, 0));
+    sel.drag(&term, 1, 0, false);
+    try std.testing.expect(sel.release(&term));
+    const dragged = ui.select.text(a, &term).?;
+    defer a.free(dragged);
+    try std.testing.expectEqualStrings("hi", dragged);
+    sel.start(&term, .{ .x = 1, .y = 0 });
+    try std.testing.expectEqual(ui.select.Outcome.stay, sel.key(&term, ui.select.usCode(47, 'v'), false));
+    try std.testing.expectEqual(ui.select.Outcome.copy, sel.key(&term, ui.select.usCode(21, 'y'), false));
+    const marked = ui.select.text(a, &term).?;
+    defer a.free(marked);
+    try std.testing.expectEqualStrings("i", marked);
+    sel.end(&term);
+
     // The boxes, and a command run as the program's own user with its own environment.
     var popup: ui.boxes.Popup = .make("Command failed", "x", "not found", "");
     const frame: ui.view.Frame = .{ .renderer = &renderer, .settings = &settings, .colors = &state.colors, .layout = placed };

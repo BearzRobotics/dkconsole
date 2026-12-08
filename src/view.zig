@@ -53,6 +53,17 @@ pub fn layout(width: u32, height: u32, cell_w: u32, cell_h: u32, settings: *cons
     };
 }
 
+/// A cell of the grid.
+pub const Cell = struct { col: u16, row: u16 };
+
+/// The cell at pixel (x, y), or the nearest one for a point outside the grid.
+pub fn cellAt(frame: Frame, x: i32, y: i32) Cell {
+    const at = frame.layout;
+    const col = @min(@as(u32, at.cols) - 1, (@as(u32, @intCast(@max(0, x))) -| at.origin_x) / frame.renderer.cell_w);
+    const row = @min(@as(u32, at.rows) - 1, (@as(u32, @intCast(@max(0, y))) -| at.origin_y) / frame.renderer.cell_h);
+    return .{ .col = @intCast(col), .row = @intCast(row) };
+}
+
 /// What the drawing below needs of one frame.
 pub const Frame = struct {
     renderer: *const render.Renderer,
