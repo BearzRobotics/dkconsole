@@ -342,7 +342,9 @@ pub const Renderer = struct {
         y: usize,
         cursor: ?Cursor,
     ) void {
-        self.drawRowPass(buf, origin_x, origin_y, state, y, cursor, .all);
+        if (self.backdrop == null) return self.drawRowPass(buf, origin_x, origin_y, state, y, cursor, .all);
+        // Cells with no colour of their own show the picture: that takes the layers, one by one.
+        for ([_]Pass{ .base, .backgrounds, .text }) |pass| self.drawRowPass(buf, origin_x, origin_y, state, y, cursor, pass);
     }
 
     pub fn drawRowPass(

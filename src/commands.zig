@@ -241,23 +241,47 @@ pub const Running = struct {
         const nonblock: u32 = @bitCast(linux.O{ .NONBLOCK = true });
         if (linux.errno(linux.fcntl(ends[0], linux.F.SETFL, nonblock)) != .SUCCESS) return error.Failed;
 
+        const own = if (user.uid == linux.getuid() and user.uid == linux.geteuid()) inherited else null;
+        const home = if (own) |list| homeIn(list) orelse user.home else user.home;
+
+        // Closed by the child once it has its own process group, so that `end` can reach it.
+        var ready: [2]i32 = undefined;
+        if (linux.errno(linux.pipe2(&ready, .{ .CLOEXEC = true })) != .SUCCESS) return error.Failed;
+        defer _ = sys.close(ready[0]);
+
         // libc's fork: see sys.zig.
         const forked = std.c.fork();
-        if (forked < 0) return error.Failed;
+        if (forked < 0) {
+            _ = sys.close(ready[1]);
+            return error.Failed;
+        }
         if (forked == 0) {
             @import("vt.zig").forgetTaken();
-            const own = if (user.uid == linux.getuid() and user.uid == linux.geteuid()) inherited else null;
-            become(user, line_z, ends[1], own orelse &envp);
+            become(user, home, line_z, ends[1], ready, own orelse &envp);
         }
+        _ = sys.close(ready[1]);
+        var byte: [1]u8 = undefined;
+        while (linux.errno(linux.read(ready[0], &byte, 1)) == .INTR) {}
         self.* = .{ .pid = @intCast(forked), .group = @intCast(forked), .fd = ends[0] };
         self.line_len = @min(line.len, self.line.len);
         @memcpy(self.line[0..self.line_len], line[0..self.line_len]);
     }
 
+    fn homeIn(env: Environment) ?[:0]const u8 {
+        var i: usize = 0;
+        while (env[i]) |entry| : (i += 1) {
+            const text = std.mem.span(entry);
+            if (std.mem.startsWith(u8, text, "HOME=") and text.len > 5) return text[5..];
+        }
+        return null;
+    }
+
     /// The child's side: only system calls, nothing that allocates or locks.
-    fn become(user: *const User, line: [:0]const u8, errors: i32, envp: [*:null]const ?[*:0]const u8) noreturn {
+    fn become(user: *const User, home: [:0]const u8, line: [:0]const u8, errors: i32, ready: [2]i32, envp: [*:null]const ?[*:0]const u8) noreturn {
         @import("vt.zig").defaultSignals();
         _ = linux.setsid();
+        _ = linux.close(ready[0]);
+        _ = linux.close(ready[1]);
         const null_fd = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
         if (linux.errno(null_fd) != .SUCCESS) linux.exit_group(cannot_start);
         if (linux.errno(linux.dup2(@intCast(null_fd), 0)) != .SUCCESS) linux.exit_group(cannot_start);
@@ -271,7 +295,7 @@ pub const Running = struct {
         }
         if (linux.getuid() != user.uid or linux.geteuid() != user.uid) linux.exit_group(cannot_start);
         _ = linux.syscall1(.umask, 0o022);
-        if (linux.errno(linux.chdir(user.home.ptr)) != .SUCCESS) _ = linux.chdir("/");
+        if (linux.errno(linux.chdir(home.ptr)) != .SUCCESS) _ = linux.chdir("/");
         const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", line.ptr };
         _ = linux.execve("/bin/sh", &argv, envp);
         linux.exit_group(cannot_start);
@@ -377,8 +401,20 @@ pub const Set = struct {
         return null;
     }
 
+    /// Tells every command to go, without waiting for it.
     pub fn end(self: *Set) void {
         for (&self.slots) |*r| r.end();
+    }
+
+    /// Collects the children that have exited; false while one has yet to. A program that goes on
+    /// running after `end` calls this from a timer until true, or the last ones stay as zombies.
+    pub fn reaped(self: *Set) bool {
+        var all = true;
+        for (&self.slots) |*r| {
+            if (r.pid > 0 and r.quiet) _ = r.reap();
+            if (r.pid > 0) all = false;
+        }
+        return all;
     }
 };
 

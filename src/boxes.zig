@@ -66,6 +66,8 @@ pub const Has = struct {
     blank: bool = true,
     screenshot: bool = true,
     record: bool = false,
+    /// A right click copies; elsewhere it may open a menu.
+    right_click: bool = true,
 };
 
 const HelpLine = struct { keys: []const u8, text: []const u8 };
@@ -121,10 +123,12 @@ pub const Help = struct {
         _ = self.bound(table, &.{ .scroll_up, .scroll_down }, "scroll back and forward");
         _ = self.bound(table, &.{ .scroll_top, .scroll_bottom }, "oldest line / newest line");
         self.add("Drag, left button", "select (copies on release)");
-        const click = "Right click / ";
-        const copy = table.describe(self.text[self.len][click.len..], &.{.copy});
-        @memcpy(self.text[self.len][0..click.len], click);
-        self.add(self.text[self.len][0..if (copy.len == 0) click.len - 3 else click.len + copy.len], "copy the selection");
+        if (has.right_click) {
+            const click = "Right click / ";
+            const copy = table.describe(self.text[self.len][click.len..], &.{.copy});
+            @memcpy(self.text[self.len][0..click.len], click);
+            self.add(self.text[self.len][0..if (copy.len == 0) click.len - 3 else click.len + copy.len], "copy the selection");
+        } else _ = self.bound(table, &.{.copy}, "copy the selection");
         if (!self.bound(table, &.{.paste}, "paste (middle click too)")) self.add("Middle click", "paste");
         if (self.bound(table, &.{.copy_mode}, "copy mode, without a mouse:")) {
             self.add("", "  arrows move, v or V selects");
@@ -250,7 +254,8 @@ test "help for a window leaves out the keys that only a console has" {
     var help: Help = .{};
     help.fill(&settings.binds, .{});
     const console_lines = help.len;
-    help.fill(&settings.binds, .{ .tty = false, .blank = false, .screenshot = false });
+    help.fill(&settings.binds, .{ .tty = false, .blank = false, .screenshot = false, .right_click = false });
+    for (help.lines[0..help.len]) |l| try std.testing.expect(std.mem.indexOf(u8, l.keys, "Right click") == null);
     try std.testing.expect(help.len + 4 <= console_lines);
     for (help.lines[0..help.len]) |l| try std.testing.expect(std.mem.indexOf(u8, l.text, "tty") == null);
 }

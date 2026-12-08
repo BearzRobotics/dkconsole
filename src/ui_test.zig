@@ -88,4 +88,29 @@ test "a program draws a terminal into its own memory with the console's renderer
         _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 5_000_000 }, null);
     } else return error.NeverEnded;
     try std.testing.expect(std.mem.indexOfScalar(u8, failed.why, '4') != null);
+
+    // It starts in the home its environment names, and nothing is left behind after `end`.
+    const elsewhere = [_:null]?[*:0]const u8{"HOME=/tmp"};
+    try std.testing.expect(running.run("test \"$(pwd)\" = /tmp && exit 5; exit 6", std.os.linux.getuid(), "linux", &elsewhere) == null);
+    const where = for (0..2000) |_| {
+        if (running.failure(&why)) |f| break f;
+        _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 5_000_000 }, null);
+    } else return error.NeverEnded;
+    try std.testing.expect(std.mem.indexOfScalar(u8, where.why, '5') != null);
+    try std.testing.expect(running.run("sleep 30", std.os.linux.getuid(), "linux", null) == null);
+    running.end();
+    for (0..2000) |_| {
+        if (running.reaped()) break;
+        _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 5_000_000 }, null);
+    }
+    try std.testing.expect(running.reaped());
+
+    // One call draws a row with the picture behind it.
+    const picture = try a.alloc(u32, 640 * 200);
+    defer a.free(picture);
+    @memset(picture, 0x123456);
+    var over = renderer;
+    over.backdrop = picture;
+    over.drawRow(&whole, 0, 0, &state, 0, null);
+    try std.testing.expectEqual(@as(u32, 0x123456), whole.row(0)[3 * renderer.cell_w]);
 }

@@ -114,7 +114,10 @@ fn expandTo(w: *std.Io.Writer, template: []const u8, f: Fields) !void {
         if (std.mem.eql(u8, name, "host")) {
             try w.writeAll(f.host);
         } else if (std.mem.eql(u8, name, "vt")) {
-            try w.print("{d}", .{f.vt});
+            // 0 is no virtual terminal, as in a window: "tty{vt}" then says nothing at all.
+            if (f.vt != 0) try w.print("{d}", .{f.vt}) else if (std.mem.endsWith(u8, w.buffered(), "tty")) {
+                w.end -= 3;
+            }
         } else if (std.mem.eql(u8, name, "help")) {
             try w.writeAll(f.help);
         } else if (std.mem.eql(u8, name, "date")) {
@@ -217,4 +220,11 @@ test "now reads a plausible clock and host name" {
     try testing.expect(f.month >= 1 and f.month <= 12);
     try testing.expect(f.weekday <= 6 and f.second <= 59);
     try testing.expect(f.host.len > 0);
+}
+
+test "with no virtual terminal, the tty is not named" {
+    var out: [64]u8 = undefined;
+    var f = sample;
+    f.vt = 0;
+    try std.testing.expectEqualStrings("bearz  /", expand(&out, "{host} tty{vt} /{vt}", f));
 }

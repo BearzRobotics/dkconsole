@@ -7,6 +7,7 @@
   and behave as it did.
 - Letters a font lacks are no longer boxes when the font is not the size of a built-in one (such as 14
   pixels tall): the built-in letter is fitted into the cell.
+- A command stopped just as it starts, by logging out, no longer keeps running.
 
 ## 0.6.0
 
