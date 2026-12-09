@@ -33,6 +33,11 @@ mode = ""
 # otherwise show the picture centred. To use one only, name its connector
 # (HDMI-A-1, DP-2, eDP-1); `dkconsole report` lists the names.
 display = ""
+# "mirror": every monitor shows the same console. "separate": each monitor has
+# its own terminal and login; super+tab (bind-next-screen) or pushing the mouse
+# off the side moves the keyboard between them. Only here and in [vt.N], not in a
+# user's file: changing it ends the logins on the other monitors.
+monitors = "mirror"
 # The program that asks for the user name and password. Empty: the first of
 # /bin/login, /usr/bin/login, /sbin/login, /usr/sbin/login that exists.
 login-program = ""
@@ -143,7 +148,7 @@ image-max-megapixels = 50
 # Print Screen (or Shift+F3) saves a PNG of the screen here as
 # dkconsole-ttyN-YYYYMMDD-HHMMSS.png, readable by its owner only. The directory must exist.
 # Empty: the logged-in user's ~/Pictures (their home if there is none), written with their rights;
-# nothing saved with nobody logged in (or as root) unless a path is set here. A path, or ~/something
+# nothing saved with nobody logged in unless a path is set here. A path, or ~/something
 # for a user's own directory. At most one screenshot a second.
 screenshot-dir = ""
 
@@ -155,6 +160,11 @@ screenshot-dir = ""
 record-dir = ""
 # A recording stops by itself after this many minutes.
 record-max-minutes = 60
+
+# Record a microphone with the video. Empty: no sound. "default" is your usual input; or name one,
+# from `pactl list short sources` (with PulseAudio or PipeWire) or `arecord -L` (ALSA).
+# The mark reads REC+MIC while sound is being recorded.
+record-audio = ""
 
 # ---- Input -------------------------------------------------------------------
 # Key repeat on every keyboard: milliseconds before a held key repeats, and
@@ -184,6 +194,8 @@ bind-scroll-up = "shift+pageup"
 bind-scroll-down = "shift+pagedown"
 bind-scroll-top = "shift+home"
 bind-scroll-bottom = "shift+end"
+# Move the keyboard to the next monitor, with monitors = "separate".
+bind-next-screen = "super+tab"
 
 # ---- Power and bell ----------------------------------------------------------
 # Seconds without input before the screen goes black (0: never). Any key or
@@ -200,12 +212,13 @@ visual-bell = false
 # may set only how the console looks and feels (the status bar and clock, colors,
 # cursor, scrollbar, padding, font-size, scale, visual-bell, blank-timeout, key
 # repeat, mouse, scrollback-lines, font, fallback-fonts, mode, display, osc52,
-# screenshot-dir, record-dir, record-max-minutes, background-image, background-opacity,
-# bind-*, clock-overlay*, and [commands]); a user's commands run with that user's rights only.
+# screenshot-dir, record-dir, record-max-minutes, record-audio, background-image, background-opacity,
+# bind-* except bind-next-screen, clock-overlay*, and [commands]); a user's commands run with that user's rights only.
 # Files a user names are read with that user's rights. `locked` takes settings
 # away from users as well:
 #   locked = "status-bar, blank-timeout"
-# `dkconsole config tui` run without sudo edits the user's own file.
+# `dkconsole config tui` run without sudo edits the user's own file; root edits its
+# own with --user.
 locked = ""
 
 # ---- Commands ----------------------------------------------------------------

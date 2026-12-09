@@ -38,7 +38,7 @@ read from it in effect.
 .PP
 Users may set only how the console looks and feels (status bar and clock, colours, cursor, scrollbar,
 padding, font\-size, scale, visual\-bell, blank\-timeout, key repeat, mouse, scrollback\-lines, font,
-fallback\-fonts, mode, display, osc52, screenshot\-dir, record\-dir, record\-max\-minutes, background\-image, background\-opacity, bind\-*, clock\-overlay*, and [commands]). A user's commands run with that user's rights. Files a user
+fallback\-fonts, mode, display, osc52, screenshot\-dir, record\-dir, record\-max\-minutes, record\-audio, background\-image, background\-opacity, bind\-* except bind\-next\-screen, clock\-overlay*, and [commands]). A user's commands run with that user's rights. Files a user
 names (fonts, a background picture) are read with that user's rights. Settings that choose a program run
 or a file read with the console's rights
 (login\-program, issue\-file, term, colorterm, fallback, locked, image\-memory, image\-max\-megapixels, log\-level,
@@ -96,6 +96,11 @@ Display mode, WIDTHxHEIGHT or WIDTHxHEIGHT@HZ, for example "1920x1080". Empty, o
 (default (empty))
 .br
 Empty: every connected monitor shows the console, mirrored. Screens of different sizes use the smallest one's resolution where they have it, and otherwise show the picture centred. To use one only, name its connector (HDMI\-A\-1, DP\-2, eDP\-1); `dkconsole report` lists the names.
+.TP
+.B monitors
+(default mirror)
+.br
+mirror: every monitor shows the same console. separate: each monitor has its own terminal and login; super+tab (bind\-next\-screen), or pushing the mouse off the side, moves the keyboard between them, and the screen without it shows a hollow cursor. Switching tty takes all of them at once. If a monitor is unplugged its login keeps running, and the same key shows it on the one left. Not for a user's own file: changing it ends the logins on the other monitors. In this mode a user's display, mode and mouse are ignored: they are for the whole machine.
 .TP
 .B login\-program
 (default (empty))
@@ -265,12 +270,15 @@ The largest picture (kitty graphics) the terminal will decode, in millions of pi
 .B screenshot\-dir
 (default (empty))
 .br
-Print Screen (or Shift+F3) saves a PNG of the screen here as dkconsole\-ttyN\-YYYYMMDD\-HHMMSS.png, readable by its owner only. The directory must exist. Empty: the logged\-in user's ~/Pictures (their home if there is none), written with their rights; nothing saved with nobody logged in (or as root) unless a path is set here. A path, or ~/something for a user's own directory. At most one screenshot a second.
+Print Screen (or Shift+F3) saves a PNG of the screen here as dkconsole\-ttyN\-YYYYMMDD\-HHMMSS.png, readable by its owner only. The directory must exist. Empty: the logged\-in user's ~/Pictures (their home if there is none), written with their rights; nothing saved with nobody logged in unless a path is set here. A path, or ~/something for a user's own directory. At most one screenshot a second.
 .TP
 .B record\-dir
 (default (empty))
 .br
 Shift+F4 starts and stops a video of the screen, if ffmpeg is installed (/usr/bin, /usr/local/bin or /bin). It is saved here as dkconsole\-ttyN\-YYYYMMDD\-HHMMSS.mkv, readable by its owner only, and ffmpeg runs with that user's rights. The directory must exist. Empty: the user's ~/Videos (their home if there is none). Only inside a login; logging out ends it. A red REC at the top right shows it is running. Nothing is recorded while another VT is shown or the screen is blank.
+.TP
+.B record\-audio
+Record a microphone with the video. Empty (the default): no sound. "default", or the name of a source from \fBpactl list short sources\fR (PulseAudio or PipeWire) or \fBarecord \-L\fR (ALSA, used where the user runs no sound server). The mark reads REC+MIC while sound is recorded.
 .TP
 .B record\-max\-minutes
 (default 60)
@@ -357,6 +365,11 @@ Go to the oldest line kept. See bind\-copy for how keys are written.
 .br
 Go to the newest line. See bind\-copy for how keys are written.
 .TP
+.B bind\-next\-screen
+(default super+tab)
+.br
+Move the keyboard to the next monitor, with monitors = separate. With one screen the key goes to the program.
+.TP
 .B blank\-timeout
 (default 0)
 .br
@@ -370,7 +383,7 @@ Flash a frame around the screen when a program rings the bell (BEL).
 .B locked
 (default (empty))
 .br
-Every user may keep their own settings in ~/.config/dkconsole/config.toml (same keys, a [console] table and [vt.N] tables); they apply while that user is logged in on a console and are taken off at logout. This file stays the default. A user may set only how the console looks and feels (the status bar and clock, colors, cursor, scrollbar, padding, font\-size, scale, visual\-bell, blank\-timeout, key repeat, mouse, scrollback\-lines, font, fallback\-fonts, mode, display, osc52, screenshot\-dir, record\-dir, record\-max\-minutes, background\-image, background\-opacity, bind\-*, clock\-overlay*, and [commands]); a user's commands run with that user's rights only. `locked` takes settings away from users as well: locked = "status\-bar, blank\-timeout" `dkconsole config tui` run without sudo edits the user's own file.
+Every user may keep their own settings in ~/.config/dkconsole/config.toml (same keys, a [console] table and [vt.N] tables); they apply while that user is logged in on a console and are taken off at logout. This file stays the default. A user may set only how the console looks and feels (the status bar and clock, colors, cursor, scrollbar, padding, font\-size, scale, visual\-bell, blank\-timeout, key repeat, mouse, scrollback\-lines, font, fallback\-fonts, mode, display, osc52, screenshot\-dir, record\-dir, record\-max\-minutes, record\-audio, background\-image, background\-opacity, bind\-* except bind\-next\-screen, clock\-overlay*, and [commands]); a user's commands run with that user's rights only. `locked` takes settings away from users as well: locked = "status\-bar, blank\-timeout" `dkconsole config tui` run without sudo edits the user's own file; root edits its own with \-\-user.
 .SH FILES
 .TP
 .I /etc/dkconsole/config.toml

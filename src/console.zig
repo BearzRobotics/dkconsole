@@ -27,6 +27,7 @@ const terminfo = @import("terminfo.zig");
 const keycompat = @import("keycompat.zig");
 const binds = @import("binds.zig");
 const commands = @import("commands.zig");
+const screens = @import("screens.zig");
 const record = @import("record.zig");
 const status = @import("status.zig");
 const view = @import("view.zig");
@@ -177,12 +178,18 @@ const max_osc52_bytes = 1 << 20;
 
 const login_paths = [_][:0]const u8{ "/bin/login", "/usr/bin/login", "/sbin/login", "/usr/sbin/login" };
 
-pub const Options = struct { vt: u32 };
+pub const Options = struct {
+    vt: u32,
+    /// Started by the console on the VT for another monitor (screens.zig).
+    screen: bool = false,
+};
 
 pub fn run(allocator: std.mem.Allocator, opts: Options) u8 {
     sys.dropGroups();
     var c: Console = .{ .allocator = allocator, .vt_num = opts.vt };
-    return c.main();
+    if (!opts.screen) return c.main();
+    c.link = screens.link();
+    return c.screenMain();
 }
 
 const Damage = struct {
@@ -339,6 +346,37 @@ pub const Console = struct {
     flip_pending: bool = false,
     /// The screens yet to report the flip.
     flips_waiting: u32 = 0,
+    /// For a screen of another monitor, its socket to the console on the VT; -1 for that console.
+    link: i32 = -1,
+    /// The screens started for the other monitors, and those monitors.
+    followers: [drm.max_screens - 1]screens.Follower = @splat(.{}),
+    extra: [drm.max_screens - 1]drm.Output = undefined,
+    extra_len: usize = 0,
+    /// Where the keyboard is: 0 here, else the follower before that number.
+    focus: usize = 0,
+    /// Our monitor is lent to a screen that has none of its own.
+    lent: bool = false,
+    /// This screen has the keyboard.
+    focused: bool = true,
+    /// The key that moved the keyboard, until it is let go.
+    switch_code: ?u16 = null,
+    /// A screen's: the modifiers held, as of the last mouse event.
+    sent_mods: struct { shift: bool = false, ctrl: bool = false, alt: bool = false } = .{},
+    /// How far the mouse has been pushed past the side of the screen.
+    push: i32 = 0,
+    hotplug_fd: i32 = -1,
+    hotplug_at: ?i64 = null,
+    /// When to start again a screen that died.
+    screens_at: ?i64 = null,
+    /// The administrator's keys, which are the ones that move the keyboard.
+    seat_binds: @import("binds.zig").Table = .{ .lists = @splat(.{}) },
+    /// The screen being typed at ended: nothing is typed anywhere until the user says where.
+    parked: bool = false,
+    /// This console's own monitor, so that unplugging another does not move anyone.
+    home_port: u32 = 0,
+    /// Mouse buttons down, as bits: a drag does not cross to another screen.
+    buttons_down: u8 = 0,
+    activity_sent_ms: i64 = 0,
     /// Until when the next key is named to the program, and the key that was, until it is let go.
     capture_until: ?i64 = null,
     captured_code: ?u16 = null,
@@ -526,6 +564,8 @@ pub const Console = struct {
         }
 
         self.watchConfig();
+        self.hotplug_fd = screens.watchHotplug();
+        if (self.hotplug_fd < 0) log.warn("a monitor plugged in will only be seen on the next switch to this VT", .{});
         log.info("running: {d}x{d} cells, login {s}", .{ self.cols, self.rows, if (self.login_running) "started" else "NOT running" });
         self.loop();
         log.info("stopping", .{});
@@ -538,6 +578,53 @@ pub const Console = struct {
         }
         self.vtdev.close();
         return 0;
+    }
+
+    /// A console for one of the other monitors. It has a terminal and login of its own; the VT,
+    /// the keyboard and the choice of monitor are the other console's.
+    fn screenMain(self: *Console) u8 {
+        const a = self.allocator;
+        sys.log_vt = self.vt_num;
+        sys.joinLogFile(fallback.state_dir, self.vt_num);
+        self.vtdev = .{ .fd = -1, .num = self.vt_num };
+        self.focused = false;
+        self.loadSettings();
+        self.sig_fd = vtmod.installSignals() orelse return 1;
+        self.input = evdev.Input.init(a);
+        self.keymap = kbd.Keymap.init(a);
+        self.decoder = kbd.Decoder.init(&self.keymap);
+
+        // Nothing can be laid out before there is a monitor.
+        const lent_fd = while (true) {
+            if (!screens.wait(self.link, -1)) return 1;
+            switch (screens.receive(self.link)) {
+                .closed => return 0,
+                .nothing => {},
+                .message => |m| switch (m.message) {
+                    .show => if (m.fd) |fd| break fd,
+                    .focus => |f| self.focused = f.on,
+                    // The monitor asked back before it was ever used.
+                    .hide => _ = screens.send(self.link, .hidden, null),
+                    else => {},
+                },
+            }
+        };
+        self.dev = .{ .fd = lent_fd };
+        self.dev.?.want = self.settings.mode;
+        self.out = self.dev.?.probe(a) catch |e| {
+            log.err("screen: no display in what was lent: {s}", .{@errorName(e)});
+            return 1;
+        };
+        self.buildLayout() catch return 1;
+        self.setupTerminal() catch return 1;
+        self.startLogin();
+        self.ffmpeg = record.find();
+        self.last_input_ms = nowMs();
+        self.takeDisplay();
+        self.watchConfig();
+        self.loop();
+        self.shutdown();
+        return @intFromBool(self.failed or self.use_fallback);
     }
 
     /// Notes how this start ended. Only unclean ends count against the VT.
@@ -556,13 +643,14 @@ pub const Console = struct {
     fn shutdown(self: *Console) void {
         self.stopRecording("recording saved");
         self.endCommands();
+        self.stopScreens();
         self.releaseDisplayResources();
         self.input.deinit();
         self.keymap.deinit();
         if (self.dev) |*d| d.close();
         // Back to a text console for whoever comes next, and first: ending the
         // login can take a while, and nothing may hold the VT meanwhile.
-        self.vtdev.restoreText();
+        if (self.link < 0) self.vtdev.restoreText();
         self.pty.deinit();
         self.outbox.deinit(self.allocator);
     }
@@ -574,6 +662,7 @@ pub const Console = struct {
         self.docs_loaded = true;
         self.reloadUserDoc();
         self.settings = config.Settings.resolve(.{ .user = if (self.session_uid != null) &self.user_doc else null, .etc = &self.etc_doc, .defaults = &self.defs_doc }, self.vt_num);
+        self.keepSeatSettings();
         self.scheme = termcore.schemes.scheme(self.settings.color_scheme);
         config.applyColors(&self.scheme, self.settings);
         sys.log_level = sys.parseLevel(self.settings.log_level);
@@ -584,6 +673,18 @@ pub const Console = struct {
             self.settings.mode_text,     self.settings.display,          self.settings.issue_file,
             self.settings.login_program,
         });
+    }
+
+    /// With separate screens, two people may be at one keyboard and one graphics card: what moves the
+    /// keyboard and shares out the monitors is not for either of them to set.
+    fn keepSeatSettings(self: *Console) void {
+        const admin = config.Settings.resolve(.{ .user = null, .etc = &self.etc_doc, .defaults = &self.defs_doc }, self.vt_num);
+        self.seat_binds = admin.binds;
+        if (!self.settings.separate_screens) return;
+        self.settings.display = admin.display;
+        self.settings.mode = admin.mode;
+        self.settings.mode_text = admin.mode_text;
+        self.settings.mouse = admin.mouse;
     }
 
     /// Reads the logged-in user's own settings, if there is a user: `~/.config/dkconsole/config.toml`,
@@ -711,7 +812,6 @@ pub const Console = struct {
             sys.shellChildUid(self.allocator, self.pty.pid),
         ) orelse return;
         self.session_known = true;
-        if (uid == 0) return;
         self.session_uid = uid;
         log.info("session of user {d} began; reading their settings", .{uid});
         self.reloadConfig(dirty);
@@ -790,6 +890,7 @@ pub const Console = struct {
             return false;
         };
         d.want = self.settings.mode;
+        d.separate = self.settings.separate_screens;
         d.setDisplay(self.settings.display);
         self.logDisplays(&d);
         const out = d.probe(self.allocator) catch |e| {
@@ -798,7 +899,7 @@ pub const Console = struct {
             return false;
         };
         self.dev = d;
-        self.out = out;
+        self.out = self.divide(out);
         self.logScreens();
         self.buildLayout() catch {
             d.close();
@@ -1037,8 +1138,9 @@ pub const Console = struct {
         self.display_retry_at = null;
         // After a failure, open the card afresh: the one held may be gone (a GPU driver taking over
         // from simpledrm, or being reloaded).
-        if (self.display_failures > 0) {
+        if (self.display_failures > 0 and self.link < 0) {
             if (drm.Device.openFirst(self.allocator, self.settings.display)) |fresh| {
+                self.takeBackAll();
                 if (self.dev) |*old| old.close();
                 self.dev = fresh;
             } else |e| log.warn("acquire: cannot open a display device again ({s})", .{@errorName(e)});
@@ -1048,8 +1150,11 @@ pub const Console = struct {
         d.setMaster();
         // Outputs are probed again on every acquire (SPEC.md 5.11).
         d.want = self.settings.mode;
-        d.setDisplay(self.settings.display);
-        if (d.probe(self.allocator)) |o| {
+        d.separate = self.settings.separate_screens;
+        // A screen is lent one monitor, and sees no other.
+        d.setDisplay(if (self.link < 0) self.settings.display else "");
+        if (d.probe(self.allocator)) |all| {
+            const o = if (self.link < 0) self.divide(all) else all;
             const resized = o.width() != self.out.width() or o.height() != self.out.height();
             log.info("acquire: {d}x{d} on {d} screen(s){s}", .{ o.width(), o.height(), o.len, if (resized) " (changed)" else "" });
             self.out = o;
@@ -1061,9 +1166,26 @@ pub const Console = struct {
             }
         } else |e| log.warn("acquire: probing the outputs failed ({s}); keeping the old mode", .{@errorName(e)});
 
+        self.makeBuffers();
+    }
+
+    /// The rest of taking the display, once what to show it on is known.
+    fn makeBuffers(self: *Console) void {
+        const d = &(self.dev orelse return);
         for (0..2) |i| {
             self.bufs[i] = d.createBuffer(self.out.fb_w, self.out.fb_h) catch |e| {
-                log.err("acquire: cannot create frame buffer {d} ({s})", .{ i, @errorName(e) });
+                log.err("acquire: cannot create a {d}x{d} frame buffer ({s}, errno {d})", .{ self.out.fb_w, self.out.fb_h, @errorName(e), sys.errno() });
+                // A picture on one monitor is better than none: mirroring needs the largest buffer.
+                if (self.out.len > 1) {
+                    log.warn("acquire: using the first monitor only", .{});
+                    self.freeBuffers();
+                    self.out = .arrange(&.{self.out.list[0].out});
+                    self.buildLayout() catch {};
+                    self.resizeTerminal();
+                    // Look again, from all of them, next time.
+                    self.layout_stale = true;
+                    return self.makeBuffers();
+                }
                 return self.displayFailed();
             };
         }
@@ -1093,6 +1215,10 @@ pub const Console = struct {
         for (&self.damage) |*dm| dm.full = true;
         log.debug("acquire: done", .{});
         self.draw(0);
+        if (self.link < 0) {
+            self.lent = false;
+            self.placeScreens();
+        }
     }
 
     /// Never keeps a blank VT for good: tries again shortly, with the keyboard
@@ -1101,6 +1227,8 @@ pub const Console = struct {
         self.freeBuffers();
         if (self.display_failures >= display_retry_ms.len) {
             log.warn("acquire: giving up on the display", .{});
+            // A screen waits to be shown again: the monitor may have been taken back meanwhile.
+            if (self.link >= 0) return;
             self.use_fallback = true;
             self.quit = true;
             return;
@@ -1132,6 +1260,7 @@ pub const Console = struct {
         self.decoder.reset();
         self.selecting = false;
         self.sb_dragging = false;
+        self.buttons_down = 0;
         self.sel.cancel(&self.term);
     }
 
@@ -1139,6 +1268,8 @@ pub const Console = struct {
     /// acknowledgement is sent no matter what, or the user cannot leave.
     fn release(self: *Console) void {
         log.debug("release: another VT is being shown", .{});
+        self.takeBackAll();
+        self.lent = false;
         if (self.dev) |*d| {
             d.dropMaster();
         }
@@ -1149,6 +1280,386 @@ pub const Console = struct {
     fn onAcquire(self: *Console) void {
         self.vtdev.ackAcquire();
         self.acquire();
+    }
+
+    // ---- a screen for each monitor ------------------------------------------------
+
+    /// With every monitor out there is nothing to move to: the picture stays as it is until one
+    /// comes back.
+    fn anyMonitor(self: *Console) bool {
+        const d = &(self.dev orelse return false);
+        _ = d.probe(self.allocator) catch return false;
+        return true;
+    }
+
+    /// With separate screens this console keeps the first monitor and notes the others.
+    fn divide(self: *Console, all: drm.Screens) drm.Screens {
+        self.extra_len = 0;
+        if (!self.settings.separate_screens) {
+            self.stopScreens();
+            return all;
+        }
+        if (all.len == 0) return all;
+        const ours = self.ownMonitor(all.list[0..all.len]);
+        if (self.home_port == 0) self.home_port = portOf(&all.list[ours].out);
+        for (all.list[0..all.len], 0..) |screen, i| if (i != ours) {
+            self.extra[self.extra_len] = screen.out;
+            self.extra_len += 1;
+        };
+        return .arrange(&.{all.list[ours].out});
+    }
+
+    /// The port a monitor is in: its kind of socket and which one of that kind.
+    fn portOf(out: *const drm.Output) u32 {
+        return out.connector_type << 16 | out.connector_type_id;
+    }
+
+    /// Our own monitor; while it is out, one that no screen is using.
+    fn ownMonitor(self: *const Console, all: []const drm.Screen) usize {
+        for (all, 0..) |*screen, i| if (portOf(&screen.out) == self.home_port) return i;
+        for (all, 0..) |*screen, i| {
+            for (&self.followers) |*f| {
+                if (f.alive() and f.port == portOf(&screen.out)) break;
+            } else return i;
+        }
+        return 0;
+    }
+
+    /// The screen for a port: the one that had it before, or a free place.
+    fn screenFor(self: *const Console, port: u32) ?usize {
+        for (&self.followers, 0..) |*f, i| if (f.port == port) return i;
+        for (&self.followers, 0..) |*f, i| if (!f.alive() and f.port == 0) return i;
+        for (&self.followers, 0..) |*f, i| if (!f.alive()) return i;
+        return null;
+    }
+
+    fn anyScreens(self: *const Console) bool {
+        for (&self.followers) |*f| if (f.alive()) return true;
+        return false;
+    }
+
+    /// Gives each other monitor to its screen, starting the screen if there is none yet.
+    fn placeScreens(self: *Console) void {
+        self.screens_at = null;
+        for (self.extra[0..self.extra_len]) |*out| {
+            const i = self.screenFor(portOf(out)) orelse continue;
+            const f = &self.followers[i];
+            if (f.port != portOf(out)) {
+                f.port = portOf(out);
+                f.deaths = 0;
+            }
+            if (!f.alive()) {
+                // Not one that keeps dying, nor before the last one is gone.
+                if (f.deaths >= 3 or !f.reap() or !f.start(self.vt_num)) continue;
+                _ = screens.send(f.sock, .{ .focus = .{ .on = self.focus == i + 1 } }, null);
+            }
+            if (f.lessee == 0) self.lendTo(i, out);
+        }
+        if (self.focus > 0 and self.followers[self.focus - 1].lessee == 0) self.lendOurs();
+    }
+
+    fn lendTo(self: *Console, i: usize, out: *const drm.Output) void {
+        const d = &(self.dev orelse return);
+        const f = &self.followers[i];
+        const lease = d.lease(out) orelse return;
+        defer _ = sys.close(lease.fd);
+        if (screens.send(f.sock, .show, lease.fd)) f.lessee = lease.id else d.revoke(lease.id);
+    }
+
+    /// For a screen that has no monitor of its own (it was unplugged): it is shown on ours.
+    fn lendOurs(self: *Console) void {
+        if (self.focus == 0 or self.out.len == 0) return;
+        const ours = self.out.list[0].out;
+        self.freeBuffers();
+        self.lent = true;
+        self.lendTo(self.focus - 1, &ours);
+    }
+
+    /// Takes a monitor back from a screen, once it has stopped drawing on it.
+    fn takeBack(self: *Console, i: usize) void {
+        const f = &self.followers[i];
+        if (f.lessee == 0) return;
+        if (screens.send(f.sock, .hide, null)) {
+            const until = nowMs() + 1000;
+            waiting: while (screens.wait(f.sock, @intCast(@max(0, until - nowMs())))) {
+                switch (screens.receive(f.sock)) {
+                    .closed => break,
+                    .nothing => {},
+                    .message => |m| {
+                        if (m.fd) |fd| _ = sys.close(fd);
+                        if (m.message == .hidden) break :waiting;
+                    },
+                }
+                if (nowMs() >= until) break;
+            }
+        }
+        if (self.dev) |*d| d.revoke(f.lessee);
+        f.lessee = 0;
+    }
+
+    fn takeBackAll(self: *Console) void {
+        for (0..self.followers.len) |i| self.takeBack(i);
+    }
+
+    /// Their logins end with them.
+    fn stopScreens(self: *Console) void {
+        self.home_port = 0;
+        self.parked = false;
+        if (!self.anyScreens()) {
+            for (&self.followers) |*f| {
+                f.deaths = 0;
+                f.port = 0;
+            }
+            self.focus = 0;
+            self.lent = false;
+            self.focused = true;
+            return;
+        }
+        self.takeBackAll();
+        for (&self.followers) |*f| f.close();
+        const until = nowMs() + 3000;
+        for (&self.followers) |*f| {
+            while (!f.reap() and nowMs() < until) _ = screens.wait(-1, 20);
+            if (!f.reap()) _ = std.os.linux.kill(f.pid, .KILL);
+            f.deaths = 0;
+            f.port = 0;
+        }
+        self.focus = 0;
+        self.lent = false;
+        self.setFocused(true, 0);
+    }
+
+    fn screenDied(self: *Console, i: usize) void {
+        const f = &self.followers[i];
+        log.warn("a screen stopped", .{});
+        f.close();
+        _ = f.reap();
+        if (f.lessee != 0) if (self.dev) |*d| d.revoke(f.lessee);
+        f.lessee = 0;
+        // One that ran a good while starts afresh.
+        if (nowMs() - f.started_ms > 60_000) f.deaths = 0;
+        f.deaths +|= 1;
+        if (f.deaths < 3) self.screens_at = nowMs() + 2000;
+        if (self.focus != i + 1) return;
+        // Keys already on their way were meant for it, maybe a password: they go nowhere.
+        self.focus = 0;
+        self.parked = true;
+        self.setFocused(false, 0);
+        if (self.lent) {
+            self.lent = false;
+            self.takeDisplay();
+        }
+    }
+
+    fn setFocused(self: *Console, on: bool, entered: i8) void {
+        self.focused = on;
+        self.push = 0;
+        if (!on) self.pointer_visible = false;
+        if (on and entered != 0) {
+            self.pointer_x = if (entered < 0) 0 else @intCast(self.out.width() -| 1);
+            self.pointer_visible = true;
+        }
+        self.markAll();
+    }
+
+    /// The user has said the keyboard is wanted here.
+    fn unpark(self: *Console) void {
+        self.parked = false;
+        self.setFocused(true, 0);
+        self.say("keyboard here");
+    }
+
+    /// Moves the keyboard to screen `next` (0 is this one).
+    fn focusScreen(self: *Console, next: usize, entered: i8) void {
+        const old = self.focus;
+        if (next == old) return;
+        self.parked = false;
+        self.focus = next;
+        if (old == 0) self.setFocused(false, 0) else _ = screens.send(self.followers[old - 1].sock, .{ .focus = .{ .on = false } }, null);
+        if (next == 0) {
+            self.setFocused(true, entered);
+            self.say("keyboard here");
+        } else _ = screens.send(self.followers[next - 1].sock, .{ .focus = .{ .on = true, .entered = entered } }, null);
+        if (self.lent) {
+            // Ours again; this lends it on if the new screen has no monitor either.
+            self.takeBack(old - 1);
+            self.lent = false;
+            self.takeDisplay();
+        } else if (next > 0 and self.followers[next - 1].lessee == 0) self.lendOurs();
+    }
+
+    /// The key: round every screen there is.
+    fn nextScreen(self: *Console) void {
+        var next = self.focus;
+        for (0..self.followers.len + 1) |_| {
+            next = (next + 1) % (self.followers.len + 1);
+            if (next == 0 or self.followers[next - 1].alive()) break;
+        }
+        self.focusScreen(next, 0);
+    }
+
+    /// The mouse pushed off a side: to the monitor beside it, if there is one.
+    fn mouseOff(self: *Console, side: i8) void {
+        if (self.lent) return;
+        // Past any that has no monitor.
+        var next = self.focus;
+        while (true) {
+            if (side > 0) {
+                if (next >= self.followers.len) return;
+                next += 1;
+            } else {
+                if (next == 0) return;
+                next -= 1;
+            }
+            if (next == 0 or self.followers[next - 1].lessee != 0) break;
+        }
+        self.focusScreen(next, -side);
+    }
+
+    /// `over` is how far past the side the mouse has just tried to go.
+    fn pushEdge(self: *Console, over: i32) void {
+        if (over == 0 or self.buttons_down != 0) {
+            self.push = 0;
+            return;
+        }
+        self.push +|= over;
+        if (@abs(self.push) < 120) return;
+        const side: i8 = if (self.push > 0) 1 else -1;
+        self.push = 0;
+        if (self.link >= 0) _ = screens.send(self.link, .{ .edge = side }, null) else if (self.anyScreens()) self.mouseOff(side);
+    }
+
+    /// The keys that move the keyboard, and those that belong to another screen. True if dealt with.
+    fn screenKey(self: *Console, code: u16, ev: *const kbd.Event, dirty: *bool) bool {
+        if (self.link >= 0 or (!self.parked and !self.anyScreens())) return false;
+        if (self.switch_code == code and ev.action != .press) {
+            if (ev.action == .release) self.switch_code = null;
+            return true;
+        }
+        if (self.seat_binds.match(code, ev.unshifted, ev.ctrl, ev.shift, ev.alt, ev.super) == .next_screen) {
+            if (ev.action == .press) {
+                self.switch_code = code;
+                if (self.parked) self.unpark() else self.nextScreen();
+                dirty.* = true;
+            }
+            return true;
+        }
+        if ((self.focus == 0 and !self.parked) or kbd.vtSwitch(ev) != null) return false;
+        if (ev.action != .release) if (self.decoder.consoleKey(code)) |key| {
+            if (key != .hold) return false;
+            if (ev.action == .press and !self.parked) _ = screens.send(self.followers[self.focus - 1].sock, .hold, null);
+            return true;
+        };
+        if (!self.parked) _ = screens.send(self.followers[self.focus - 1].sock, .{ .key = ev.* }, null);
+        return true;
+    }
+
+    /// The screens the keyboard is not at hear that someone is there, so that they do not blank.
+    fn tellActivity(self: *Console) void {
+        const now = nowMs();
+        if (now - self.activity_sent_ms < 2000) return;
+        self.activity_sent_ms = now;
+        for (&self.followers, 1..) |*f, n| if (f.alive() and n != self.focus) {
+            _ = screens.send(f.sock, .activity, null);
+        };
+    }
+
+    /// What a screen says to the console on the VT.
+    fn fromScreen(self: *Console, i: usize, dirty: *bool) void {
+        for (0..16) |_| {
+            switch (screens.receive(self.followers[i].sock)) {
+                .nothing => return,
+                .closed => {
+                    self.screenDied(i);
+                    dirty.* = true;
+                    return;
+                },
+                .message => |m| {
+                    if (m.fd) |fd| _ = sys.close(fd);
+                    if (m.message == .edge and self.focus == i + 1) {
+                        self.mouseOff(m.message.edge);
+                        dirty.* = true;
+                    }
+                },
+            }
+        }
+    }
+
+    /// What the console on the VT says to a screen.
+    fn fromConsole(self: *Console, dirty: *bool) void {
+        for (0..64) |_| {
+            const received = switch (screens.receive(self.link)) {
+                .nothing => return,
+                .closed => {
+                    self.quit = true;
+                    return;
+                },
+                .message => |m| m,
+            };
+            dirty.* = true;
+            switch (received.message) {
+                .show => if (received.fd) |fd| {
+                    if (self.dev) |*d| d.close();
+                    self.dev = .{ .fd = fd };
+                    self.display_failures = 0;
+                    self.last_input_ms = nowMs();
+                    self.blanked = false;
+                    self.takeDisplay();
+                    continue;
+                },
+                .hide => {
+                    self.freeBuffers();
+                    self.display_retry_at = null;
+                    self.flip_retry_at = null;
+                    self.closeDisplay();
+                    _ = screens.send(self.link, .hidden, null);
+                },
+                .focus => |f| {
+                    self.setFocused(f.on, f.entered);
+                    if (f.on) self.say("keyboard here");
+                },
+                .key => |key| self.screenInput(key, dirty),
+                .pointer => |p| {
+                    self.sent_mods = .{ .shift = p.shift, .ctrl = p.ctrl, .alt = p.alt };
+                    if (self.have_display) self.handleInput(p.event, dirty);
+                },
+                .hold => self.setOutputHeld(!self.output_held),
+                .activity => {
+                    self.last_input_ms = nowMs();
+                    if (self.blanked) {
+                        self.blanked = false;
+                        self.markAll();
+                    }
+                },
+                .hidden, .edge => {},
+            }
+            if (received.fd) |fd| _ = sys.close(fd);
+        }
+    }
+
+    /// A key passed to a screen, already read by the other console.
+    fn screenInput(self: *Console, ev: kbd.Event, dirty: *bool) void {
+        if (!self.have_display) return;
+        self.last_input_ms = nowMs();
+        if (self.blanked) {
+            if (ev.action == .press) {
+                self.blanked = false;
+                self.markAll();
+            }
+            return;
+        }
+        if (ev.action == .press) self.pointer_visible = false;
+        self.handleDecoded(ev.code, ev, dirty);
+    }
+
+    fn shiftHeld(self: *const Console) bool {
+        return if (self.link >= 0) self.sent_mods.shift else self.decoder.shiftHeld();
+    }
+    fn ctrlHeld(self: *const Console) bool {
+        return if (self.link >= 0) self.sent_mods.ctrl else self.decoder.ctrlHeld();
+    }
+    fn altHeld(self: *const Console) bool {
+        return if (self.link >= 0) self.sent_mods.alt else self.decoder.altHeld();
     }
 
     // ---- terminal --------------------------------------------------------------------
@@ -1499,6 +2010,17 @@ pub const Console = struct {
                 fds[n] = .{ .fd = r.fd, .events = evdev.POLLIN, .revents = 0 };
                 n += 1;
             }
+            const link_i = n;
+            fds[n] = .{ .fd = self.link, .events = evdev.POLLIN, .revents = 0 };
+            n += 1;
+            const hotplug_i = n;
+            fds[n] = .{ .fd = self.hotplug_fd, .events = evdev.POLLIN, .revents = 0 };
+            n += 1;
+            const follower_i = n;
+            for (&self.followers) |*f| {
+                fds[n] = .{ .fd = f.sock, .events = evdev.POLLIN, .revents = 0 };
+                n += 1;
+            }
             const input_i = n;
             if (self.have_input) n += self.input.pollFds(fds[n..]);
 
@@ -1531,9 +2053,28 @@ pub const Console = struct {
                     if (p.revents != 0) self.input.service(p.fd, &events);
                 }
                 for (events.items) |ev| {
-                    if (self.have_display) self.handleInput(ev, &dirty) else self.handleBlindInput(ev);
+                    if (self.have_display or self.lent) self.handleInput(ev, &dirty) else self.handleBlindInput(ev);
                 }
             }
+            if (fds[link_i].revents != 0) self.fromConsole(&dirty);
+            for (0..self.followers.len) |i| if (fds[follower_i + i].revents != 0 and self.followers[i].alive()) self.fromScreen(i, &dirty);
+            if (fds[hotplug_i].revents != 0 and screens.hotplugged(self.hotplug_fd)) self.hotplug_at = nowMs() + 700;
+            if (self.hotplug_at) |at| if (nowMs() >= at) {
+                self.hotplug_at = null;
+                if ((self.have_display or self.lent) and self.anyMonitor()) {
+                    log.info("a monitor was plugged in or out", .{});
+                    self.takeBackAll();
+                    self.freeBuffers();
+                    self.lent = false;
+                    self.display_failures = 0;
+                    self.takeDisplay();
+                    dirty = true;
+                }
+            };
+            if (self.screens_at) |at| if (nowMs() >= at) {
+                self.screens_at = null;
+                if (self.have_display) self.placeScreens();
+            };
             if (self.login_retry_at) |at| if (nowMs() >= at) {
                 self.startLogin();
                 dirty = true;
@@ -1603,7 +2144,7 @@ pub const Console = struct {
             else
                 self.record_began + @as(i64, self.settings.record_max_minutes) * 60_000;
         }
-        for ([_]?i64{ self.session_check_at, self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at, self.flip_retry_at, self.notice_until, frame_due, if (self.popup) |p| p.until else null }) |deadline| {
+        for ([_]?i64{ self.session_check_at, self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at, self.flip_retry_at, self.notice_until, self.hotplug_at, self.screens_at, frame_due, if (self.popup) |p| p.until else null }) |deadline| {
             const left = @max(0, (deadline orelse continue) - nowMs());
             ms = if (ms < 0) left else @min(ms, left);
         }
@@ -1634,6 +2175,9 @@ pub const Console = struct {
                 },
                 vtmod.SIGCHLD => {
                     for (&self.endings) |*e| _ = e.reap();
+                    for (&self.followers) |*f| if (!f.alive()) {
+                        _ = f.reap();
+                    };
                     self.reapCommands(dirty);
                     if (self.login_running and self.pty.poll() != null) {
                         self.loginExited();
@@ -1664,6 +2208,7 @@ pub const Console = struct {
         const old_padding = self.settings.padding;
         const old_max = .{ self.settings.max_columns, self.settings.max_rows };
         const old_mode = self.settings.mode;
+        const old_separate = self.settings.separate_screens;
         const old_display = a.dupe(u8, self.settings.display) catch return;
         defer a.free(old_display);
         log.info("{s} changed; reading it again", .{configtool.etcPath()});
@@ -1684,8 +2229,13 @@ pub const Console = struct {
             } else self.layout_stale = true;
         }
         // A different mode or connector is applied by taking the display again.
-        if (self.have_display and (!std.meta.eql(old_mode, self.settings.mode) or !std.mem.eql(u8, old_display, self.settings.display))) {
+        // A screen's monitor is the other console's business.
+        if (self.link < 0 and (self.have_display or self.lent) and
+            (!std.meta.eql(old_mode, self.settings.mode) or !std.mem.eql(u8, old_display, self.settings.display) or old_separate != self.settings.separate_screens))
+        {
             log.info("display settings changed; switching the display", .{});
+            self.takeBackAll();
+            self.lent = false;
             self.releaseDisplayResources();
             self.acquire();
         }
@@ -1869,11 +2419,12 @@ pub const Console = struct {
         const c = self.state.cursor;
         if (!c.visible) return null;
         const pos = c.viewport orelse return null;
-        if (c.blinking and self.settings.cursor_blink and !self.cursor_on) return null;
+        // Without the keyboard it is hollow and still.
+        if (c.blinking and self.settings.cursor_blink and !self.cursor_on and self.focused) return null;
         return .{
             .x = pos.x,
             .y = pos.y,
-            .style = switch (c.visual_style) {
+            .style = if (!self.focused) .hollow else switch (c.visual_style) {
                 .block => .block,
                 .block_hollow => .hollow,
                 .bar => .bar,
@@ -1923,7 +2474,37 @@ pub const Console = struct {
             .key => {},
             else => if (!self.settings.mouse) return,
         }
+        switch (ev) {
+            .button => |b| {
+                const bit = @as(u8, 1) << @intCast(b.code & 7);
+                if (b.pressed) self.buttons_down |= bit else self.buttons_down &= ~bit;
+                // A click says where the keyboard is wanted; it is not passed on.
+                if (self.parked) {
+                    if (b.pressed) {
+                        self.unpark();
+                        dirty.* = true;
+                    }
+                    return;
+                }
+            },
+            .wheel => if (self.parked) return,
+            else => {},
+        }
         self.last_input_ms = nowMs();
+        if (self.link < 0 and self.anyScreens()) self.tellActivity();
+        // With the keyboard at another screen, this one only wakes: nothing is held back.
+        if (self.link < 0 and self.focus != 0) {
+            if (self.blanked) {
+                self.blanked = false;
+                self.markAll();
+                dirty.* = true;
+            }
+            switch (ev) {
+                .key => |k| self.handleKey(k.code, k.value, dirty),
+                else => _ = screens.send(self.followers[self.focus - 1].sock, .{ .pointer = .{ .event = ev, .shift = self.shiftHeld(), .ctrl = self.ctrlHeld(), .alt = self.altHeld() } }, null),
+            }
+            return;
+        }
         // The first input after a blank only wakes the screen; it is not typed. Letting go of a key
         // (Shift+F2's own, to begin with) does not wake it, and the decoder still hears of every key,
         // so a modifier is neither left stuck nor lost.
@@ -1948,9 +2529,11 @@ pub const Console = struct {
             .key => |k| self.handleKey(k.code, k.value, dirty),
             .motion => |m| {
                 self.pointer_visible = true;
-                self.pointer_x = std.math.clamp(self.pointer_x + m.dx, 0, @as(i32, @intCast(self.out.width())) - 1);
+                const wanted_x = self.pointer_x +| m.dx;
+                self.pointer_x = std.math.clamp(wanted_x, 0, @as(i32, @intCast(self.out.width())) - 1);
                 self.pointer_y = std.math.clamp(self.pointer_y + m.dy, 0, @as(i32, @intCast(self.out.height())) - 1);
                 self.pointerMoved(dirty);
+                self.pushEdge(wanted_x -| self.pointer_x);
             },
             .position => |p| {
                 self.pointer_visible = true;
@@ -2014,6 +2597,7 @@ pub const Console = struct {
             self.pointer_visible = false;
             dirty.* = true;
         }
+        if (self.screenKey(code, &ev, dirty)) return;
         if (kbd.vtSwitch(&ev)) |n| {
             self.vtdev.activate(n);
             return;
@@ -2027,12 +2611,19 @@ pub const Console = struct {
             };
             return;
         };
+        self.handleDecoded(code, ev, dirty);
+    }
+
+    /// A key that is this console's to deal with.
+    fn handleDecoded(self: *Console, code: u16, ev: kbd.Event, dirty: *bool) void {
         // The kernel's keys above still work while a shortcut is being read.
         if (self.captureKey(code, &ev)) return;
         // The box about a failed command closes on Esc or Enter; other keys are typed as ever, since
         // it can appear while something is being written.
         if (self.popup != null and ev.action == .press and boxes.closesPopup(code)) return self.closePopup(dirty);
-        const bound = self.settings.binds.match(code, ev.unshifted, ev.ctrl, ev.shift, ev.alt, ev.super);
+        var bound = self.settings.binds.match(code, ev.unshifted, ev.ctrl, ev.shift, ev.alt, ev.super);
+        // With one screen there is nowhere to go: the key is the program's.
+        if (bound == .next_screen) bound = null;
         // A command's key comes before the console's own: whoever set it meant it.
         if (!self.help_open and !self.sel.copy_mode) if (self.settings.commands.match(code, ev.unshifted, ev.ctrl, ev.shift, ev.alt, ev.super)) |command| {
             if (ev.action == .press) {
@@ -2087,7 +2678,8 @@ pub const Console = struct {
                     });
                     dirty.* = true;
                 },
-                .screenshot, .blank, .record => {},
+                // Dealt with before this, when there is another screen.
+                .screenshot, .blank, .record, .next_screen => {},
             }
             return;
         }
@@ -2177,7 +2769,7 @@ pub const Console = struct {
         vt.input.encodeMouse(&w, .{
             .action = action,
             .button = button,
-            .mods = .{ .shift = self.decoder.shiftHeld(), .ctrl = self.decoder.ctrlHeld(), .alt = self.decoder.altHeld() },
+            .mods = .{ .shift = self.shiftHeld(), .ctrl = self.ctrlHeld(), .alt = self.altHeld() },
             .pos = .{ .x = @floatFromInt(self.pointer_x), .y = @floatFromInt(self.pointer_y) },
         }, opts) catch return;
         self.send(&.{w.buffered()});
@@ -2186,7 +2778,7 @@ pub const Console = struct {
     fn pointerMoved(self: *Console, dirty: *bool) void {
         dirty.* = true;
         if (self.sb_dragging) return self.dragScrollbar();
-        const shift = self.decoder.shiftHeld();
+        const shift = self.shiftHeld();
         if (self.term.flags.mouse_event != .none and !shift) {
             if (self.term.flags.mouse_event == .any or (self.term.flags.mouse_event == .button and self.selecting))
                 self.sendMouse(.motion, if (self.selecting) self.held_button else null);
@@ -2194,7 +2786,7 @@ pub const Console = struct {
         }
         if (!self.selecting) return;
         const cell = self.cellAt();
-        self.sel.drag(&self.term, cell.col, cell.row, self.decoder.altHeld());
+        self.sel.drag(&self.term, cell.col, cell.row, self.altHeld());
     }
 
     fn setHelp(self: *Console, open: bool, dirty: *bool) void {
@@ -2505,7 +3097,8 @@ pub const Console = struct {
             if (e.pid <= 0) break;
         } else self.endings[0].kill();
 
-        self.recorder.start(self.allocator, .{ .ffmpeg = ffmpeg, .out = path, .width = w, .height = h, .uid = uid, .gid = gid }) catch
+        const audio = record.audioFor(self.settings.record_audio, uid);
+        self.recorder.start(self.allocator, .{ .ffmpeg = ffmpeg, .out = path, .width = w, .height = h, .uid = uid, .gid = gid, .audio = audio, .audio_group = if (audio != null) record.audioGroup(pw.name, gid) else null }) catch
             return self.say("cannot start ffmpeg");
         log.info("recording to {s}", .{path});
         self.record_began = nowMs();
@@ -2574,9 +3167,14 @@ pub const Console = struct {
     /// the screen only, not in the video.
     fn drawNotice(self: *Console, buf: *const drm.Buffer) void {
         const recording = self.recorder.active();
-        if (!recording and self.notice_until == null) return;
+        if (!recording and self.notice_until == null and !self.parked) return;
         var text_buf: [48]u8 = undefined;
-        const text = std.fmt.bufPrint(&text_buf, " {s} ", .{if (recording) "REC" else self.notice}) catch return;
+        const text = std.fmt.bufPrint(&text_buf, " {s} ", .{if (recording)
+            if (self.recorder.audio) "REC+MIC" else "REC"
+        else if (self.parked)
+            "keyboard off: click or next-screen key"
+        else
+            self.notice}) catch return;
         const len: u32 = @intCast(@min(text.len, self.cols));
         // Below the corner clock when that has the top right.
         const down: u32 = if (std.mem.eql(u8, self.settings.clock_overlay, "top-right")) self.renderer.cell_h else 0;
@@ -2617,7 +3215,7 @@ pub const Console = struct {
     fn drawHelp(self: *Console, buf: *const drm.Buffer) void {
         // Colors unless NO_COLOR is set to something (https://no-color.org).
         const color = if (sys.env("NO_COLOR")) |v| v.len == 0 else true;
-        boxes.drawHelp(self.frame(), buf, .{ .record = self.ffmpeg != null }, color);
+        boxes.drawHelp(self.frame(), buf, .{ .record = self.ffmpeg != null, .screens = self.link >= 0 or self.anyScreens() }, color);
     }
 
     // ---- reading a key for the settings menu --------------------------------------------
@@ -2731,7 +3329,7 @@ pub const Console = struct {
                 return;
             }
         }
-        const shift = self.decoder.shiftHeld();
+        const shift = self.shiftHeld();
         if (self.term.flags.mouse_event != .none and !shift) {
             self.selecting = pressed;
             if (pressed) self.held_button = button;
@@ -2936,6 +3534,70 @@ test "the session's user is who logged in, not whoever takes the terminal later"
     _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 200_000_000 }, null);
     try std.testing.expectEqual(@as(?u32, std.c.getuid()), sys.shellChildUid(std.testing.allocator, child.pid));
     try std.testing.expect(!sys.isLoginShell(std.testing.allocator, child.pid));
+}
+
+test "root's login is a session too" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    c.pty = try Pty.spawn(std.testing.allocator, .{
+        .path = "/bin/sh",
+        .argv = &.{ "-sh", "-c", "sleep 5" },
+        .env = &.{"PATH=/usr/bin:/bin"},
+        .size = .{ .cols = 80, .rows = 24 },
+    });
+    c.login_running = true;
+    c.session_check_at = 0;
+    var dirty = false;
+    c.sessionCheck(nowMs(), &dirty);
+    // Whoever runs the tests, root among them.
+    try std.testing.expectEqual(@as(?u32, std.c.getuid()), c.session_uid);
+}
+
+test "a monitor stays with its screen when another is unplugged" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    const port = struct {
+        fn screen(n: u32) drm.Screen {
+            var out = std.mem.zeroes(drm.Output);
+            out.connector_type = 11;
+            out.connector_type_id = n;
+            return .{ .out = out, .x = 0, .y = 0 };
+        }
+    }.screen;
+    const key = struct {
+        fn of(n: u32) u32 {
+            return 11 << 16 | n;
+        }
+    }.of;
+    c.home_port = key(1);
+    // Screens running for ports 2 and 3; any descriptor makes one "alive".
+    c.followers[0] = .{ .sock = 1000, .port = key(2) };
+    c.followers[1] = .{ .sock = 1001, .port = key(3) };
+    defer c.followers = @splat(.{});
+    try std.testing.expectEqual(@as(?usize, 1), c.screenFor(key(3)));
+    try std.testing.expectEqual(@as(?usize, 2), c.screenFor(key(4)));
+    // Our own monitor wherever it is listed; without it, one nobody is using.
+    try std.testing.expectEqual(@as(usize, 1), c.ownMonitor(&.{ port(2), port(1) }));
+    try std.testing.expectEqual(@as(usize, 1), c.ownMonitor(&.{ port(2), port(4) }));
+}
+
+test "when the screen being typed at ends, the next keys go nowhere" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    c.keymap = kbd.Keymap.init(c.allocator);
+    defer c.keymap.deinit();
+    c.decoder = kbd.Decoder.init(&c.keymap);
+    c.parked = true;
+    var dirty = false;
+    var ev = std.mem.zeroes(kbd.Event);
+    ev.action = .press;
+    ev.code = 30;
+    ev.unshifted = 'a';
+    try std.testing.expect(c.screenKey(30, &ev, &dirty));
+    try std.testing.expect(c.parked);
+    // A click says where the keyboard is wanted.
+    c.handleInput(.{ .button = .{ .code = evdev.BTN_LEFT, .pressed = true } }, &dirty);
+    try std.testing.expect(!c.parked and c.focused);
 }
 
 test "a login that became the user's shell gives them their settings once" {

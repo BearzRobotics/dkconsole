@@ -66,6 +66,8 @@ pub const Has = struct {
     blank: bool = true,
     screenshot: bool = true,
     record: bool = false,
+    /// More than one screen, each its own.
+    screens: bool = false,
     /// A right click copies; elsewhere it may open a menu.
     right_click: bool = true,
 };
@@ -143,6 +145,7 @@ pub const Help = struct {
         if (has.blank) _ = self.bound(table, &.{.blank}, "blank the screen (any key wakes)");
         if (has.screenshot) _ = self.bound(table, &.{.screenshot}, "save a screenshot (PNG)");
         if (has.record) _ = self.bound(table, &.{.record}, "start or stop recording");
+        if (has.screens) _ = self.bound(table, &.{.next_screen}, "type on the next monitor");
         self.add("Settings", "dkconsole config tui");
     }
 };

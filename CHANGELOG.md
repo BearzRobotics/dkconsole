@@ -3,12 +3,19 @@
 ## Unreleased
 
 - Every monitor connected to the graphics card now shows the console, mirrored; before, only the first
-  did. `display` still picks one. A monitor plugged in later appears at the next switch to the console.
+  did. `display` still picks one. A monitor plugged in or out is noticed as it happens.
+- `monitors = "separate"` gives each monitor its own terminal and login. Super+Tab (`bind-next-screen`)
+  moves the keyboard between them.
 - Making a shortcut in the menu is a small form: the key (press it, on a `dkconsole` terminal), whether
   it runs in the current shell or in the background, and the command. The key names are listed beside it.
 - The menu and `config set` say when a key is already in use, by the console or a command, and refuse the
   kernel's.
 - Commands are written `shell ...` and `background ...`. `type` and `run` still work.
+- `record-audio` records a microphone with the video. Off by default.
+- A root login is a session like any other: Print Screen and recording save under `/root`, and root's
+  own settings are `/root/.config/dkconsole/config.toml`.
+- In the menu, `t` chooses one tty to give settings of its own, such as a background picture.
+- With util-terminal installed, Tab in the menu's picture browser shows the picture before it is chosen.
 
 ## 0.7.0-rc1
 

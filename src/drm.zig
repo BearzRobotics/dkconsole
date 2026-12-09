@@ -121,6 +121,8 @@ const Version = extern struct {
     desc: usize = 0,
 };
 const GetCap = extern struct { capability: u64, value: u64 = 0 };
+const CreateLease = extern struct { object_ids: u64, object_count: u32, flags: u32, lessee_id: u32 = 0, fd: u32 = 0 };
+const RevokeLease = extern struct { lessee_id: u32 };
 const Event = extern struct { type: u32, length: u32 };
 
 /// How many of the events in `bytes` say that the flip numbered `wanted` is done. Flips queued before
@@ -154,6 +156,8 @@ const IOCTL_CREATE_DUMB = iowr(0xB2, CreateDumb);
 const IOCTL_MAP_DUMB = iowr(0xB3, MapDumb);
 const IOCTL_DESTROY_DUMB = iowr(0xB4, DestroyDumb);
 const IOCTL_ADDFB2 = iowr(0xB8, FbCmd2);
+const IOCTL_CREATE_LEASE = iowr(0xC6, CreateLease);
+const IOCTL_REVOKE_LEASE = iowr(0xC9, RevokeLease);
 
 const DRM_CAP_DUMB_BUFFER = 1;
 const DRM_MODE_CONNECTED = 1;
@@ -271,6 +275,8 @@ pub const Device = struct {
     master: bool = false,
     /// The mode `probe` looks for first (the `mode` setting).
     want: ModeRequest = .{},
+    /// Each screen is to have its own picture, so each keeps its own resolution.
+    separate: bool = false,
     /// The connector name asked for (`display` setting); empty means the first connected one.
     display: [24]u8 = undefined,
     display_len: u8 = 0,
@@ -463,7 +469,7 @@ pub const Device = struct {
         // Screens of different sizes all take the smallest one's resolution, where they have it, so
         // that the picture fills them.
         var common: ModeRequest = self.want;
-        if (common.w == 0) {
+        if (common.w == 0 and !self.separate) {
             var smallest: u32 = std.math.maxInt(u32);
             for (res.connectors[0..res.connector_count]) |cid| {
                 const conn = self.readConnector(allocator, cid) orelse continue;
@@ -605,6 +611,24 @@ pub const Device = struct {
             }
         }
         return null;
+    }
+
+    /// A monitor lent to another process: `fd` drives its connector and CRTC and nothing else.
+    pub const Lease = struct { fd: i32, id: u32 };
+
+    pub fn lease(self: *Device, out: *const Output) ?Lease {
+        const objects = [2]u32{ out.connector_id, out.crtc_id };
+        var l: CreateLease = .{ .object_ids = @intFromPtr(&objects), .object_count = objects.len, .flags = sys.O_CLOEXEC };
+        if (!call(self.fd, IOCTL_CREATE_LEASE, &l)) {
+            log.warn("cannot lend connector {d} (errno {d})", .{ out.connector_id, sys.errno() });
+            return null;
+        }
+        return .{ .fd = @intCast(l.fd), .id = l.lessee_id };
+    }
+
+    pub fn revoke(self: *Device, id: u32) void {
+        // Fails when the borrower has already let go, which is as good.
+        _ = call(self.fd, IOCTL_REVOKE_LEASE, &RevokeLease{ .lessee_id = id });
     }
 
     pub fn createBuffer(self: *Device, width: u32, height: u32) Error!Buffer {
@@ -758,6 +782,8 @@ test "ioctl numbers match the kernel headers" {
     // Values computed from drm.h: DRM_IOWR(0xA0, struct drm_mode_card_res) etc.
     try testing.expectEqual(@as(c_ulong, 0xC04064A0), IOCTL_GETRESOURCES);
     try testing.expectEqual(@as(c_ulong, 0xC05064A7), IOCTL_GETCONNECTOR);
+    try testing.expectEqual(@as(c_ulong, 0xC01864C6), IOCTL_CREATE_LEASE);
+    try testing.expectEqual(@as(c_ulong, 0xC00464C9), IOCTL_REVOKE_LEASE);
     try testing.expectEqual(@as(c_ulong, 0xC02064B2), IOCTL_CREATE_DUMB);
     try testing.expectEqual(@as(c_ulong, 0x0000641E), IOCTL_SET_MASTER);
     try testing.expectEqual(@as(c_ulong, 0xC01864B0), IOCTL_PAGE_FLIP);

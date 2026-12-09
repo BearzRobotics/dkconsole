@@ -135,6 +135,13 @@ pub const App = struct {
     form: ?Form = null,
     /// Something to tell the terminal after the next drawing.
     tell: []const u8 = "",
+    /// The highlighted row while choosing which tty to edit: 0 is every tty.
+    tty_row: ?u32 = null,
+    /// util-terminal is installed, to show a picture before it is chosen.
+    viewer: bool = false,
+    /// The picture to show now.
+    preview_buf: [std.fs.max_path_bytes]u8 = undefined,
+    preview_len: usize = 0,
     buf: [4096]u8 = undefined,
     len: usize = 0,
     /// Where the cursor is in `buf` while editing.
@@ -177,6 +184,7 @@ pub const App = struct {
         }
         app.group = app.firstGroup();
         app.reload();
+        app.viewer = onPath("util-terminal");
         return app;
     }
 
@@ -1071,8 +1079,23 @@ pub const App = struct {
         return null;
     }
 
+    fn previews(self: *const App) bool {
+        return self.viewer and self.picker_kind == .picture;
+    }
+
+    /// Asks for the highlighted picture to be shown.
+    fn preview(self: *App) void {
+        if (!self.previews()) return;
+        const chosen = self.pickAt(self.pick_row) orelse return;
+        if (chosen.len == 0 or std.mem.endsWith(u8, chosen, "/")) return;
+        const sep: []const u8 = if (std.mem.eql(u8, self.browseDir(), "/")) "" else "/";
+        const p = std.fmt.bufPrint(&self.preview_buf, "{s}{s}{s}", .{ self.browseDir(), sep, chosen }) catch return;
+        self.preview_len = p.len;
+    }
+
     fn handlePicker(self: *App, input: Input) void {
         switch (input) {
+            .tab => self.preview(),
             .esc => self.picker_open = false,
             .up => self.pick_row -|= 1,
             .down => self.pick_row = @min(self.pick_row + 1, self.pickCount() -| 1),
@@ -1363,6 +1386,7 @@ pub const App = struct {
             return;
         }
         if (self.picker_open) return self.handlePicker(input);
+        if (self.tty_row != null) return self.handleTtys(input);
         if (self.form != null) return self.handleForm(input);
         if (self.editing) {
             switch (input) {
@@ -1410,6 +1434,7 @@ pub const App = struct {
                 'e' => if (self.selected().kind != .boolean and self.selected().choices.len == 0) self.startEditing() else self.activate(),
                 'r', 'd' => self.apply(null),
                 'f' => self.openBrowser(),
+                't', 'T' => self.tty_row = self.vt,
                 's', 'S' => if (self.user) {
                     self.elevate = true;
                     self.quit = true;
@@ -1417,6 +1442,95 @@ pub const App = struct {
                 else => {},
             },
         }
+    }
+
+    /// The ttys offered. `--vt` reaches the rest.
+    const ttys = 12;
+
+    fn handleTtys(self: *App, input: Input) void {
+        const row = self.tty_row.?;
+        switch (input) {
+            .up => self.tty_row = row -| 1,
+            .down => self.tty_row = @min(row + 1, ttys),
+            .page_up => self.tty_row = 0,
+            .page_down => self.tty_row = ttys,
+            .esc => self.tty_row = null,
+            .enter => self.chooseTty(row),
+            .char => |c| switch (c) {
+                'k' => self.tty_row = row -| 1,
+                'j' => self.tty_row = @min(row + 1, ttys),
+                ' ' => self.chooseTty(row),
+                'q', 't' => self.tty_row = null,
+                else => {},
+            },
+            else => {},
+        }
+    }
+
+    fn chooseTty(self: *App, vt: u32) void {
+        self.tty_row = null;
+        self.vt = vt;
+        self.row = 0;
+        self.message_len = 0;
+        // Commands are for every tty: their page is not there for one.
+        if (self.groupSize(self.group) == 0) self.moveGroup(true);
+    }
+
+    /// The file this menu writes.
+    fn ownDoc(self: *const App) *const ini.Document {
+        return if (self.mine) |*m| m else &self.etc;
+    }
+
+    /// The value this file gives one tty alone.
+    fn ownForTty(self: *const App, vt: u32, name: []const u8) ?[]const u8 {
+        var buf: [24]u8 = undefined;
+        const g = std.fmt.bufPrint(&buf, "vt:{d}", .{vt}) catch return null;
+        return self.ownDoc().get(g, name);
+    }
+
+    /// "tty2, tty5": the ttys that have their own value of a setting.
+    fn ttysWithOwn(self: *const App, out: []u8, name: []const u8) []const u8 {
+        var w: std.Io.Writer = .fixed(out);
+        for (1..64) |vt| if (self.ownForTty(@intCast(vt), name) != null) {
+            w.print("{s}tty{d}", .{ if (w.end == 0) "" else ", ", vt }) catch break;
+        };
+        return w.buffered();
+    }
+
+    fn renderTtys(self: *const App, w: *std.Io.Writer, width: usize, height: usize) !void {
+        try w.writeAll("\x1b[7m");
+        try padded(w, " Which tty do the settings apply to?", width);
+        try w.writeAll("\x1b[0m\r\n\r\n");
+        // The tty the menu is running on, where the system says.
+        const here = std.fmt.parseInt(u32, sys.env("XDG_VTNR") orelse "", 10) catch 0;
+        const row = self.tty_row.?;
+        const list_h = height - 4;
+        const top: u32 = @intCast(if (row < list_h) 0 else row - list_h + 1);
+        var vt = top;
+        while (vt <= ttys and vt - top < list_h) : (vt += 1) {
+            var line: [512]u8 = undefined;
+            var l: std.Io.Writer = .fixed(&line);
+            if (vt == 0) {
+                l.writeAll("every tty") catch {};
+            } else {
+                l.print("tty{d}", .{vt}) catch {};
+                if (vt == here) l.writeAll(" (this one)") catch {};
+                var buf: [24]u8 = undefined;
+                const g = std.fmt.bufPrint(&buf, "vt:{d}", .{vt}) catch "";
+                for (self.ownDoc().keyNames(g), 0..) |name, i| {
+                    l.print("{s}{s}", .{ if (i == 0) "   its own: " else ", ", name }) catch break;
+                }
+            }
+            const sel = vt == row;
+            if (sel) try w.writeAll("\x1b[7m");
+            try w.writeAll(if (sel) "> " else "  ");
+            try oneLine(w, l.buffered(), width -| 3);
+            if (sel) try w.writeAll("\x1b[0m");
+            try w.writeAll("\x1b[K\r\n");
+        }
+        try w.print("\x1b[{d};1H\x1b[7m", .{height});
+        try padded(w, " Up/Down: move   Enter: choose   Esc: back", width);
+        try w.writeAll("\x1b[0m");
     }
 
     fn moveGroup(self: *App, forward: bool) void {
@@ -1491,7 +1605,9 @@ pub const App = struct {
             try w.print("\x1b[{d};1H\x1b[2m {d} shown\x1b[0m", .{ height - 1, count });
         } else try w.print("\x1b[{d};1H\x1b[2m {d} of {d}\x1b[0m", .{ height - 1, count, self.fonts.len });
         try w.print("\x1b[{d};1H\x1b[7m", .{height});
-        try padded(w, if (self.browsing()) " type: search  Up/Down: move  Right: open  Left: back  Enter: use  Esc: cancel" else " type: search   Up/Down: move   Enter: use this   Esc: cancel", width);
+        try padded(w, if (self.previews())
+            " type: search  Up/Down: move  Tab: preview  Right: open  Left: back  Enter: use"
+        else if (self.browsing()) " type: search  Up/Down: move  Right: open  Left: back  Enter: use  Esc: cancel" else " type: search   Up/Down: move   Enter: use this   Esc: cancel", width);
         try w.writeAll("\x1b[0m");
     }
 
@@ -1511,14 +1627,15 @@ pub const App = struct {
         try w.writeAll("\x1b[H\x1b[2J");
         if (self.audit_open) return self.renderAudit(w, width, height);
         if (self.picker_open) return self.renderPicker(w, width, height);
+        if (self.tty_row != null) return self.renderTtys(w, width, height);
         // Title.
         try w.writeAll("\x1b[7m");
         var title: [512]u8 = undefined;
         const whose = if (self.user) "your" else "the system's";
         const t = if (self.vt == 0)
-            std.fmt.bufPrint(&title, " dkconsole: {s} settings   {s}", .{ whose, self.path() }) catch ""
+            std.fmt.bufPrint(&title, " dkconsole: {s} settings, every tty (t: one)   {s}", .{ whose, self.path() }) catch ""
         else
-            std.fmt.bufPrint(&title, " dkconsole: {s} settings for tty{d}   {s}", .{ whose, self.vt, self.path() }) catch "";
+            std.fmt.bufPrint(&title, " dkconsole: {s} settings for tty{d} (t: change)   {s}", .{ whose, self.vt, self.path() }) catch "";
         try padded(w, t, width);
         try w.writeAll("\x1b[0m\r\n");
         if (self.saved) try w.writeAll("\x1b[s\x1b[1;" ++ "1H\x1b[7;32m saved \x1b[0m\x1b[u");
@@ -1564,12 +1681,17 @@ pub const App = struct {
                 try self.renderEdit(w, width -| (name_w + 5));
             } else {
                 const shown_value = if (v.text.len == 0) emptyMeans(info.name) else v.text;
-                const mine = if (self.user) v.source == .user else (v.source == .etc or v.source == .vt);
+                // Looking at one tty, the mark is for what is set for it alone.
+                const mine = if (self.vt != 0) self.ownForTty(self.vt, info.name) != null else if (self.user) v.source == .user else (v.source == .etc or v.source == .vt);
                 const is_locked = self.user and config.isLocked(&self.etc, info.name);
                 const lock_note = "  (locked by the administrator)";
-                const taken = 2 + name_w + (if (mine) @as(usize, 3) else 0) + (if (is_locked) lock_note.len else 0);
+                var others_buf: [64]u8 = undefined;
+                const others = if (self.vt == 0) self.ttysWithOwn(&others_buf, info.name) else "";
+                const others_len = if (others.len > 0) others.len + "  (own: )".len else 0;
+                const taken = 2 + name_w + (if (mine) @as(usize, 3) else 0) + (if (is_locked) lock_note.len else 0) + others_len;
                 try oneLine(w, shown_value, width -| taken -| 1);
                 if (mine) try w.writeAll("  *");
+                if (others.len > 0) try w.print("  (own: {s})", .{others});
                 if (is_locked) try w.writeAll(lock_note);
             }
             if (sel or grey) try w.writeAll("\x1b[0m");
@@ -1765,6 +1887,64 @@ test "the Commands list adds, edits and deletes, as many as you like" {
     try testing.expectEqual(@as(usize, 13), app.rowCount());
 }
 
+test "Tab asks to see the highlighted picture, when there is something to show it with" {
+    const a = testing.allocator;
+    var app: App = .{ .allocator = a, .vt = 0, .etc = ini.Document.init(a), .defaults = ini.Document.init(a) };
+    defer app.deinit();
+    var nb: [64]u8 = undefined;
+    const dir = sys.testPath(&nb, "pictures");
+    sys.makeDir(dir);
+    var fb: [96]u8 = undefined;
+    const file = try std.fmt.bufPrintSentinel(&fb, "{s}/a.png", .{dir}, 0);
+    const fd = sys.open(file.ptr, sys.O_RDWR | 0o100);
+    try testing.expect(fd >= 0);
+    _ = sys.close(fd);
+    defer {
+        _ = std.c.unlink(file.ptr);
+        _ = std.c.rmdir(dir.ptr);
+    }
+    app.picker_kind = .picture;
+    app.showDirectory(dir);
+    app.picker_open = true;
+    for (0..app.pickCount()) |i| if (std.mem.eql(u8, app.pickAt(i).?, "a.png")) {
+        app.pick_row = i;
+    };
+    app.handle(.tab);
+    try testing.expectEqual(@as(usize, 0), app.preview_len);
+    app.viewer = true;
+    app.handle(.tab);
+    try testing.expectEqualStrings(file, app.preview_buf[0..app.preview_len]);
+    var buf: [8192]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try app.render(&w, 100, 24);
+    try testing.expect(std.mem.indexOf(u8, w.buffered(), "Tab: preview") != null);
+    try testing.expect(app.picker_open);
+}
+
+test "one tty is chosen from a list, and the others with their own value are named" {
+    const a = testing.allocator;
+    var app: App = .{ .allocator = a, .vt = 0, .etc = try ini.Document.parse(a, "[vt.2]\nbackground-image = \"/p/city.jpg\"\n"), .defaults = ini.Document.init(a) };
+    defer app.deinit();
+    app.group = for (help.groups, 0..) |g, i| {
+        if (std.mem.eql(u8, g, "Colors")) break i;
+    } else unreachable;
+    var buf: [16384]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try app.render(&w, 100, 30);
+    try testing.expect(std.mem.indexOf(u8, w.buffered(), "(own: tty2)") != null);
+    app.handle(.{ .char = 't' });
+    w.end = 0;
+    try app.render(&w, 100, 30);
+    try testing.expect(std.mem.indexOf(u8, w.buffered(), "its own: background-image") != null);
+    app.handle(.down);
+    app.handle(.down);
+    app.handle(.enter);
+    try testing.expectEqual(@as(u32, 2), app.vt);
+    w.end = 0;
+    try app.render(&w, 100, 30);
+    try testing.expect(std.mem.indexOf(u8, w.buffered(), "/p/city.jpg  *") != null);
+}
+
 fn emptyMeans(name: []const u8) []const u8 {
     if (std.mem.eql(u8, name, "screenshot-dir")) return "(~/Pictures, or home)";
     if (std.mem.eql(u8, name, "record-dir")) return "(~/Videos, or home)";
@@ -1869,6 +2049,11 @@ fn session(allocator: std.mem.Allocator, vt: u32, user: bool) ?u8 {
         sys.writeAllFd(1, w.buffered()) catch return 1;
         sys.writeAllFd(1, app.tell) catch return 1;
         app.tell = "";
+        if (app.preview_len > 0) {
+            showPicture(app.preview_buf[0..app.preview_len]);
+            app.preview_len = 0;
+            continue;
+        }
         const n = sys.read(0, inbuf[held..].ptr, inbuf.len - held);
         if (n <= 0) break;
         var rest: []const u8 = inbuf[0 .. held + @as(usize, @intCast(n))];
@@ -1883,6 +2068,42 @@ fn session(allocator: std.mem.Allocator, vt: u32, user: bool) ?u8 {
 }
 
 extern "c" fn execvp(file: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) c_int;
+
+fn onPath(name: []const u8) bool {
+    var dirs = std.mem.tokenizeScalar(u8, sys.env("PATH") orelse return false, ':');
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    while (dirs.next()) |dir| {
+        const p = std.fmt.bufPrintSentinel(&buf, "{s}/{s}", .{ dir, name }, 0) catch continue;
+        if (access(p.ptr, 1) == 0) return true; // X_OK
+    }
+    return false;
+}
+
+/// Shows a picture over the menu until a key is pressed. `util-terminal icat`, by that name: other
+/// software has an `icat` of its own.
+fn showPicture(path: []const u8) void {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const file = std.fmt.bufPrintSentinel(&buf, "{s}", .{path}, 0) catch return;
+    sys.print(1, "\x1b[H\x1b[2J", .{});
+    const argv = [_:null]?[*:0]const u8{ "util-terminal", "icat", file.ptr };
+    const child = std.c.fork();
+    if (child == 0) {
+        _ = execvp("util-terminal", &argv);
+        std.c._exit(127);
+    }
+    var status: c_int = 1;
+    if (child > 0) {
+        while (std.c.waitpid(child, &status, 0) < 0) {
+            if (sys.errno() != sys.EINTR) break;
+        }
+    }
+    const name = if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| path[i + 1 ..] else path;
+    sys.print(1, "\r\x1b[7m {s}{s}   any key: back \x1b[0m", .{ name, if (status == 0) "" else ": cannot be shown" });
+    var key: [64]u8 = undefined;
+    _ = sys.read(0, &key, key.len);
+    // The picture goes with the page.
+    sys.print(1, "\x1b_Ga=d,d=A\x1b\\", .{});
+}
 
 pub fn run(allocator: std.mem.Allocator, vt: u32, user_flag: bool) u8 {
     // Without root only the user's own file can be changed.

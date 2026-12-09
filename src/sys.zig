@@ -24,6 +24,7 @@ pub const O_RDONLY = 0;
 pub const O_WRONLY = 1;
 pub const O_RDWR = 2;
 pub const O_CREAT = 0o100;
+pub const O_APPEND = 0o2000;
 pub const O_TRUNC = 0o1000;
 pub const O_NONBLOCK = 0o4000;
 /// Without it a session leader that opens a terminal takes it as its own, and its owner can then signal us.
@@ -537,6 +538,17 @@ pub fn openLogFile(dir: []const u8, vt: u32) void {
     startLogFile();
 }
 
+/// Adds to the VT's log, which the console on the VT owns and rotates: for its other screens.
+pub fn joinLogFile(dir: []const u8, vt: u32) void {
+    var buf: [96]u8 = undefined;
+    const path = std.fmt.bufPrint(&buf, "{s}/tty{d}.log", .{ dir, vt }) catch return;
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const pz = pathZ(&pb, path) orelse return;
+    log_path_len = 0;
+    log_fd = open(pz.ptr, O_WRONLY | O_APPEND | O_CLOEXEC);
+    log_bytes = 0;
+}
+
 /// A new, empty log; the one in use, or left by the last run, becomes `.log.1`.
 fn startLogFile() void {
     const path = log_path_buf[0..log_path_len];
@@ -548,7 +560,7 @@ fn startLogFile() void {
     const oz = pathZ(&b2, old) orelse return;
     if (log_fd >= 0) _ = close(log_fd);
     _ = rename(pz.ptr, oz.ptr);
-    log_fd = open(pz.ptr, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, @as(c_uint, 0o600));
+    log_fd = open(pz.ptr, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, @as(c_uint, 0o600));
     log_bytes = 0;
 }
 
@@ -556,6 +568,8 @@ fn startLogFile() void {
 /// failure, are always kept.
 fn appendToLog(line: []const u8) void {
     if (log_fd >= 0 and log_bytes + line.len > log_cap) {
+        // A joined log is not ours to rotate, nor to fill.
+        if (log_path_len == 0) return;
         // A line logged while acting as a user must not rotate the log with that user's rights:
         // it is in root's directory, and the log would be lost.
         const saved = enterFsUser(getuid(), getgid());

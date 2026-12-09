@@ -36,7 +36,45 @@ pub const Options = struct {
     height: u32,
     uid: u32,
     gid: u32,
+    /// Sound to record with the picture; none by default.
+    audio: ?Audio = null,
+    /// The group that may open sound devices, when the user is in it.
+    audio_group: ?u32 = null,
 };
+
+pub const Audio = struct {
+    /// ffmpeg's name for where the sound comes from.
+    format: [:0]const u8,
+    source: [:0]const u8,
+};
+
+var source_buf: [128]u8 = undefined;
+var runtime_buf: [48]u8 = undefined;
+
+/// What `record-audio` asks for: nothing when empty, else that source through the user's sound
+/// server, or ALSA where they run none.
+pub fn audioFor(setting: []const u8, uid: u32) ?Audio {
+    if (setting.len == 0) return null;
+    const source = std.fmt.bufPrintSentinel(&source_buf, "{s}", .{setting}, 0) catch return null;
+    var pb: [64]u8 = undefined;
+    const socket = std.fmt.bufPrint(&pb, "/run/user/{d}/pulse/native", .{uid}) catch return null;
+    return .{ .format = if (sys.exists(socket)) "pulse" else "alsa", .source = source };
+}
+
+const Group = extern struct { name: ?[*:0]u8, passwd: ?[*:0]u8, gid: u32, mem: ?*anyopaque };
+extern fn getgrnam(name: [*:0]const u8) ?*Group;
+extern fn getgrouplist(user: [*:0]const u8, group: u32, groups: [*]u32, count: *c_int) c_int;
+
+/// The `audio` group's number, if `user` is in it.
+pub fn audioGroup(user: ?[*:0]const u8, gid: u32) ?u32 {
+    const name = user orelse return null;
+    var groups: [64]u32 = undefined;
+    var count: c_int = groups.len;
+    if (getgrouplist(name, gid, &groups, &count) < 0) return null;
+    const audio = (getgrnam("audio") orelse return null).gid;
+    for (groups[0..@intCast(count)]) |g| if (g == audio) return audio;
+    return null;
+}
 
 pub const Recorder = struct {
     /// The socket ffmpeg reads from; -1 while not recording.
@@ -49,6 +87,8 @@ pub const Recorder = struct {
     /// One frame, 4 bytes a pixel, and how much of it has been sent.
     frame: []align(4096) u8 = &.{},
     sent: usize = 0,
+    /// Sound is being recorded too.
+    audio: bool = false,
 
     pub fn active(self: *const Recorder) bool {
         return self.fd >= 0;
@@ -66,16 +106,27 @@ pub const Recorder = struct {
 
         var size_buf: [32]u8 = undefined;
         const size = std.fmt.bufPrintSentinel(&size_buf, "{d}x{d}", .{ o.width, o.height }, 0) catch return error.Failed;
-        const argv = [_:null]?[*:0]const u8{
-            o.ffmpeg.ptr,    "-hide_banner", "-nostdin",                     "-loglevel",
-            "error",         "-n",           "-f",                           "rawvideo",
-            "-pixel_format", "bgr0",         "-video_size",                  size.ptr,
-            "-framerate",    "10",           "-use_wallclock_as_timestamps", "1",
-            "-i",            "pipe:0",       "-vf",                          "pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p",
-            "-preset",       "veryfast",     "-q:v",                         "4",
-            "-f",            "matroska",     o.out.ptr,
-        };
-        const envp = [_:null]?[*:0]const u8{ "PATH=/usr/bin:/bin", "LANG=C" };
+        var args: [48:null]?[*:0]const u8 = @splat(null);
+        var n: usize = 0;
+        const add = struct {
+            fn add(list: *[48:null]?[*:0]const u8, at: *usize, more: []const [*:0]const u8) void {
+                for (more) |m| {
+                    list[at.*] = m;
+                    at.* += 1;
+                }
+            }
+        }.add;
+        add(&args, &n, &.{ o.ffmpeg.ptr, "-hide_banner", "-nostdin", "-loglevel", "error", "-n" });
+        add(&args, &n, &.{ "-f", "rawvideo", "-pixel_format", "bgr0", "-video_size", size.ptr, "-framerate", "10" });
+        add(&args, &n, &.{ "-use_wallclock_as_timestamps", "1", "-i", "pipe:0" });
+        if (o.audio) |sound| add(&args, &n, &.{ "-thread_queue_size", "1024", "-f", sound.format.ptr, "-i", sound.source.ptr });
+        add(&args, &n, &.{ "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p", "-preset", "veryfast", "-q:v", "4" });
+        // The sound never ends by itself: the file ends with the picture.
+        if (o.audio != null) add(&args, &n, &.{ "-c:a", "aac", "-shortest" });
+        add(&args, &n, &.{ "-f", "matroska", o.out.ptr });
+        // Where the user's sound server listens.
+        const runtime = std.fmt.bufPrintSentinel(&runtime_buf, "XDG_RUNTIME_DIR=/run/user/{d}", .{o.uid}, 0) catch return error.Failed;
+        const envp = [_:null]?[*:0]const u8{ "PATH=/usr/bin:/bin", "LANG=C", runtime.ptr };
 
         var ends: [2]i32 = undefined;
         if (linux.errno(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &ends)) != .SUCCESS) return error.Failed;
@@ -91,9 +142,9 @@ pub const Recorder = struct {
         if (forked < 0) return error.Failed;
         if (forked == 0) {
             @import("vt.zig").forgetTaken();
-            becomeFfmpeg(o, ends[1], messages, &argv, &envp);
+            becomeFfmpeg(o, ends[1], messages, &args, &envp);
         }
-        self.* = .{ .fd = ends[0], .pid = @intCast(forked), .messages = messages, .width = o.width, .height = o.height, .frame = frame, .sent = frame.len };
+        self.* = .{ .fd = ends[0], .pid = @intCast(forked), .messages = messages, .width = o.width, .height = o.height, .frame = frame, .sent = frame.len, .audio = o.audio != null };
     }
 
     /// The child's side: only system calls, nothing that allocates or locks.
@@ -108,6 +159,10 @@ pub const Recorder = struct {
         if (linux.errno(linux.syscall3(.close_range, 3, std.math.maxInt(u32), 0)) != .SUCCESS) linux.exit_group(126);
         if (linux.geteuid() == 0) {
             sys.dropGroups();
+            if (o.audio_group) |g| {
+                const only = [_]u32{g};
+                if (linux.errno(linux.syscall2(.setgroups, 1, @intFromPtr(&only))) != .SUCCESS) linux.exit_group(126);
+            }
             if (linux.errno(linux.setresgid(o.gid, o.gid, o.gid)) != .SUCCESS) linux.exit_group(126);
             if (linux.errno(linux.setresuid(o.uid, o.uid, o.uid)) != .SUCCESS) linux.exit_group(126);
         }
@@ -212,6 +267,37 @@ test "frames become a video file only its owner can read" {
     defer testing.allocator.free(video);
     try testing.expect(std.mem.startsWith(u8, video, "\x1a\x45\xdf\xa3")); // Matroska
     try testing.expectEqual(@as(u16, 0o600), sys.modeOf(out.ptr, true) & 0o777);
+}
+
+test "with sound, the file still ends when the picture does" {
+    const ffmpeg = find() orelse return error.SkipZigTest;
+    var path_buf: [64]u8 = undefined;
+    const out = sys.testPath(&path_buf, "sound.mkv");
+    _ = std.c.unlink(out.ptr);
+    defer _ = std.c.unlink(out.ptr);
+    var r: Recorder = .{};
+    // A tone that never stops, as a microphone does not.
+    try r.start(testing.allocator, .{ .ffmpeg = ffmpeg, .out = out, .width = 64, .height = 48, .uid = std.c.getuid(), .gid = std.c.getgid(), .audio = .{ .format = "lavfi", .source = "sine=frequency=440,arealtime" } });
+    for (0..8) |i| {
+        @memset(r.frame, @intCast(i * 30));
+        r.sent = 0;
+        while (r.pending()) {
+            try testing.expect(r.send());
+            _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 5_000_000 }, null);
+        }
+        _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 200_000_000 }, null);
+    }
+    var ending = r.stop(testing.allocator);
+    for (0..4000) |_| {
+        if (ending.reap()) break;
+        _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 5_000_000 }, null);
+    }
+    const ended = ending.pid <= 0;
+    ending.kill();
+    try testing.expect(ended);
+    const video = try sys.readFile(testing.allocator, out, 4 << 20);
+    defer testing.allocator.free(video);
+    try testing.expect(std.mem.indexOf(u8, video, "A_AAC") != null);
 }
 
 test "as root, ffmpeg runs as the user and the video is theirs" {

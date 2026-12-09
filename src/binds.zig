@@ -6,7 +6,7 @@
 
 const std = @import("std");
 
-pub const Action = enum { copy, paste, copy_mode, help, blank, screenshot, record, scroll_up, scroll_down, scroll_top, scroll_bottom };
+pub const Action = enum { copy, paste, copy_mode, help, blank, screenshot, record, scroll_up, scroll_down, scroll_top, scroll_bottom, next_screen };
 
 const action_count = @typeInfo(Action).@"enum".field_names.len;
 /// The most bindings one action may have.
@@ -109,7 +109,7 @@ fn byCode(code: u16) ?*const Name {
 pub const action_titles = [action_count][]const u8{
     "Copy",         "Paste",         "Copy mode",     "Key help",
     "Blank screen", "Screenshot",    "Record video",  "Scroll up",
-    "Scroll down",  "Scroll to top", "Scroll to end",
+    "Scroll down",  "Scroll to top", "Scroll to end", "Next screen",
 };
 
 /// A combination as a settings file writes it, such as `ctrl+alt+b`. Null for a key with no name.
@@ -214,13 +214,13 @@ pub fn why(value: []const u8) ?[]const u8 {
 pub const setting_names = [action_count][]const u8{
     "bind-copy",        "bind-paste",      "bind-copy-mode",     "bind-help",
     "bind-blank",       "bind-screenshot", "bind-record",        "bind-scroll-up",
-    "bind-scroll-down", "bind-scroll-top", "bind-scroll-bottom",
+    "bind-scroll-down", "bind-scroll-top", "bind-scroll-bottom", "bind-next-screen",
 };
 
 pub const defaults = [action_count][]const u8{
     "ctrl+shift+c",   "ctrl+shift+v, shift+insert", "ctrl+shift+space, ctrl+shift+x", "shift+f1, ctrl+alt+h",
     "shift+f2",       "printscreen, shift+f3",      "shift+f4",                       "shift+pageup",
-    "shift+pagedown", "shift+home",                 "shift+end",
+    "shift+pagedown", "shift+home",                 "shift+end",                      "super+tab",
 };
 
 /// The key a press counts as: a letter or digit is found where the layout puts it.

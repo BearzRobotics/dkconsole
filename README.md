@@ -109,6 +109,9 @@ act like a VT100.
 away at logout, so one user can have the status bar on and another off. A user may set how the
 console looks and feels (status bar and clock, colors, cursor, scroll bar, padding, font size and
 font, visual bell, blank timeout, key repeat, mouse, scrollback, display mode, where screenshots go).
+Root is a user like any other: `dkconsole config tui --user`, run as root, edits
+`/root/.config/dkconsole/config.toml`. Without `--user` root edits the system's file.
+
 A font the user names is read with the user's own file rights, as the settings file is, and a
 screenshot is saved with their rights. What runs a program or uses the console's own rights
 (`login-program`, `issue-file`, `fallback`, `term`, `image-memory`, `image-max-megapixels`, `log-level`) stays with the
@@ -185,12 +188,31 @@ the key names beside them. On a `dkconsole` terminal, press Enter on the Key fie
 themselves; elsewhere, type their names. It says when a key is already in use. The help box lists your
 commands. From a shell: `dkconsole config set --user commands.ctrl+alt+b "background ~/bin/backup.sh"`.
 
+## More than one monitor
+
+By default every monitor on the graphics card shows the same console. A monitor plugged in appears by
+itself. `display = "HDMI-A-1"` uses that one only.
+
+With `monitors = "separate"` (`sudo dkconsole config set monitors separate`) each monitor has its own
+terminal and login:
+
+- **Super+Tab** moves the keyboard to the next one; so does pushing the mouse off the side. The screen
+  without the keyboard shows a hollow cursor.
+- Ctrl+Alt+F1-F12 switches the whole display: all the screens leave and come back together.
+- Unplug a monitor and its login keeps running; Super+Tab shows it on the one that is left.
+- If the screen you are typing at ends, nothing you type goes anywhere until you press Super+Tab or
+  click, so a half-typed password cannot land in someone else's shell.
+- Only the administrator can change the key (`bind-next-screen`), and in this mode `display`, `mode`
+  and `mouse` too: two people may be sharing the keyboard.
+
+Monitors on a second graphics card are not used.
+
 ## Screenshots and pictures
 
 Print Screen (or Shift+F3) saves a PNG of the screen, with the status bar and any pictures, to
 `screenshot-dir` as `dkconsole-ttyN-YYYYMMDD-HHMMSS.png`, readable by its owner only. By default the
 picture goes to the logged-in user's `~/Pictures` (or their home if there is none), written with that
-user's rights and owned by them. With nobody logged in (the login prompt, or a root login) nothing is
+user's rights and owned by them. With nobody logged in (the login prompt) nothing is
 saved unless `screenshot-dir` names a directory. At most one is saved a second.
 Programs that use the kitty graphics protocol, such as `icat`, can show pictures: they are drawn
 above the text, scaled to fit, and scroll with it. Only the first frame of an animation is shown.
@@ -207,6 +229,8 @@ readable by you only. A red REC at the top right shows it is running; the mark i
 - It works only inside a login, and ffmpeg runs with that user's rights. Logging out ends it.
 - Switching to another tty or blanking the screen pauses the picture; the video holds the last frame.
 - It stops after `record-max-minutes` (60).
+- No sound unless `record-audio` is set: `default` records your usual microphone, and the mark
+  reads REC+MIC.
 - There is no sound. Passwords that are not shown on screen are not in the video.
 
 Without ffmpeg the key says so and nothing else changes.
@@ -221,6 +245,20 @@ background-opacity = 30    # percent of the picture that shows; higher is bright
 
 PNG or JPEG, scaled to fill the screen. It can go in `/etc/dkconsole/config.toml` (also shown at the
 login prompt; give a full path there) or in a user's own file. Text and coloured areas stay solid.
+
+In `dkconsole config tui`, `f` on `background-image` browses for the picture. With
+[util-terminal](https://github.com/BearzRobotics/util-terminal) installed, Tab shows it first.
+
+One picture serves every tty unless a tty is given its own:
+
+```sh
+dkconsole config set --user background-image ~/Pictures/forest.jpg          # every tty
+dkconsole config set --user --vt 2 background-image ~/Pictures/city.jpg     # tty2 only
+```
+
+In the menu, `t` chooses which tty you are editing; this works for any setting. `*` marks what is
+set for that tty alone, and `r` takes it back to the value for every tty. Your own picture, even the
+one for every tty, wins over the system's.
 
 Cost: one screen-sized copy of the picture (about 8 MB at 1920x1080) for each console that has been
 shown, and decoding it once, under half a second for a 3840x2160 JPEG. Repainting is no slower

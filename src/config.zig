@@ -42,6 +42,7 @@ pub const keys = [_]Key{
     .{ .name = "max-rows", .kind = .int, .default = "0", .min = 0, .max = 1000 },
     .{ .name = "mode", .kind = .string, .default = "" },
     .{ .name = "display", .kind = .string, .default = "" },
+    .{ .name = "monitors", .kind = .string, .default = "mirror", .choices = &.{ "mirror", "separate" } },
     .{ .name = "login-program", .kind = .string, .default = "" },
     // Run login with -p, so that TERM and COLORTERM reach the shell; login clears the rest.
     .{ .name = "login-preserve-env", .kind = .boolean, .default = "true" },
@@ -94,6 +95,7 @@ pub const keys = [_]Key{
     // Where Shift+F4 saves a video, when ffmpeg is installed, and how long one may get.
     .{ .name = "record-dir", .kind = .string, .default = "" },
     .{ .name = "record-max-minutes", .kind = .int, .default = "60", .min = 1, .max = 1440 },
+    .{ .name = "record-audio", .kind = .string, .default = "" },
     // The console's own keys (binds.zig): "ctrl+shift+c", up to four separated by commas, or "none".
     .{ .name = "bind-copy", .kind = .list, .default = binds.defaults[0] },
     .{ .name = "bind-paste", .kind = .list, .default = binds.defaults[1] },
@@ -106,6 +108,7 @@ pub const keys = [_]Key{
     .{ .name = "bind-scroll-down", .kind = .list, .default = binds.defaults[8] },
     .{ .name = "bind-scroll-top", .kind = .list, .default = binds.defaults[9] },
     .{ .name = "bind-scroll-bottom", .kind = .list, .default = binds.defaults[10] },
+    .{ .name = "bind-next-screen", .kind = .list, .default = binds.defaults[11] },
     // A clock in a corner of the screen, with or without the status bar.
     .{ .name = "clock-overlay", .kind = .string, .default = "off", .choices = &.{ "off", "top-left", "top-right", "bottom-left", "bottom-right" } },
     .{ .name = "clock-overlay-text", .kind = .string, .default = "{date}  {time}" },
@@ -157,6 +160,7 @@ pub fn check(key: *const Key, value: []const u8) ?[]const u8 {
                 var it = std.mem.tokenizeAny(u8, value, ", ");
                 while (it.next()) |name| if (find(name) == null and !std.mem.eql(u8, name, commands.group)) return "expected setting names separated by commas";
             }
+            if (std.mem.eql(u8, key.name, "record-audio") and value.len > 0 and (value.len > 100 or value[0] == '-')) return "expected default, or the name of a sound source (empty: no sound)";
             if ((std.mem.eql(u8, key.name, "screenshot-dir") or std.mem.eql(u8, key.name, "record-dir")) and (value.len > 200 or (value.len > 0 and value[0] != '/' and !(value[0] == '~' and (value.len == 1 or value[1] == '/'))))) return "expected an absolute directory path, or one starting with ~/ (empty: your Pictures or Videos folder, or your home)";
             if (std.mem.startsWith(u8, key.name, "bind-")) return binds.why(value);
             if (isColorKey(key.name) and value.len > 0 and parseColor(value) == null) return "expected a colour as #rrggbb";
@@ -233,7 +237,9 @@ pub const user_keys = [_][]const u8{
     "font",          "fallback-fonts",     "mode",              "display",
     "osc52",         "screenshot-dir",     "background-image",  "background-opacity",
     "record-dir",    "record-max-minutes", "clock-overlay",     "clock-overlay-text",
-} ++ binds.setting_names;
+    "record-audio",
+    // Not the last binding, next-screen: it moves the keyboard between people's sessions.
+} ++ binds.setting_names[0 .. binds.setting_names.len - 1].*;
 
 /// The console's own action on a combination, as the settings have it; `skip` is not counted.
 pub fn actionOn(layers: Layers, vt: u32, combo: binds.Combo, skip: ?binds.Action) ?binds.Action {
@@ -257,6 +263,12 @@ pub fn unshell(buf: []u8, text: []const u8) []const u8 {
         n += 1;
     }
     return buf[0..n];
+}
+
+test "moving the keyboard between screens is not a user's to bind" {
+    try std.testing.expect(!userMay("bind-next-screen"));
+    try std.testing.expect(userMay("bind-copy"));
+    try std.testing.expect(userMay("record-audio"));
 }
 
 test "a path pasted from a shell is made plain" {
@@ -344,6 +356,8 @@ pub const Settings = struct {
     mode: modes.ModeRequest,
     mode_text: []const u8,
     display: []const u8,
+    /// A terminal and login of its own on each monitor, instead of the same on all.
+    separate_screens: bool,
     login_program: []const u8,
     login_preserve_env: bool,
     term: []const u8,
@@ -381,6 +395,7 @@ pub const Settings = struct {
     screenshot_dir: []const u8,
     record_dir: []const u8,
     record_max_minutes: u32,
+    record_audio: []const u8,
     key_repeat_delay: u32,
     key_repeat_rate: u32,
     mouse: bool,
@@ -421,6 +436,7 @@ pub const Settings = struct {
             .mode = modes.ModeRequest.parse(L.get(layers, vt, "mode")) orelse .{},
             .mode_text = L.get(layers, vt, "mode"),
             .display = L.get(layers, vt, "display"),
+            .separate_screens = std.mem.eql(u8, L.get(layers, vt, "monitors"), "separate"),
             .login_program = L.get(layers, vt, "login-program"),
             .login_preserve_env = ini.parseBool(L.get(layers, vt, "login-preserve-env")) orelse true,
             .term = L.get(layers, vt, "term"),
@@ -458,6 +474,7 @@ pub const Settings = struct {
             .screenshot_dir = L.get(layers, vt, "screenshot-dir"),
             .record_dir = L.get(layers, vt, "record-dir"),
             .record_max_minutes = L.int(layers, vt, "record-max-minutes"),
+            .record_audio = L.get(layers, vt, "record-audio"),
             .key_repeat_delay = L.int(layers, vt, "key-repeat-delay"),
             .key_repeat_rate = L.int(layers, vt, "key-repeat-rate"),
             .mouse = ini.parseBool(L.get(layers, vt, "mouse")) orelse true,
