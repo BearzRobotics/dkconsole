@@ -105,6 +105,48 @@ fn byCode(code: u16) ?*const Name {
     return null;
 }
 
+/// What each action is called, in the order of `Action`.
+pub const action_titles = [action_count][]const u8{
+    "Copy",         "Paste",         "Copy mode",     "Key help",
+    "Blank screen", "Screenshot",    "Record video",  "Scroll up",
+    "Scroll down",  "Scroll to top", "Scroll to end",
+};
+
+/// A combination as a settings file writes it, such as `ctrl+alt+b`. Null for a key with no name.
+pub fn nameCombo(buf: []u8, c: Combo) ?[]const u8 {
+    const name = byCode(c.code) orelse return null;
+    return std.fmt.bufPrint(buf, "{s}{s}{s}{s}{s}", .{
+        if (c.ctrl) "ctrl+" else "",
+        if (c.shift) "shift+" else "",
+        if (c.alt) "alt+" else "",
+        if (c.super) "super+" else "",
+        name.text,
+    }) catch null;
+}
+
+/// Whether one of a setting's bindings is the combination.
+pub fn has(value: []const u8, c: Combo) bool {
+    const list = parseList(value) catch return false;
+    for (list.slice()) |one| if (std.meta.eql(one, c)) return true;
+    return false;
+}
+
+/// What the kernel's keymap does with a combination before the console's own keys are looked at.
+pub const Kernel = enum {
+    free,
+    /// Always taken: nothing bound here would ever happen.
+    taken,
+    /// Taken by the usual keymaps.
+    usually,
+};
+
+pub fn kernel(c: Combo) Kernel {
+    const function = (c.code >= 59 and c.code <= 68) or c.code == 87 or c.code == 88;
+    if (c.ctrl and c.alt and (function or c.code == 111)) return .taken;
+    if (c.alt and !c.ctrl and !c.shift and !c.super and (function or c.code == 105 or c.code == 106)) return .usually;
+    return .free;
+}
+
 pub const Error = error{ UnknownKey, NeedsModifier, TooMany };
 
 /// One binding, such as `ctrl+shift+c`.
@@ -326,4 +368,20 @@ test "bindings are described for the help box" {
     var moved = defaults;
     moved[@backingInt(Action.copy)] = "none";
     try testing.expectEqualStrings("", Table.from(moved).describe(&buf, &.{.copy}));
+}
+
+test "a combination is written back as it is read, and the kernel's are known" {
+    var buf: [48]u8 = undefined;
+    for ([_][]const u8{ "ctrl+alt+b", "shift+f5", "ctrl+shift+alt+super+pageup", "super+enter", "printscreen" }) |text| {
+        try std.testing.expectEqualStrings(text, nameCombo(&buf, try parse(text)).?);
+    }
+    try std.testing.expect(nameCombo(&buf, .{ .code = 250 }) == null);
+    try std.testing.expect(has("ctrl+shift+v, shift+insert", try parse("shift+insert")));
+    try std.testing.expect(!has("ctrl+shift+v, shift+insert", try parse("ctrl+insert")));
+    try std.testing.expect(!has("none", try parse("f1")));
+    try std.testing.expectEqual(Kernel.taken, kernel(try parse("ctrl+alt+delete")));
+    try std.testing.expectEqual(Kernel.taken, kernel(try parse("ctrl+alt+shift+f12")));
+    try std.testing.expectEqual(Kernel.usually, kernel(try parse("alt+left")));
+    try std.testing.expectEqual(Kernel.free, kernel(try parse("ctrl+alt+h")));
+    try std.testing.expectEqual(Kernel.free, kernel(try parse("shift+alt+f2")));
 }

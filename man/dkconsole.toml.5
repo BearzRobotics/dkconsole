@@ -386,18 +386,24 @@ Keys of your own, any number of them, in a table of their own:
 .PP
 .nf
 [commands]
-"ctrl+alt+b" = "run ~/bin/backup.sh"
-"ctrl+alt+t" = "type htop"
+"ctrl+alt+b" = "background ~/bin/backup.sh"
+"ctrl+alt+t" = "shell htop"
 .fi
 .PP
 A key is named as for bind\-*, and takes precedence over the console's own.
-.B run
+.B background
 starts the command with /bin/sh as the logged\-in user, in their home, with its output thrown away; if it is not found, not executable or fails, a box says so with the last line it printed (Esc or Enter closes it), and logging out ends it.
+.B shell
+sends the text to the terminal followed by Enter, so it runs in the current shell. Both work only inside a login.
+.B run
+and
 .B type
-sends the text to the terminal followed by Enter. Both work only inside a login.
+are older words for the same two.
+.PP
+In a key's name, ctrl, alt, shift and super are joined with + and the key comes last. f1\-f12, printscreen and pause need no modifier; insert, delete, home, end, pageup, pagedown, up, down, left and right need one; a\-z, 0\-9, space, enter, tab, escape and backspace need ctrl, alt or super. Ctrl+Alt+Del and Ctrl+Alt+F1\-F12 are the kernel's; most keymaps switch tty with Alt+F1\-F12 and Alt+Left/Right too.
 .PP
 The system file's commands apply to everyone. A user's own come first, and "none" turns one of the system's off. locked = "commands" keeps users from adding any. From a shell:
 .B dkconsole config set commands.ctrl+alt+b
-"run ~/bin/backup.sh".
+"background ~/bin/backup.sh".
 .SH SEE ALSO
 .BR dkconsole (1)

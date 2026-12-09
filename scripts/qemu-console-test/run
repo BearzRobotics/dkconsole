@@ -188,6 +188,24 @@ tests() {
     $TOOLS type 'echo "ENV TERM=$TERM COLORTERM=$COLORTERM" > /dev/ttyS0\n'
     check "the login gets the default TERM and COLORTERM" wait_serial "ENV TERM=xterm-256color COLORTERM=truecolor" 30
 
+    echo "== a shortcut made in the menu by pressing its keys"
+    # h goes round backwards to the Commands group; Enter adds one, and Enter again reads the key.
+    $TOOLS type 'clear; dkconsole config tui\n'; settle 5
+    $TOOLS type 'hhhhh\n\n'; settle 3; shot c1_asking
+    # Shift+F1 is the console's key help: while a key is being read it must not open.
+    $TOOLS mon "sendkey shift-f1"; settle 3; shot c2_clash
+    $TOOLS mon "sendkey up"; $TOOLS mon "sendkey up"
+    $TOOLS type '\n'; settle 2
+    $TOOLS mon "sendkey ctrl-alt-b"; settle 3
+    $TOOLS mon "sendkey left"; $TOOLS type '\necho FILLED $((6*7)) > /dev/ttyS0'; settle 2; shot c3_form
+    $TOOLS type '\n'; settle 4; shot c4_saved
+    $TOOLS type 'q'; settle 3
+    $TOOLS type 'clear\n'; settle 2
+    $TOOLS mon "sendkey ctrl-alt-b"
+    check "the pressed keys were saved and the command runs in the shell" wait_serial "^FILLED 42" 30
+    $TOOLS type 'grep ctrl /etc/dkconsole/config.toml > /dev/ttyS0; dkconsole config reset commands.ctrl+alt+b\n'
+    check "and the file says current shell"           wait_serial "ctrl+alt+b.*shell echo FILLED" 30
+
     echo "== status bar, switched on and off while the console runs"
     settle 3; shot b0_default
     check "the bar is at the top by default"          bash -c "[ \$($TOOLS band $CACHE/b0_default.ppm 0 16) -gt 50 ]"

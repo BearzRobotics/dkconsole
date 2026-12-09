@@ -4,6 +4,11 @@
 
 - Every monitor connected to the graphics card now shows the console, mirrored; before, only the first
   did. `display` still picks one. A monitor plugged in later appears at the next switch to the console.
+- Making a shortcut in the menu is a small form: the key (press it, on a `dkconsole` terminal), whether
+  it runs in the current shell or in the background, and the command. The key names are listed beside it.
+- The menu and `config set` say when a key is already in use, by the console or a command, and refuse the
+  kernel's.
+- Commands are written `shell ...` and `background ...`. `type` and `run` still work.
 
 ## 0.7.0-rc1
 

@@ -235,6 +235,16 @@ pub const user_keys = [_][]const u8{
     "record-dir",    "record-max-minutes", "clock-overlay",     "clock-overlay-text",
 } ++ binds.setting_names;
 
+/// The console's own action on a combination, as the settings have it; `skip` is not counted.
+pub fn actionOn(layers: Layers, vt: u32, combo: binds.Combo, skip: ?binds.Action) ?binds.Action {
+    for (binds.setting_names, 0..) |name, i| {
+        const action: binds.Action = @fromBackingInt(@intCast(i));
+        if (action == skip) continue;
+        if (binds.has(lookup(layers, vt, find(name).?).text, combo)) return action;
+    }
+    return null;
+}
+
 /// A path as a shell writes it (`My\ File.jpg`, or in quotes) made plain, in `buf`.
 pub fn unshell(buf: []u8, text: []const u8) []const u8 {
     var s = text;

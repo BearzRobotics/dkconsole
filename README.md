@@ -150,25 +150,40 @@ effect when it is saved; there is nothing to reload.
 
 ## Your own commands
 
-Keys of your own can run a script, or type a command into the terminal. As many as you like, one line each:
+Keys of your own can type a command into your current shell, or run it in the background. As many as you
+like, one line each:
 
 ```toml
 [commands]
-"ctrl+alt+b" = "run ~/bin/backup.sh"   # in the background
-"ctrl+alt+t" = "type htop"             # typed, then Enter
+"ctrl+alt+b" = "background ~/bin/backup.sh"
+"ctrl+alt+t" = "shell htop"                    # typed into your shell, then Enter
 ```
 
-- `run` starts it with `/bin/sh`, as the logged-in user, in their home. Its output is not shown. If it is
+- `background` starts it with `/bin/sh`, as the logged-in user, in their home. Its output is not shown. If it is
   not found, not executable or exits with an error, a box says so with the last line it printed
   (Esc or Enter closes it). Logging out ends what it started.
-- `type` is for what you want to see. It goes to whatever has the terminal, so inside an editor it is
+- `shell` is for what you want to see. It goes to whatever has the terminal, so inside an editor it is
   typed into the editor.
+- `run` and `type`, the words of 0.6.0, mean the same as `background` and `shell` and still work.
 - Both work only inside a login. A command's key takes precedence over the console's own.
 - The system's commands apply to everyone; your own come first, and `"none"` turns one of the system's
   off. `locked = "commands"` keeps users from adding any.
 
-The menu has them under Commands (Enter edits, `f` browses for the program, `d` deletes), and the help
-box lists them. From a shell: `dkconsole config set --user commands.ctrl+alt+b "run ~/bin/backup.sh"`.
+In a key's name, `ctrl`, `alt`, `shift` and `super` are joined with `+` and the key comes last:
+
+| Keys | Need |
+|---|---|
+| `f1`-`f12` `printscreen` `pause` | nothing |
+| `insert` `delete` `home` `end` `pageup` `pagedown` `up` `down` `left` `right` | any modifier |
+| `a`-`z` `0`-`9` `space` `enter` `tab` `escape` `backspace` | `ctrl`, `alt` or `super` |
+
+Ctrl+Alt+Del and Ctrl+Alt+F1-F12 are the kernel's and cannot be used; on most keyboards Alt+F1-F12 and
+Alt+Left/Right switch tty too.
+
+The menu has your commands under Commands (Enter edits, `f` browses for the program, `d` deletes), with
+the key names beside them. On a `dkconsole` terminal, press Enter on the Key field and then the keys
+themselves; elsewhere, type their names. It says when a key is already in use. The help box lists your
+commands. From a shell: `dkconsole config set --user commands.ctrl+alt+b "background ~/bin/backup.sh"`.
 
 ## Screenshots and pictures
 

@@ -209,13 +209,14 @@ visual-bell = false
 locked = ""
 
 # ---- Commands ----------------------------------------------------------------
-# Keys of your own, as many as you like, in a table of their own: "KEY" = "run COMMAND" or
-# "type TEXT". A key is named as for bind-* above, and takes precedence over the console's own.
-# run: started with /bin/sh as the logged-in user, in their home, with its output thrown away; if it is
+# Keys of your own, as many as you like, in a table of their own: "KEY" = "shell COMMAND" or
+# "background COMMAND". A key is named as for bind-* above, and takes precedence over the console's own.
+# background: started with /bin/sh as the logged-in user, in their home, with its output thrown away; if it is
 # not found, not executable or fails, a box says so with the last line it printed. Logging out ends it.
-# type: sent to the terminal followed by Enter. Both only inside a login.
+# shell: typed into your current shell, followed by Enter. Both only inside a login.
+# ("run" and "type" are older words for background and shell.)
 # These apply to everyone. A user's own come first, "none" turning one of these off;
 # locked = "commands" in [console] keeps users from adding any.
 # [commands]
-# "ctrl+alt+b" = "run ~/bin/backup.sh"
-# "ctrl+alt+t" = "type htop"
+# "ctrl+alt+b" = "background ~/bin/backup.sh"
+# "ctrl+alt+t" = "shell htop"

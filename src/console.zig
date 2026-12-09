@@ -159,6 +159,8 @@ const user_config_max = 64 * 1024;
 const background_file_max = 32 << 20;
 /// How long after the login prints something to look at who it belongs to.
 const session_check_ms = 300;
+/// How long the next key is read for the settings menu before it counts as usual again.
+const capture_ms = 15_000;
 
 /// The most pictures drawn in one frame.
 const max_images = 64;
@@ -337,6 +339,9 @@ pub const Console = struct {
     flip_pending: bool = false,
     /// The screens yet to report the flip.
     flips_waiting: u32 = 0,
+    /// Until when the next key is named to the program, and the key that was, until it is let go.
+    capture_until: ?i64 = null,
+    captured_code: ?u16 = null,
     /// The number of the last flip queued, and when to try again after one was refused.
     flip_number: u64 = 0,
     flip_retry_at: ?i64 = null,
@@ -1219,6 +1224,8 @@ pub const Console = struct {
         e.size = onSizeReport;
         e.xtversion = onXtversion;
         self.stream.handler.effects = e;
+        self.stream.handler.unknown_sequence = &onUnknownSequence;
+        self.stream.handler.apc_handler.unknown_max_bytes = 64;
     }
 
     fn deinitTerminal(self: *Console) void {
@@ -1232,6 +1239,8 @@ pub const Console = struct {
     /// modes, colours and what it copied all go. A new terminal does that;
     /// escape sequences cannot.
     fn newSession(self: *Console) !void {
+        self.capture_until = null;
+        self.captured_code = null;
         const fresh = try self.newTerminal();
         self.deinitTerminal();
         self.term = fresh;
@@ -2018,6 +2027,8 @@ pub const Console = struct {
             };
             return;
         };
+        // The kernel's keys above still work while a shortcut is being read.
+        if (self.captureKey(code, &ev)) return;
         // The box about a failed command closes on Esc or Enter; other keys are typed as ever, since
         // it can appear while something is being written.
         if (self.popup != null and ev.action == .press and boxes.closesPopup(code)) return self.closePopup(dirty);
@@ -2607,6 +2618,46 @@ pub const Console = struct {
         // Colors unless NO_COLOR is set to something (https://no-color.org).
         const color = if (sys.env("NO_COLOR")) |v| v.len == 0 else true;
         boxes.drawHelp(self.frame(), buf, .{ .record = self.ffmpeg != null }, color);
+    }
+
+    // ---- reading a key for the settings menu --------------------------------------------
+
+    /// `ESC _ dkconsole;capture ESC \` asks for the next key to be named to the program instead of
+    /// being acted on, so that the menu can fill in a shortcut by having it pressed.
+    fn onUnknownSequence(handler: *vt.TerminalStream.Handler, seq: vt.TerminalStream.Handler.UnknownSequence) void {
+        const self = fromHandler(handler);
+        const data = switch (seq) {
+            .apc => |s| s.content,
+            else => return,
+        };
+        if (std.mem.eql(u8, data, "dkconsole;capture")) {
+            self.capture_until = nowMs() + capture_ms;
+            self.send(&.{"\x1b_dkconsole;capture;ready\x1b\\"});
+        } else if (std.mem.eql(u8, data, "dkconsole;capture;off")) {
+            self.capture_until = null;
+        }
+    }
+
+    /// True if the key was for whoever asked to be told it.
+    fn captureKey(self: *Console, code: u16, ev: *const kbd.Event) bool {
+        if (self.captured_code == code) {
+            if (ev.action == .release) self.captured_code = null;
+            if (ev.action != .press) return true;
+        }
+        const until = self.capture_until orelse return false;
+        if (nowMs() >= until) {
+            self.capture_until = null;
+            return false;
+        }
+        if (ev.action != .press or isModifierKey(code)) return false;
+        self.capture_until = null;
+        self.captured_code = code;
+        var buf: [48]u8 = undefined;
+        const combo: binds.Combo = .{ .code = binds.keyOf(code, ev.unshifted), .ctrl = ev.ctrl, .shift = ev.shift, .alt = ev.alt, .super = ev.super };
+        // An empty name: a key that cannot be bound.
+        const name = binds.nameCombo(&buf, combo) orelse "";
+        self.send(&.{ "\x1b_dkconsole;key;", name, "\x1b\\" });
+        return true;
     }
 
     // ---- the user's commands ------------------------------------------------------------

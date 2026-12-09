@@ -10,6 +10,7 @@ const toml = @import("toml");
 const ini = @import("tomlcfg.zig");
 const config = @import("config.zig");
 const commands = @import("commands.zig");
+const binds = @import("binds.zig");
 const psf = @import("psf.zig");
 const fontscan = @import("fontscan.zig");
 const terminfo = @import("terminfo.zig");
@@ -214,9 +215,18 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) u8 {
             return 1;
         }
         if (std.mem.eql(u8, cmd, "set") and rest.len == 2) {
-            _ = commands.parseEntry(key, rest[1]) catch |e| {
+            const entry = commands.parseEntry(key, rest[1]) catch |e| {
                 sys.print(err_fd, "dkconsole: {s}: '{s}' refused: {s}\n", .{ rest[0], rest[1], commands.explainRefusal(e) });
                 return 1;
+            };
+            if (entry) |command| switch (binds.kernel(command.combo)) {
+                .taken => {
+                    sys.print(err_fd, "dkconsole: {s}: the kernel's key; a command there would never run\n", .{key});
+                    return 1;
+                },
+                .usually => sys.print(err_fd, "dkconsole: note: {s} switches tty on most keyboards\n", .{key}),
+                .free => if (config.actionOn(layers, 0, command.combo, null)) |action|
+                    sys.print(err_fd, "dkconsole: note: {s} is also {s}; your command takes it\n", .{ key, binds.action_titles[@backingInt(action)] }),
             };
             const changed = assignCommand(target, key, rest[1]) catch {
                 sys.print(err_fd, "dkconsole: {s}: [commands] is not a table there; nothing was changed\n", .{scope_path});
@@ -234,7 +244,12 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) u8 {
     // With an unreadable file these show what is left, and fail.
     if (std.mem.eql(u8, cmd, "list") and rest.len == 0) return @max(list(layers, vt, user), @intFromBool(broken));
     if (std.mem.eql(u8, cmd, "get") and rest.len == 1) return @max(get(layers, vt, rest[0]), @intFromBool(broken));
-    if (std.mem.eql(u8, cmd, "set") and rest.len == 2) return set(allocator, target, scope_path, vt, user, rest[0], rest[1]);
+    if (std.mem.eql(u8, cmd, "set") and rest.len == 2) {
+        const status = set(allocator, target, scope_path, vt, user, rest[0], rest[1]);
+        var why: [240]u8 = undefined;
+        if (status == 0) if (bindClash(&why, layers, vt, rest[0])) |text| sys.print(err_fd, "dkconsole: note: {s}\n", .{text});
+        return status;
+    }
     if (std.mem.eql(u8, cmd, "reset") and rest.len == 1) return reset(allocator, target, scope_path, vt, rest[0]);
     if (std.mem.eql(u8, cmd, "check") and rest.len == 0) return check(allocator, scope_path, user);
     if (std.mem.eql(u8, cmd, "fonts") and rest.len == 0) return fonts(allocator);
@@ -637,6 +652,29 @@ pub fn changeCommand(allocator: std.mem.Allocator, path: []const u8, user: bool,
     }) or changed;
     if (!changed) return true;
     return saveDoc(allocator, &doc, path, problem);
+}
+
+/// What else has one of the keys a `bind-*` setting names; null for any other setting.
+pub fn bindClash(out: []u8, layers: config.Layers, vt: u32, name: []const u8) ?[]const u8 {
+    const mine: binds.Action = for (binds.setting_names, 0..) |setting, i| {
+        if (std.mem.eql(u8, setting, name)) break @fromBackingInt(@intCast(i));
+    } else return null;
+    const table = config.Settings.resolve(layers, vt).commands;
+    var it = std.mem.splitScalar(u8, config.lookup(layers, vt, config.find(name).?).text, ',');
+    while (it.next()) |one| {
+        const written = std.mem.trim(u8, one, " \t");
+        const combo = binds.parse(written) catch continue;
+        switch (binds.kernel(combo)) {
+            .taken => return std.fmt.bufPrint(out, "{s} belongs to the kernel and will never reach the console", .{written}) catch null,
+            .usually => return std.fmt.bufPrint(out, "{s} switches tty on most keyboards", .{written}) catch null,
+            .free => {},
+        }
+        if (table.match(combo.code, 0, combo.ctrl, combo.shift, combo.alt, combo.super) != null)
+            return std.fmt.bufPrint(out, "{s} also runs one of your commands, which takes it", .{written}) catch null;
+        if (config.actionOn(layers, vt, combo, mine)) |other|
+            return std.fmt.bufPrint(out, "{s} is also {s}", .{ written, binds.action_titles[@backingInt(other)] }) catch null;
+    }
+    return null;
 }
 
 /// Sets `key` under its present name, in place of its older one. False when
