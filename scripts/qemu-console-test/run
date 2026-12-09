@@ -42,15 +42,27 @@ setup() {
         (cd debs && apt-get download "$k" busybox-static) || { echo "apt-get download failed" >&2; exit 1; }
         for d in debs/*.deb; do dpkg-deb -x "$d" root; done
     fi
+    # The virtual GPU with two monitors, for the mirroring checks; it is a module of the kernel's.
+    local v; v=$(ls root/boot/vmlinuz-* | head -1); v=${v##*/vmlinuz-}
+    if ! ls debs/linux-modules-"$v"_*.deb >/dev/null 2>&1; then
+        echo "== fetching the kernel's modules"
+        (cd debs && apt-get download "linux-modules-$v") || { echo "apt-get download failed" >&2; exit 1; }
+    fi
+    if [ ! -f virtio-gpu.ko ]; then
+        mkdir -p modules && dpkg-deb --fsys-tarfile debs/linux-modules-"$v"_*.deb |
+            tar -x -C modules --wildcards '*/virtio_dma_buf.ko*' '*/virtio-gpu.ko*' || exit 1
+        for m in virtio_dma_buf virtio-gpu; do zstd -qdf "$(find modules -name "$m.ko.zst")" -o "$m.ko" || exit 1; done
+    fi
     echo "== building dkconsole (static musl, ReleaseSafe)"
     (cd "$REPO" && zig build -Dtarget=x86_64-linux-musl -Doptimize=ReleaseSafe --prefix "$CACHE/out") || exit 1
     (cd "$REPO" && zig cc -target x86_64-linux-musl -static -O2 -o "$CACHE/eurokey" scripts/qemu-console-test/eurokey.c) || exit 1
     (cd "$REPO" && zig cc -target x86_64-linux-musl -static -O2 -o "$CACHE/kdmode" scripts/qemu-console-test/kdmode.c) || exit 1
     echo "== making the initramfs"
-    rm -rf initrd && mkdir -p initrd/{bin,sbin,etc/dkconsole,proc,sys,dev,run,tmp,root,usr/bin}
+    rm -rf initrd && mkdir -p initrd/{bin,sbin,etc/dkconsole,lib,proc,sys,dev,run,tmp,root,usr/bin}
+    cp virtio_dma_buf.ko virtio-gpu.ko initrd/lib/
     cp root/usr/bin/busybox initrd/bin/busybox 2>/dev/null || cp root/bin/busybox initrd/bin/busybox
     cp out/bin/dkconsole initrd/usr/bin/
-    for a in sh mount ls cat login getty sleep echo ps kill grep; do ln -sf busybox "initrd/bin/$a"; done
+    for a in sh mount ls cat login getty sleep echo ps kill grep insmod; do ln -sf busybox "initrd/bin/$a"; done
     ln -sf ../bin/busybox initrd/sbin/getty
     cp "$HERE/init" initrd/init; cp "$HERE/killcon" "$HERE/rssof" "$HERE/forklogin" eurokey kdmode initrd/bin/
     printf 'root::0:0:root:/root:/bin/sh\ntester::1000:1000:tester:/home/tester:/bin/sh\n' > initrd/etc/passwd
@@ -76,7 +88,7 @@ boot() { # boot [extra qemu args...]
     local accel=""
     echo quit | "$QEMU" -enable-kvm -M none -display none -nodefaults -monitor stdio >/dev/null 2>&1 && accel="-enable-kvm"
     "$QEMU" $accel -m 512 -kernel "$vmlinuz" -initrd initrd.gz -no-reboot \
-        -append "console=ttyS0 vga=792 panic=-1 loglevel=4" \
+        -append "console=ttyS0 vga=792 panic=-1 loglevel=4 ${APPEND:-}" \
         -display none -serial file:serial.log -monitor unix:mon.sock,server,nowait "$@" \
         > qemu.out 2>&1 &
     QPID=$!
@@ -118,6 +130,34 @@ wait_lit() {
 }
 
 settle() { sleep "${1:-4}"; }
+
+# screen NAME HEAD: screendump of one monitor of the two-monitor GPU
+screen() { $TOOLS mon "screendump $CACHE/$1.ppm gpu $2" && sleep 0.5 && $TOOLS png "$CACHE/$1.ppm" "$CACHE/$1.png"; }
+
+# mirrored NAME: both monitors show one picture, centred on the larger. Tried again, as the two
+# dumps are taken one after the other and the cursor blinks.
+mirrored() {
+    for _ in $(seq 10); do
+        screen "${1}_a" 0 && screen "${1}_b" 1 && $TOOLS centred "$CACHE/${1}_a.ppm" "$CACHE/${1}_b.ppm" && return 0
+        sleep 1
+    done
+    return 1
+}
+
+# two_screens WIDTH HEIGHT: the first monitor's size. The second is forced on, and offers the usual
+# sizes up to 5120x2160 with none preferred.
+two_screens() {
+    APPEND="dkc.two-screens video=Virtual-2:e" boot -vga none -device "virtio-vga,id=gpu,max_outputs=2,xres=$1,yres=$2"
+    set -- "${1}x$2"
+    check "the console found both monitors"          wait_serial "2 screens mirrored, the picture is $1" 120
+    settle 8
+    check "both monitors show the login prompt"      mirrored "m_$1"
+    cp "m_${1}_b.ppm" "m_${1}_before.ppm"
+    $TOOLS type 'root\n'; wait_serial "root login on" 60; settle 5
+    $TOOLS type 'echo AB1\n'; settle 4
+    check "both follow what is typed"                mirrored "m_$1"
+    check "and it did change"                        $TOOLS differ "m_${1}_before.ppm" "m_${1}_b.ppm"
+}
 
 tests() {
     cd "$CACHE" || exit 1
@@ -279,6 +319,13 @@ tests() {
     settle 3; $TOOLS type 'dkconsole recovery reset --vt 1 > /dev/ttyS0; exit\n'
     check "recovery reset clears the record"     wait_serial "tty1: crash record cleared" 30
     check "and the console starts there again"   wait_count 'tty1.*login started' $((n + 1)) 60
+
+    echo "== two monitors, one resolution in common"
+    two_screens 1024 768
+    check "and both took it"                          bash -c "! grep -q 'Virtual-2), 5120x' serial.log"
+    echo "== two monitors of sizes neither shares"
+    two_screens 1000 700
+    check "each kept its own size"                   grep -q "Virtual-2), 5120x2160" serial.log
 
     echo "== no display device"
     boot -vga none

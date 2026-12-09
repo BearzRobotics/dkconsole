@@ -201,6 +201,71 @@ pub const Output = struct {
 
 pub const Buffer = @import("canvas.zig").Canvas;
 
+/// More screens than this on one card are left alone.
+pub const max_screens = 4;
+
+pub const Screen = struct {
+    out: Output,
+    /// Where in the frame buffer this screen starts reading.
+    x: u32 = 0,
+    y: u32 = 0,
+    /// False once its mode could not be set.
+    live: bool = true,
+};
+
+/// The screens showing the console, mirrored: one picture in one frame buffer, which each screen
+/// reads from where the picture comes out centred. The picture fits the smallest of them.
+pub const Screens = struct {
+    list: [max_screens]Screen = undefined,
+    len: usize = 0,
+    /// The picture's size, and where it is in the frame buffer.
+    w: u32 = 0,
+    h: u32 = 0,
+    x: u32 = 0,
+    y: u32 = 0,
+    fb_w: u32 = 0,
+    fb_h: u32 = 0,
+    /// How tall the picture is on the first screen, for choosing a font.
+    mm_height: u32 = 0,
+
+    pub fn width(self: *const Screens) u32 {
+        return self.w;
+    }
+    pub fn height(self: *const Screens) u32 {
+        return self.h;
+    }
+
+    pub fn slice(self: *Screens) []Screen {
+        return self.list[0..self.len];
+    }
+
+    /// `outputs` is not empty, and no longer than `max_screens`.
+    pub fn arrange(outputs: []const Output) Screens {
+        var s: Screens = .{ .len = outputs.len, .w = outputs[0].width(), .h = outputs[0].height() };
+        for (outputs) |o| {
+            s.w = @min(s.w, o.width());
+            s.h = @min(s.h, o.height());
+            s.fb_w = @max(s.fb_w, o.width());
+            s.fb_h = @max(s.fb_h, o.height());
+        }
+        s.x = (s.fb_w - s.w) / 2;
+        s.y = (s.fb_h - s.h) / 2;
+        for (outputs, 0..) |o, i| s.list[i] = .{ .out = o, .x = (s.fb_w - o.width()) / 2, .y = (s.fb_h - o.height()) / 2 };
+        const first = outputs[0];
+        s.mm_height = if (first.height() == 0) 0 else @intCast(@as(u64, first.mm_height) * s.h / first.height());
+        return s;
+    }
+
+    /// The part of a frame buffer the picture is drawn in.
+    pub fn picture(self: *const Screens, b: Buffer) Buffer {
+        var p = b;
+        p.width = self.w;
+        p.height = self.h;
+        p.pixels = @alignCast(b.pixels[@as(usize, self.y) * b.pitch + @as(usize, self.x) * 4 ..]);
+        return p;
+    }
+};
+
 pub const Device = struct {
     fd: c_int,
     master: bool = false,
@@ -374,18 +439,65 @@ pub const Device = struct {
         return error.NoOutput;
     }
 
-    /// Find the wanted (`display`) or else first connected connector, its mode
-    /// and a CRTC for it. A name that matches nothing, a typo or an unplugged
-    /// monitor, must not leave the console without a screen.
-    pub fn probe(self: *Device, allocator: std.mem.Allocator) Error!Output {
+    /// The screens to show the console on: the one the `display` setting names, or else every
+    /// connected one. A name that matches nothing, a typo or an unplugged monitor, must not leave
+    /// the console without a screen.
+    pub fn probe(self: *Device, allocator: std.mem.Allocator) Error!Screens {
         const want = self.wantedDisplay();
         if (want.len > 0) {
-            if (self.probeNamed(allocator, want)) |out| return out else |e| {
+            if (self.probeNamed(allocator, want)) |out| return .arrange(&.{out}) else |e| {
                 if (e != error.NoOutput) return e;
-                log.warn("no connected display is named {s} (see `dkconsole report` for the names); using the first one", .{want});
+                log.warn("no connected display is named {s} (see `dkconsole report` for the names); showing on every display", .{want});
             }
         }
-        return self.probeNamed(allocator, "");
+        var found: [max_screens]Output = undefined;
+        const n = try self.probeAll(allocator, &found);
+        return .arrange(found[0..n]);
+    }
+
+    /// Every connected connector that can have a CRTC of its own.
+    fn probeAll(self: *Device, allocator: std.mem.Allocator, found: *[max_screens]Output) Error!usize {
+        const res = try self.readResources(allocator);
+        defer res.deinit(allocator);
+
+        // Screens of different sizes all take the smallest one's resolution, where they have it, so
+        // that the picture fills them.
+        var common: ModeRequest = self.want;
+        if (common.w == 0) {
+            var smallest: u32 = std.math.maxInt(u32);
+            for (res.connectors[0..res.connector_count]) |cid| {
+                const conn = self.readConnector(allocator, cid) orelse continue;
+                defer conn.deinit(allocator);
+                if (conn.info.connection != DRM_MODE_CONNECTED) continue;
+                const m = pickMode(conn.modes[0..conn.mode_count]) orelse continue;
+                const area = @as(u32, m.hdisplay) * m.vdisplay;
+                if (area < smallest) {
+                    smallest = area;
+                    common = .{ .w = m.hdisplay, .h = m.vdisplay };
+                }
+            }
+        }
+
+        var n: usize = 0;
+        for (res.connectors[0..res.connector_count]) |cid| {
+            if (n == max_screens) break;
+            const conn = self.readConnector(allocator, cid) orelse continue;
+            defer conn.deinit(allocator);
+            const c = conn.info;
+            if (c.connection != DRM_MODE_CONNECTED or conn.mode_count == 0) continue;
+            const modes = conn.modes[0..conn.mode_count];
+            const mode = findMode(modes, common) orelse pickModeFor(modes, self.want) orelse continue;
+            var taken: [max_screens]u32 = undefined;
+            for (found[0..n], 0..) |o, i| taken[i] = o.crtc_id;
+            const crtc = self.pickCrtc(c.encoder_id, conn.encoders[0..conn.encoder_count], res.crtcs[0..res.crtc_count], taken[0..n]) orelse {
+                var nb: [32]u8 = undefined;
+                log.warn("{s}: the card has no CRTC left for this display", .{connectorName(&nb, c.connector_type, c.connector_type_id)});
+                continue;
+            };
+            found[n] = .{ .connector_id = cid, .crtc_id = crtc, .mode = mode, .mm_width = c.mm_width, .mm_height = c.mm_height, .connector_type = c.connector_type, .connector_type_id = c.connector_type_id };
+            n += 1;
+        }
+        return if (n == 0) error.NoOutput else n;
     }
 
     /// The first connected connector named `want_name`, or any when empty.
@@ -403,7 +515,7 @@ pub const Device = struct {
                 if (!std.mem.eql(u8, connectorName(&nb, c.connector_type, c.connector_type_id), want_name)) continue;
             }
             const mode = pickModeFor(conn.modes[0..conn.mode_count], self.want) orelse continue;
-            const crtc = self.pickCrtc(c.encoder_id, conn.encoders[0..conn.encoder_count], res.crtcs[0..res.crtc_count]) orelse continue;
+            const crtc = self.pickCrtc(c.encoder_id, conn.encoders[0..conn.encoder_count], res.crtcs[0..res.crtc_count], &.{}) orelse continue;
             return .{ .connector_id = cid, .crtc_id = crtc, .mode = mode, .mm_width = c.mm_width, .mm_height = c.mm_height, .connector_type = c.connector_type, .connector_type_id = c.connector_type_id };
         }
         return error.NoOutput;
@@ -479,17 +591,17 @@ pub const Device = struct {
         }
     }
 
-    fn pickCrtc(self: *Device, current_encoder: u32, conn_encoders: []const u32, crtcs: []const u32) ?u32 {
+    fn pickCrtc(self: *Device, current_encoder: u32, conn_encoders: []const u32, crtcs: []const u32, taken: []const u32) ?u32 {
         // The CRTC already driving the connector keeps it, so there is no flicker.
         if (current_encoder != 0) {
             var e: GetEncoder = .{ .encoder_id = current_encoder };
-            if (call(self.fd, IOCTL_GETENCODER, &e) and e.crtc_id != 0) return e.crtc_id;
+            if (call(self.fd, IOCTL_GETENCODER, &e) and e.crtc_id != 0 and std.mem.indexOfScalar(u32, taken, e.crtc_id) == null) return e.crtc_id;
         }
         for (conn_encoders) |eid| {
             var e: GetEncoder = .{ .encoder_id = eid };
             if (!call(self.fd, IOCTL_GETENCODER, &e)) continue;
             for (crtcs, 0..) |cid, i| {
-                if (i < 32 and e.possible_crtcs & (@as(u32, 1) << @intCast(i)) != 0) return cid;
+                if (i < 32 and e.possible_crtcs & (@as(u32, 1) << @intCast(i)) != 0 and std.mem.indexOfScalar(u32, taken, cid) == null) return cid;
             }
         }
         return null;
@@ -533,14 +645,17 @@ pub const Device = struct {
         _ = call(self.fd, IOCTL_DESTROY_DUMB, &DestroyDumb{ .handle = b.handle });
     }
 
-    /// Show `fb` on the output with a full mode set.
-    pub fn setMode(self: *Device, out: *const Output, b: *const Buffer) Error!void {
+    /// Show `fb` on the screen with a full mode set.
+    pub fn setMode(self: *Device, screen: *const Screen, b: *const Buffer) Error!void {
+        const out = &screen.out;
         var conn = out.connector_id;
         var crtc: Crtc = .{
             .set_connectors_ptr = @intFromPtr(&conn),
             .count_connectors = 1,
             .crtc_id = out.crtc_id,
             .fb_id = b.fb_id,
+            .x = screen.x,
+            .y = screen.y,
             .mode_valid = 1,
             .mode = out.mode,
         };
@@ -577,13 +692,19 @@ pub const ModeRequest = @import("modes.zig").ModeRequest;
 /// the largest progressive one.
 pub fn pickModeFor(modes: []const ModeInfo, want: ModeRequest) ?ModeInfo {
     if (want.w != 0) {
-        for (modes) |m| {
-            if (m.flags & (DRM_MODE_FLAG_INTERLACE | DRM_MODE_FLAG_DBLSCAN) != 0) continue;
-            if (m.hdisplay == want.w and m.vdisplay == want.h and (want.hz == 0 or m.vrefresh == want.hz)) return m;
-        }
+        if (findMode(modes, want)) |m| return m;
         log.warn("display has no {d}x{d} (refresh {d}, 0 = any) mode; using the default one", .{ want.w, want.h, want.hz });
     }
     return pickMode(modes);
+}
+
+/// The progressive mode asked for, if there is one.
+fn findMode(modes: []const ModeInfo, want: ModeRequest) ?ModeInfo {
+    for (modes) |m| {
+        if (m.flags & (DRM_MODE_FLAG_INTERLACE | DRM_MODE_FLAG_DBLSCAN) != 0) continue;
+        if (m.hdisplay == want.w and m.vdisplay == want.h and (want.hz == 0 or m.vrefresh == want.hz)) return m;
+    }
+    return null;
 }
 
 /// The preferred mode, else the largest progressive one.
@@ -727,4 +848,48 @@ test "only the flip asked about counts as done" {
     }
     try std.testing.expectEqual(@as(u32, 1), flipsDone(&bytes, 7));
     try std.testing.expectEqual(@as(u32, 0), flipsDone(bytes[0..32], 7));
+}
+
+fn testOutput(w: u16, h: u16, mm_height: u32) Output {
+    var mode = std.mem.zeroes(ModeInfo);
+    mode.hdisplay = w;
+    mode.vdisplay = h;
+    return .{ .connector_id = 0, .crtc_id = 0, .mode = mode, .mm_width = 0, .mm_height = mm_height };
+}
+
+test "mirrored screens show the whole picture, centred, whatever their sizes" {
+    const sets = [_][]const Output{
+        &.{testOutput(1920, 1080, 300)},
+        &.{ testOutput(1920, 1080, 300), testOutput(1920, 1080, 300) },
+        &.{ testOutput(1366, 768, 200), testOutput(1920, 1080, 300) },
+        // Neither holds the other: wider against taller.
+        &.{ testOutput(1920, 1080, 300), testOutput(1280, 1024, 300), testOutput(1025, 767, 0) },
+    };
+    for (sets) |outputs| {
+        var s: Screens = .arrange(outputs);
+        for (s.slice()) |screen| {
+            // What the screen reads is inside the frame buffer, and the picture inside that.
+            try testing.expect(screen.x + screen.out.width() <= s.fb_w and screen.y + screen.out.height() <= s.fb_h);
+            try testing.expect(s.x >= screen.x and s.x + s.w <= screen.x + screen.out.width());
+            try testing.expect(s.y >= screen.y and s.y + s.h <= screen.y + screen.out.height());
+        }
+    }
+    const two: Screens = .arrange(sets[2]);
+    try testing.expectEqual(@as(u32, 1366), two.width());
+    try testing.expectEqual(@as(u32, 768), two.height());
+    try testing.expectEqual(@as(u32, 277), two.x);
+    try testing.expectEqual(@as(u32, 200), two.mm_height);
+    const one: Screens = .arrange(sets[0]);
+    try testing.expectEqual(@as(u32, 0), one.x + one.y + one.list[0].x + one.list[0].y);
+    try testing.expectEqual(@as(u32, 300), one.mm_height);
+}
+
+test "the picture is drawn in the middle of the frame buffer" {
+    var memory: [8 * 4 * 6]u8 align(4) = @splat(0);
+    const s: Screens = .arrange(&.{ testOutput(8, 6, 0), testOutput(4, 2, 0) });
+    const p = s.picture(.{ .pitch = 8 * 4, .width = 8, .height = 6, .pixels = &memory });
+    p.row(0)[0] = 0xff;
+    p.row(1)[3] = 0xff00;
+    try testing.expectEqual(@as(u8, 0xff), memory[2 * 32 + 2 * 4]);
+    try testing.expectEqual(@as(u8, 0xff), memory[3 * 32 + 5 * 4 + 1]);
 }

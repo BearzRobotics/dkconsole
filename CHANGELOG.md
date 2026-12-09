@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Every monitor connected to the graphics card now shows the console, mirrored; before, only the first
+  did. `display` still picks one. A monitor plugged in later appears at the next switch to the console.
+
 ## 0.7.0-rc1
 
 - The screen layout, status bar, corner clock, scroll bar, background, key help, command popup, selection

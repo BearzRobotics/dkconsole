@@ -8,6 +8,7 @@
   tools.py lit FILE            print how many pixels differ from the top-left pixel
   tools.py band FILE Y0 Y1     percent of pixels in rows Y0..Y1-1 that differ from the background
   tools.py same A B            exit 0 if two screendumps are identical
+  tools.py centred A B         exit 0 if the larger is the smaller in its middle, black around it
 """
 import gzip, os, socket, stat, struct, sys, time, zlib
 
@@ -133,6 +134,19 @@ def band(path, y0, y1):
     return 100 * lit_n // max(1, total)
 
 
+def centred(first, second):
+    (sw, sh, s), (bw, bh, b) = sorted((ppm(first), ppm(second)), key=lambda p: p[0] * p[1])
+    if bw < sw or bh < sh:
+        return False
+    x, y = (bw - sw) // 2, (bh - sh) // 2
+    want = bytearray(bw * bh * 3)
+    for row in range(sh):
+        at = ((y + row) * bw + x) * 3
+        want[at:at + sw * 3] = s[row * sw * 3:(row + 1) * sw * 3]
+    # Not two black screens.
+    return bytes(want) == b[:len(want)] and any(s)
+
+
 def main():
     cmd, args = sys.argv[1], sys.argv[2:]
     if cmd == "cpio":
@@ -151,6 +165,8 @@ def main():
         print(lit(args[0]))
     elif cmd == "band":
         print(band(args[0], int(args[1]), int(args[2])))
+    elif cmd == "centred":
+        sys.exit(0 if centred(*args) else 1)
     elif cmd in ("same", "differ"):
         # Between the bar rows only. A missing screenshot fails both, never passes.
         equal = inside(args[0]) == inside(args[1])

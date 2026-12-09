@@ -29,7 +29,7 @@ pub const table = [_]Info{
     .{ .name = "bind-scroll-top", .group = "Keys", .help = "Go to the oldest line. Such as ctrl+shift+c or shift+f1, commas between several, or none." },
     .{ .name = "bind-scroll-bottom", .group = "Keys", .help = "Go to the newest line. Such as ctrl+shift+c or shift+f1, commas between several, or none." },
     .{ .name = "mode", .group = "Display", .help = "Display mode, e.g. 1920x1080 or 1920x1080@60. Empty: the display's preferred mode." },
-    .{ .name = "display", .group = "Display", .help = "Connector to use, e.g. HDMI-A-1 (see `dkconsole report`). Empty: the first connected one." },
+    .{ .name = "display", .group = "Display", .help = "Empty: every monitor, mirrored. Or the one to use, e.g. HDMI-A-1 (see `dkconsole report`)." },
     .{ .name = "scale", .group = "Display", .help = "1, or 2 to double every pixel on very dense screens." },
     .{ .name = "font", .group = "Fonts", .help = "Font file (PSF or TrueType), or spleen-16/-24/-32/-64. Empty: the built-in font." },
     .{ .name = "fallback-fonts", .group = "Fonts", .help = "Font files for characters the main font lacks, separated by commas." },

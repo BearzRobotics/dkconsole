@@ -95,7 +95,7 @@ Display mode, WIDTHxHEIGHT or WIDTHxHEIGHT@HZ, for example "1920x1080". Empty, o
 .B display
 (default (empty))
 .br
-The connector to use, by the kernel's name: HDMI\-A\-1, DP\-2, eDP\-1 and so on. `dkconsole report` lists the names. Empty: the first connected display.
+Empty: every connected monitor shows the console, mirrored. Screens of different sizes use the smallest one's resolution where they have it, and otherwise show the picture centred. To use one only, name its connector (HDMI\-A\-1, DP\-2, eDP\-1); `dkconsole report` lists the names.
 .TP
 .B login\-program
 (default (empty))

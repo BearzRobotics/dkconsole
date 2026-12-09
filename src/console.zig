@@ -327,7 +327,7 @@ pub const Console = struct {
     vtdev: vtmod.Vt = undefined,
     sig_fd: c_int = -1,
     dev: ?drm.Device = null,
-    out: drm.Output = undefined,
+    out: drm.Screens = undefined,
     bufs: [2]?drm.Buffer = .{ null, null },
     /// The buffer to draw into next; the other one is on screen.
     back: u1 = 1,
@@ -335,6 +335,8 @@ pub const Console = struct {
     frames_drawn: u32 = 0,
     frames_since_ms: i64 = 0,
     flip_pending: bool = false,
+    /// The screens yet to report the flip.
+    flips_waiting: u32 = 0,
     /// The number of the last flip queued, and when to try again after one was refused.
     flip_number: u64 = 0,
     flip_retry_at: ?i64 = null,
@@ -790,19 +792,32 @@ pub const Console = struct {
             d.close();
             return false;
         };
-        var nb: [32]u8 = undefined;
-        log.info("display: connector {d} ({s}), {d}x{d}@{d}, {d}x{d} mm", .{
-            out.connector_id, drm.connectorName(&nb, out.connector_type, out.connector_type_id), out.width(), out.height(), out.mode.vrefresh,
-            out.mm_width,     out.mm_height,
-        });
         self.dev = d;
         self.out = out;
+        self.logScreens();
         self.buildLayout() catch {
             d.close();
             self.dev = null;
             return false;
         };
         return true;
+    }
+
+    fn logScreens(self: *Console) void {
+        for (self.out.slice()) |screen| {
+            const o = screen.out;
+            var nb: [32]u8 = undefined;
+            log.info("display: connector {d} ({s}), {d}x{d}@{d}, {d}x{d} mm", .{
+                o.connector_id, drm.connectorName(&nb, o.connector_type, o.connector_type_id), o.width(), o.height(), o.mode.vrefresh,
+                o.mm_width,     o.mm_height,
+            });
+        }
+        if (self.out.len > 1) log.info("display: {d} screens mirrored, the picture is {d}x{d}", .{ self.out.len, self.out.width(), self.out.height() });
+    }
+
+    /// The part of frame buffer `i` that is drawn in.
+    fn picture(self: *const Console, i: usize) drm.Buffer {
+        return self.out.picture(self.bufs[i].?);
     }
 
     /// Everything the driver reports, one log line each, so a report from a
@@ -1031,8 +1046,9 @@ pub const Console = struct {
         d.setDisplay(self.settings.display);
         if (d.probe(self.allocator)) |o| {
             const resized = o.width() != self.out.width() or o.height() != self.out.height();
-            log.info("acquire: {d}x{d}@{d}{s}", .{ o.width(), o.height(), o.mode.vrefresh, if (resized) " (changed)" else "" });
+            log.info("acquire: {d}x{d} on {d} screen(s){s}", .{ o.width(), o.height(), o.len, if (resized) " (changed)" else "" });
             self.out = o;
+            self.logScreens();
             if (resized or self.layout_stale) {
                 self.buildLayout() catch {};
                 self.resizeTerminal();
@@ -1041,18 +1057,30 @@ pub const Console = struct {
         } else |e| log.warn("acquire: probing the outputs failed ({s}); keeping the old mode", .{@errorName(e)});
 
         for (0..2) |i| {
-            self.bufs[i] = d.createBuffer(self.out.width(), self.out.height()) catch |e| {
+            self.bufs[i] = d.createBuffer(self.out.fb_w, self.out.fb_h) catch |e| {
                 log.err("acquire: cannot create frame buffer {d} ({s})", .{ i, @errorName(e) });
                 return self.displayFailed();
             };
         }
         // A new buffer is black, and the mode is set with this one: paint the screen into it first, or
         // the display shows an empty frame (a flash) until the first flip.
-        if (self.state.update(self.allocator, &self.term)) |_| self.paintScene(&self.bufs[0].?) else |_| {}
-        d.setMode(&self.out, &self.bufs[0].?) catch |e| {
-            log.err("acquire: cannot set the mode ({s})", .{@errorName(e)});
-            return self.displayFailed();
-        };
+        if (self.state.update(self.allocator, &self.term)) |_| {
+            var first = self.picture(0);
+            self.paintScene(&first);
+        } else |_| {}
+        // A screen that will not have its mode (the card cannot drive them all) is left out.
+        var shown: usize = 0;
+        for (self.out.slice()) |*screen| {
+            if (d.setMode(screen, &self.bufs[0].?)) {
+                screen.live = true;
+                shown += 1;
+            } else |e| {
+                screen.live = false;
+                var nb: [32]u8 = undefined;
+                log.err("acquire: cannot set the mode of {s} ({s})", .{ drm.connectorName(&nb, screen.out.connector_type, screen.out.connector_type_id), @errorName(e) });
+            }
+        }
+        if (shown == 0) return self.displayFailed();
         self.back = 1;
         self.flip_pending = false;
         self.have_display = true;
@@ -1480,7 +1508,8 @@ pub const Console = struct {
             if (fds[pty_i].revents & evdev.POLLOUT != 0 and self.login_running) self.flushInput();
             if (fds[pty_i].revents & ~@as(c_short, evdev.POLLOUT) != 0) self.readPty(&dirty);
             if (fds[drm_i].revents != 0) {
-                if (self.dev.?.readEvents(self.flip_number) > 0) {
+                self.flips_waiting -|= self.dev.?.readEvents(self.flip_number);
+                if (self.flips_waiting == 0) {
                     self.flip_pending = false;
                     self.back ^= 1;
                     dirty = true;
@@ -1753,7 +1782,8 @@ pub const Console = struct {
         const dm = &self.damage[self.back];
         const any = dm.full or dm.bar or std.mem.indexOfScalar(bool, dm.rows.items, true) != null;
         if (!any) return;
-        const buf = &self.bufs[self.back].?;
+        var frame_buffer = self.picture(self.back);
+        const buf = &frame_buffer;
 
         if (self.blanked) {
             render.Renderer.fill(buf, 0, 0, buf.width, buf.height, 0);
@@ -1795,8 +1825,12 @@ pub const Console = struct {
             }
         }
         self.flip_number += 1;
-        if (self.present(buf)) {
+        const sent = self.present(buf);
+        if (sent.screens > 0) {
             self.flip_pending = true;
+            self.flips_waiting = sent.screens;
+        }
+        if (!sent.refused) {
             self.flip_refusals = 0;
         } else {
             // Try again shortly, or the last output stays unseen until something changes; a display
@@ -1807,10 +1841,17 @@ pub const Console = struct {
         }
     }
 
-    /// Shows the finished frame. Tests draw into memory, with no card to flip.
-    fn present(self: *Console, buf: *const drm.Buffer) bool {
-        if (builtin.is_test and self.dev == null) return true;
-        return self.dev.?.flip(&self.out, buf, self.flip_number);
+    const Sent = struct { screens: u32 = 0, refused: bool = false };
+
+    /// Shows the finished frame on every screen. Tests draw into memory, with no card to flip.
+    fn present(self: *Console, buf: *const drm.Buffer) Sent {
+        if (builtin.is_test and self.dev == null) return .{ .screens = 1 };
+        var sent: Sent = .{};
+        for (self.out.slice()) |*screen| {
+            if (!screen.live) continue;
+            if (self.dev.?.flip(&screen.out, buf, self.flip_number)) sent.screens += 1 else sent.refused = true;
+        }
+        return sent;
     }
 
     fn cursorToDraw(self: *const Console) ?render.Cursor {
@@ -2899,10 +2940,7 @@ test "a hung-up terminal with a running program does not spin the loop" {
 
 /// A screen of `w` by `h` pixels, as far as laying out text goes.
 fn setTestOutput(c: *Console, w: u16, h: u16) void {
-    c.out.mode = std.mem.zeroes(drm.ModeInfo);
-    c.out.mode.hdisplay = w;
-    c.out.mode.vdisplay = h;
-    c.out.mm_height = 0;
+    c.out = .{ .w = w, .h = h, .fb_w = w, .fb_h = h };
 }
 
 test "a minute passing redraws the status bar, not the screen" {
@@ -3625,7 +3663,6 @@ test "the bell flashes only when asked to, and for a short while" {
     try std.testing.expect(c.bell_until == null);
     c.have_display = false;
 }
-
 
 test "Shift+F1 opens the key help, and the next key closes it without typing" {
     const c = try testConsole(std.testing.allocator);

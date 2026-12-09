@@ -6,6 +6,10 @@ mkdir -p /dev/pts; mount -t devpts devpts /dev/pts; mount -t tmpfs run /run
 echo "init: starting" > /dev/ttyS0
 # As an init system does: Ctrl+Alt+Del is a signal to us, not an immediate restart.
 echo 0 > /proc/sys/kernel/ctrl-alt-del
+if grep -q dkc.two-screens /proc/cmdline; then
+  insmod /lib/virtio_dma_buf.ko; insmod /lib/virtio-gpu.ko || echo "init: no virtio-gpu" > /dev/ttyS0
+  sleep 2
+fi
 ls /dev/dri /dev/input > /dev/ttyS0 2>&1
 eurokey || echo "init: eurokey failed" > /dev/ttyS0
 for v in 1 2; do
