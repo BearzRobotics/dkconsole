@@ -1134,6 +1134,13 @@ pub const Console = struct {
         self.input.repeat_rate = self.settings.key_repeat_rate;
         self.input.open();
         self.have_input = true;
+        // Rather the plain login than a console with a cursor that takes no keys.
+        if (self.input.shutOut()) {
+            log.warn("no keyboard can be opened; giving this VT to the plain getty", .{});
+            self.use_fallback = true;
+            self.quit = true;
+            return;
+        }
         self.last_input_ms = nowMs();
         self.blanked = false;
         const key_mode = self.vtdev.unicodeKeys();

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A console that is not allowed to open any keyboard (a security policy, as a rule) hands its tty to
+  the plain getty, instead of showing a cursor that takes no keys.
 - `app obs` in `[commands]` (or "full screen" in the shortcut form) opens one graphical program on a
   tty of its own and comes back when it exits. Needs dkde-run or cage.
 - Mirrored onto a smaller monitor, a laptop's panel is now stretched to fill, with no black border.

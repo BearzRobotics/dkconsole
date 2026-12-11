@@ -139,6 +139,9 @@ pub const Input = struct {
     allocator: std.mem.Allocator,
     devices: std.ArrayList(Device) = .empty,
     watch_fd: c_int = -1,
+    /// Set when the last scan was not allowed to look at something: a security policy, as a rule,
+    /// since the console runs as root.
+    refused: bool = false,
     /// Key repeat to set on keyboards, in ms before the first repeat and repeats per second; 0 leaves the kernel's.
     repeat_delay: u32 = 0,
     repeat_rate: u32 = 0,
@@ -178,7 +181,11 @@ pub const Input = struct {
                 _ = self.devices.swapRemove(i);
             } else i += 1;
         }
-        const dir = std.c.opendir("/dev/input") orelse return;
+        self.refused = false;
+        const dir = std.c.opendir("/dev/input") orelse {
+            self.noteRefusal("/dev/input");
+            return;
+        };
         defer _ = std.c.closedir(dir);
         while (std.c.readdir(dir)) |entry| {
             if (eventNumber(std.mem.sliceTo(&entry.name, 0))) |n| self.tryOpen(n);
@@ -233,6 +240,21 @@ pub const Input = struct {
         }
     }
 
+    /// Call straight after the failed call: `errno` says whether it was a refusal.
+    fn noteRefusal(self: *Input, path: []const u8) void {
+        const e = sys.errno();
+        if (e != 1 and e != sys.EACCES) return; // EPERM
+        log.warn("{s}: not allowed to read it (errno {d})", .{ path, e });
+        self.refused = true;
+    }
+
+    /// No keyboard, and not for lack of one: nobody could type here, or even leave this VT. A
+    /// machine with none plugged in is not this; one may be plugged in yet.
+    pub fn shutOut(self: *const Input) bool {
+        for (self.devices.items) |d| if (d.kind == .keyboard) return false;
+        return self.refused;
+    }
+
     fn isOpen(self: *const Input, number: u32) bool {
         for (self.devices.items) |d| if (d.number == number) return true;
         return false;
@@ -243,12 +265,13 @@ pub const Input = struct {
         var pb: [32]u8 = undefined;
         const path = std.fmt.bufPrintSentinel(&pb, "/dev/input/event{d}", .{number}, 0) catch return;
         const fd = sys.open(path.ptr, sys.O_RDONLY | sys.O_NONBLOCK | sys.O_CLOEXEC);
-        if (fd < 0) return;
+        if (fd < 0) return self.noteRefusal(path);
         var ev_bits: [4]u8 = @splat(0);
         var key_bits: [(KEY_MAX + 8) / 8]u8 = @splat(0);
         var rel_bits: [4]u8 = @splat(0);
         var abs_bits: [8]u8 = @splat(0);
-        _ = sys.ioctl(fd, eviocgbit(0, ev_bits.len), &ev_bits);
+        // A policy can let a device be opened and still not be asked what it is.
+        if (sys.ioctl(fd, eviocgbit(0, ev_bits.len), &ev_bits) < 0) self.noteRefusal(path);
         _ = sys.ioctl(fd, eviocgbit(EV_KEY, key_bits.len), &key_bits);
         _ = sys.ioctl(fd, eviocgbit(EV_REL, rel_bits.len), &rel_bits);
         _ = sys.ioctl(fd, eviocgbit(EV_ABS, abs_bits.len), &abs_bits);
@@ -577,4 +600,16 @@ test "every event node is found by its name, whatever its number" {
     try std.testing.expectEqual(@as(?u32, 71), Input.eventNumber("event71"));
     try std.testing.expectEqual(@as(?u32, null), Input.eventNumber("mouse0"));
     try std.testing.expectEqual(@as(?u32, null), Input.eventNumber("by-id"));
+}
+
+test "refused and without a keyboard is shut out; without one plugged in is not" {
+    var input: Input = .init(std.testing.allocator);
+    defer input.devices.deinit(std.testing.allocator);
+    try std.testing.expect(!input.shutOut());
+    input.refused = true;
+    try std.testing.expect(input.shutOut());
+    try input.devices.append(std.testing.allocator, .{ .fd = -1, .kind = .mouse, .number = 0 });
+    try std.testing.expect(input.shutOut());
+    try input.devices.append(std.testing.allocator, .{ .fd = -1, .kind = .keyboard, .number = 1 });
+    try std.testing.expect(!input.shutOut());
 }
