@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0-rc3
 
 - Shift+F5 turns the console into a webcam (needs v4l2loopback), so OBS and the like can record or
   stream it; it goes on while another tty is shown. `CAM` in the status bar says it is on.
