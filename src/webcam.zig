@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! The console as a webcam: its picture written to a v4l2loopback device, which OBS, a browser or
+//! ffmpeg then reads like any camera. Nothing here waits for a reader; a frame nobody takes is
+//! simply replaced by the next. `modprobe v4l2loopback` makes the device.
+
+const std = @import("std");
+const sys = @import("sys.zig");
+
+const linux = std.os.linux;
+
+const Capability = extern struct { driver: [16]u8, card: [32]u8, bus_info: [32]u8, version: u32, capabilities: u32, device_caps: u32, reserved: [3]u32 };
+const PixFormat = extern struct { width: u32, height: u32, pixelformat: u32, field: u32, bytesperline: u32, sizeimage: u32, colorspace: u32, priv: u32, flags: u32, ycbcr_enc: u32, quantization: u32, xfer_func: u32 };
+/// `struct v4l2_format`: the union is 200 bytes and holds pointers in other members, so is aligned.
+const Format = extern struct {
+    type: u32,
+    fmt: extern union { pix: PixFormat, raw: [200]u8, aligned: u64 },
+};
+
+fn ioc(dir: u32, nr: u32, size: u32) u32 {
+    return dir << 30 | size << 16 | @as(u32, 'V') << 8 | nr;
+}
+const VIDIOC_QUERYCAP = ioc(2, 0, @sizeOf(Capability));
+const VIDIOC_S_FMT = ioc(3, 5, @sizeOf(Format));
+const output = 2; // V4L2_BUF_TYPE_VIDEO_OUTPUT
+const field_none = 1;
+const colorspace_srgb = 8;
+const yuyv = std.mem.readInt(u32, "YUYV", .little);
+
+pub const Error = error{
+    /// No v4l2loopback device, or the one named is not there or not one.
+    NoDevice,
+    /// A reader holds the device at another size.
+    Busy,
+    Failed,
+};
+
+/// Opens `path` if it is a loopback device; -1 otherwise. A real camera is never written to.
+fn openLoopback(path: [*:0]const u8) i32 {
+    const fd = sys.open(path, sys.O_RDWR | sys.O_NONBLOCK | sys.O_CLOEXEC);
+    if (fd < 0) return -1;
+    var cap: Capability = undefined;
+    if (sys.ioctl(fd, VIDIOC_QUERYCAP, &cap) != 0 or !std.mem.eql(u8, std.mem.sliceTo(&cap.driver, 0), "v4l2 loopback")) {
+        _ = sys.close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+/// The device named, or with no name the loopback with the lowest number.
+fn openDevice(name: []const u8) i32 {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (name.len > 0) {
+        const z = sys.pathZ(&buf, name) orelse return -1;
+        return openLoopback(z.ptr);
+    }
+    var n: u32 = 0;
+    while (n < 64) : (n += 1) {
+        const path = std.fmt.bufPrintSentinel(&buf, "/dev/video{d}", .{n}, 0) catch return -1;
+        const fd = openLoopback(path.ptr);
+        if (fd >= 0) return fd;
+    }
+    return -1;
+}
+
+pub const Camera = struct {
+    fd: i32 = -1,
+    width: u32 = 0,
+    height: u32 = 0,
+    /// The picture as the console paints it, 4 bytes a pixel.
+    picture: []align(4096) u8 = &.{},
+    /// The same as it is sent.
+    frame: []u8 = &.{},
+
+    pub fn active(self: *const Camera) bool {
+        return self.fd >= 0;
+    }
+
+    /// `width` is rounded down to a pair of pixels, which share their colour in this format.
+    pub fn start(self: *Camera, allocator: std.mem.Allocator, device: []const u8, width: u32, height: u32) Error!void {
+        std.debug.assert(!self.active());
+        const w = width & ~@as(u32, 1);
+        if (w == 0 or height == 0) return error.Failed;
+        const fd = openDevice(device);
+        if (fd < 0) return error.NoDevice;
+        errdefer _ = sys.close(fd);
+
+        var format: Format = .{ .type = output, .fmt = .{ .raw = @splat(0) } };
+        format.fmt.pix = .{ .width = w, .height = height, .pixelformat = yuyv, .field = field_none, .bytesperline = w * 2, .sizeimage = w * 2 * height, .colorspace = colorspace_srgb, .priv = 0, .flags = 0, .ycbcr_enc = 0, .quantization = 0, .xfer_func = 0 };
+        if (sys.ioctl(fd, VIDIOC_S_FMT, &format) != 0) return if (sys.errno() == 16) error.Busy else error.Failed; // EBUSY
+        const got = format.fmt.pix;
+        if (got.width != w or got.height != height or got.pixelformat != yuyv) return error.Busy;
+
+        const picture = allocator.alignedAlloc(u8, .fromByteUnits(4096), @as(usize, w) * height * 4) catch return error.Failed;
+        errdefer allocator.free(picture);
+        const frame = allocator.alloc(u8, @as(usize, w) * height * 2) catch return error.Failed;
+        self.* = .{ .fd = fd, .width = w, .height = height, .picture = picture, .frame = frame };
+    }
+
+    /// Sends what is in `picture`. False: the device has gone.
+    pub fn send(self: *Camera) bool {
+        convert(self.frame, self.picture);
+        return self.write();
+    }
+
+    /// The last frame again, for a screen that has nothing new to show.
+    pub fn write(self: *Camera) bool {
+        const n = sys.write(self.fd, self.frame.ptr, self.frame.len);
+        return n >= 0 or sys.errno() == sys.EAGAIN or sys.errno() == sys.EINTR;
+    }
+
+    pub fn stop(self: *Camera, allocator: std.mem.Allocator) void {
+        if (!self.active()) return;
+        // The device keeps its last frame for later readers: not the screen, then.
+        @memset(self.picture, 0);
+        _ = self.send();
+        _ = sys.close(self.fd);
+        allocator.free(self.picture);
+        allocator.free(self.frame);
+        self.* = .{};
+    }
+};
+
+/// B G R X to Y U Y V, in the narrow range of BT.601 that readers assume. `to` is half as long.
+pub fn convert(to: []u8, from: []const u8) void {
+    var i: usize = 0;
+    var o: usize = 0;
+    while (i + 8 <= from.len and o + 4 <= to.len) : ({
+        i += 8;
+        o += 4;
+    }) {
+        const b0: i32 = from[i];
+        const g0: i32 = from[i + 1];
+        const r0: i32 = from[i + 2];
+        const b1: i32 = from[i + 4];
+        const g1: i32 = from[i + 5];
+        const r1: i32 = from[i + 6];
+        const r = (r0 + r1) >> 1;
+        const g = (g0 + g1) >> 1;
+        const b = (b0 + b1) >> 1;
+        to[o] = @intCast(((66 * r0 + 129 * g0 + 25 * b0 + 128) >> 8) + 16);
+        to[o + 1] = @intCast(((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128);
+        to[o + 2] = @intCast(((66 * r1 + 129 * g1 + 25 * b1 + 128) >> 8) + 16);
+        to[o + 3] = @intCast(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
+    }
+}
+
+test "black, white and the primaries come out in range" {
+    var out: [4]u8 = undefined;
+    const cases = [_]struct { bgr: [3]u8, y: u8, u: u8, v: u8 }{
+        .{ .bgr = .{ 0, 0, 0 }, .y = 16, .u = 128, .v = 128 },
+        .{ .bgr = .{ 255, 255, 255 }, .y = 235, .u = 128, .v = 128 },
+        .{ .bgr = .{ 0, 0, 255 }, .y = 82, .u = 90, .v = 240 },
+        .{ .bgr = .{ 255, 0, 0 }, .y = 41, .u = 240, .v = 110 },
+    };
+    for (cases) |c| {
+        const pixel = [4]u8{ c.bgr[0], c.bgr[1], c.bgr[2], 0 };
+        convert(&out, &(pixel ++ pixel));
+        try std.testing.expectEqualSlices(u8, &.{ c.y, c.u, c.y, c.v }, &out);
+    }
+}
+
+test "the structures are the kernel's size, and a file that is no camera is left alone" {
+    try std.testing.expectEqual(@as(usize, 104), @sizeOf(Capability));
+    try std.testing.expectEqual(@as(usize, 208), @sizeOf(Format));
+    var camera: Camera = .{};
+    try std.testing.expectError(error.NoDevice, camera.start(std.testing.allocator, "/dev/null", 64, 48));
+}

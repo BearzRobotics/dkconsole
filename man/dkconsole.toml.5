@@ -125,12 +125,12 @@ A line of text on the top or bottom row of the screen, outside the terminal's ro
 .B status\-left
 (default {host}  tty{vt}  {help})
 .br
-What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} follows date\-format, {time} is HH:MM (see clock\-24h), {help} is a reminder of the help key, Shift+F1, {battery} is the charge (+ on mains, LOW at 15% and under) and {net} the link in use (eth, wifi with signal bars, offline), both empty without the hardware. While the bar or corner clock is on, a warning is also shown when the battery falls to 15% and to 5%. Anything else is shown as written; each is 200 bytes at most, and a longer one is refused.
+What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} follows date\-format, {time} is HH:MM (see clock\-24h), {help} is a reminder of the help key, Shift+F1, {battery} is the charge (+ on mains, LOW at 15% and under) and {net} the link in use (eth, wifi with signal bars, offline), both empty without the hardware, and {camera} is CAM while the webcam is on. While the bar or corner clock is on, a warning is also shown when the battery falls to 15% and to 5%. Anything else is shown as written; each is 200 bytes at most, and a longer one is refused.
 .TP
 .B status\-right
-(default {net}  {battery}  {date}  {time})
+(default {camera}  {net}  {battery}  {date}  {time})
 .br
-What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} follows date\-format, {time} is HH:MM (see clock\-24h), {help} is a reminder of the help key, Shift+F1, {battery} is the charge (+ on mains, LOW at 15% and under) and {net} the link in use (eth, wifi with signal bars, offline), both empty without the hardware. While the bar or corner clock is on, a warning is also shown when the battery falls to 15% and to 5%. Anything else is shown as written; each is 200 bytes at most, and a longer one is refused.
+What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} follows date\-format, {time} is HH:MM (see clock\-24h), {help} is a reminder of the help key, Shift+F1, {battery} is the charge (+ on mains, LOW at 15% and under) and {net} the link in use (eth, wifi with signal bars, offline), both empty without the hardware, and {camera} is CAM while the webcam is on. While the bar or corner clock is on, a warning is also shown when the battery falls to 15% and to 5%. Anything else is shown as written; each is 200 bytes at most, and a longer one is refused.
 .TP
 .B clock\-24h
 (default false)
@@ -394,6 +394,15 @@ a user's own settings
 .TP
 .I /usr/share/dkconsole/config.example.toml
 every setting with its default and a longer description
+.SH WEBCAM
+.B bind\-webcam
+(shift+f5) turns the console into a webcam for OBS, a browser or ffmpeg, through the v4l2loopback module:
+.B modprobe v4l2loopback exclusive_caps=1 card_label=dkconsole
+makes the device.
+.B webcam\-device
+names it, if not the first loopback; for /etc only.
+.B webcam\-autostart
+(false) starts it at login. It goes on while another tty is shown, shows the first monitor only, stops at logout or when the screen changes size, and costs nothing while off. Whoever may open the device sees what is on the screen.
 .SH COMMANDS
 Keys of your own, any number of them, in a table of their own:
 .PP

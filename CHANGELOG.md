@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Shift+F5 turns the console into a webcam (needs v4l2loopback), so OBS and the like can record or
+  stream it; it goes on while another tty is shown. `CAM` in the status bar says it is on.
 - A console that is not allowed to open any keyboard (a security policy, as a rule) hands its tty to
   the plain getty, instead of showing a cursor that takes no keys.
 - `app obs` in `[commands]` (or "full screen" in the shortcut form) opens one graphical program on a

@@ -63,6 +63,8 @@ pub const Fields = struct {
     style: Style = .{},
     /// What `{help}` says; the console puts the bound keys here.
     help: []const u8 = "Shift+F1 or Ctrl+Alt+H: help",
+    /// What `{camera}` says: that the screen is being sent to a webcam, or nothing.
+    camera: []const u8 = "",
     /// What `{battery}` and `{net}` say; empty on a machine with neither.
     battery: []const u8 = "",
     net: []const u8 = "",
@@ -130,6 +132,8 @@ fn expandTo(w: *std.Io.Writer, template: []const u8, f: Fields) !void {
             try writeTime(w, f);
         } else if (std.mem.eql(u8, name, "battery")) {
             try w.writeAll(f.battery);
+        } else if (std.mem.eql(u8, name, "camera")) {
+            try w.writeAll(f.camera);
         } else if (std.mem.eql(u8, name, "net")) {
             try w.writeAll(f.net);
         } else {
@@ -137,7 +141,7 @@ fn expandTo(w: *std.Io.Writer, template: []const u8, f: Fields) !void {
         }
         i = end + 1;
         // A field with nothing to say leaves no gap behind it.
-        if (w.end == before and (std.mem.eql(u8, name, "battery") or std.mem.eql(u8, name, "net"))) {
+        if (w.end == before and (std.mem.eql(u8, name, "battery") or std.mem.eql(u8, name, "net") or std.mem.eql(u8, name, "camera"))) {
             while (i < template.len and template[i] == ' ') i += 1;
         }
     }

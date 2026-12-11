@@ -66,10 +66,11 @@ clock-overlay-text = "{date}  {time}"
 # What the bar shows at its left and right ends. {host} is the host name, {vt}
 # the VT number, {date} follows date-format, {time} is HH:MM (see clock-24h), {help} is a reminder of the help key, Shift+F1,
 # {battery} is the charge ("bat 87%", with + on mains, LOW at 15% and under) and {net} the link in use
-# (eth, wifi with signal bars, offline); both are empty on a machine without the hardware. Anything
+# (eth, wifi with signal bars, offline); both are empty on a machine without the hardware. {camera}
+# is CAM while the webcam is on. Anything
 # else is shown as written; each is 200 bytes at most.
 status-left = "{host}  tty{vt}  {help}"
-status-right = "{net}  {battery}  {date}  {time}"
+status-right = "{camera}  {net}  {battery}  {date}  {time}"
 # {time} on a 24-hour clock (true), or 12-hour with AM/PM (false).
 clock-24h = false
 # Show seconds in {time}. The bar then wakes once a second, not once a minute.
@@ -192,6 +193,14 @@ bind-help = "shift+f1, ctrl+alt+h"
 bind-blank = "shift+f2"
 bind-screenshot = "printscreen, shift+f3"
 bind-record = "shift+f4"
+# The screen as a webcam, for OBS or a browser, on and off. It needs the v4l2loopback module
+# (modprobe v4l2loopback exclusive_caps=1 card_label=dkconsole), goes on while another tty is shown,
+# and stops at logout. Whoever may open the device sees what is on the screen.
+bind-webcam = "shift+f5"
+# The device, such as /dev/video2; empty: the first loopback there is.
+webcam-device = ""
+# Start it at login.
+webcam-autostart = false
 bind-scroll-up = "shift+pageup"
 bind-scroll-down = "shift+pagedown"
 bind-scroll-top = "shift+home"

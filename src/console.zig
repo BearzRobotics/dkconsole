@@ -32,6 +32,7 @@ const record = @import("record.zig");
 const status = @import("status.zig");
 const sensors = @import("sensors.zig");
 const app = @import("app.zig");
+const webcam = @import("webcam.zig");
 const view = @import("view.zig");
 const boxes = @import("boxes.zig");
 const select = @import("select.zig");
@@ -306,6 +307,9 @@ pub const Console = struct {
     user_doc_uid: ?u32 = null,
     session_uid: ?u32 = null,
     recorder: record.Recorder = .{},
+    camera: webcam.Camera = .{},
+    camera_frame_at: i64 = 0,
+    camera_changed: bool = false,
     /// Earlier recordings whose ffmpeg is still finishing.
     endings: [4]record.Ending = @splat(.{}),
     record_began: i64 = 0,
@@ -649,6 +653,7 @@ pub const Console = struct {
 
     fn shutdown(self: *Console) void {
         self.stopRecording("recording saved");
+        self.stopWebcam("webcam off");
         self.endCommands();
         self.stopScreens();
         self.releaseDisplayResources();
@@ -822,6 +827,7 @@ pub const Console = struct {
         self.session_uid = uid;
         log.info("session of user {d} began; reading their settings", .{uid});
         self.reloadConfig(dirty);
+        if (self.settings.webcam_autostart and self.link < 0 and !self.camera.active()) self.startWebcam();
     }
 
     /// Reads `path` into `doc`. A file that cannot be used changes nothing: the
@@ -1055,6 +1061,7 @@ pub const Console = struct {
             .settings = &self.settings,
             .colors = &self.state.colors,
             .layout = .{ .cols = self.cols, .rows = self.rows, .origin_x = self.origin_x, .origin_y = self.origin_y, .bar_y = self.bar_y },
+            .camera = self.camera.active(),
             .vt_num = self.vt_num,
         };
     }
@@ -1988,6 +1995,7 @@ pub const Console = struct {
         log.info("login ended; starting it again", .{});
         // First: nothing of what follows belongs in that user's video.
         self.stopRecording("recording saved");
+        self.stopWebcam("webcam off");
         self.endCommands();
         const quick = self.login_started_at != 0 and nowMs() - self.login_started_at < quick_login_ms;
         self.pty.deinit();
@@ -2133,9 +2141,13 @@ pub const Console = struct {
                 dirty = true;
             };
             if (self.popup) |p| if (p.until) |t| if (nowMs() >= t) self.closePopup(&dirty);
-            if (dirty) self.record_changed = true;
+            if (dirty) {
+                self.record_changed = true;
+                self.camera_changed = true;
+            }
             // Sends what is left of a frame, or the next one when it is due.
             self.recordTick(nowMs());
+            self.cameraTick(nowMs());
             if (dirty) self.draw(now);
         }
     }
@@ -2178,7 +2190,8 @@ pub const Console = struct {
             else
                 self.record_began + @as(i64, self.settings.record_max_minutes) * 60_000;
         }
-        for ([_]?i64{ self.session_check_at, self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at, self.flip_retry_at, self.notice_until, self.hotplug_at, self.screens_at, frame_due, if (self.popup) |p| p.until else null }) |deadline| {
+        const camera_due: ?i64 = if (self.camera.active()) self.camera_frame_at + @as(i64, if (self.camera_changed) record.frame_ms else record.idle_frame_ms) else null;
+        for ([_]?i64{ camera_due, self.session_check_at, self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at, self.flip_retry_at, self.notice_until, self.hotplug_at, self.screens_at, frame_due, if (self.popup) |p| p.until else null }) |deadline| {
             const left = @max(0, (deadline orelse continue) - nowMs());
             ms = if (ms < 0) left else @min(ms, left);
         }
@@ -2672,6 +2685,13 @@ pub const Console = struct {
             dirty.* = true;
             return;
         }
+        if (bound == .webcam and !self.help_open) {
+            if (ev.action == .press) {
+                self.toggleWebcam();
+                dirty.* = true;
+            }
+            return;
+        }
         if (bound == .record and !self.help_open) {
             if (ev.action == .press) {
                 self.toggleRecording();
@@ -2713,7 +2733,7 @@ pub const Console = struct {
                     dirty.* = true;
                 },
                 // Dealt with before this, when there is another screen.
-                .screenshot, .blank, .record, .next_screen => {},
+                .screenshot, .blank, .record, .webcam, .next_screen => {},
             }
             return;
         }
@@ -3187,28 +3207,88 @@ pub const Console = struct {
         const w = self.recorder.width;
         const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = w * 4, .size = self.recorder.frame.len, .width = w, .height = self.recorder.height, .pixels = self.recorder.frame };
         self.state.update(self.allocator, &self.term) catch return;
-        self.paintScene(&buf);
-        if (self.help_open) self.drawHelp(&buf);
-        self.drawPopup(&buf);
-        if (self.pointer_visible) render.drawPointer(&buf, @intCast(@max(0, self.pointer_x)), @intCast(@max(0, self.pointer_y)));
+        self.paintCapture(&buf);
         self.recorder.sent = 0;
         self.record_frame_at = now;
         self.record_changed = false;
         if (!self.recorder.send()) self.recordingFailed();
     }
 
+    /// What a video or the webcam shows: the screen, without the marks that are for its user.
+    fn paintCapture(self: *Console, buf: *const drm.Buffer) void {
+        self.paintScene(buf);
+        if (self.help_open) self.drawHelp(buf);
+        self.drawPopup(buf);
+        if (self.pointer_visible) render.drawPointer(buf, @intCast(@max(0, self.pointer_x)), @intCast(@max(0, self.pointer_y)));
+    }
+
+    // ---- the webcam -------------------------------------------------------------------
+
+    fn toggleWebcam(self: *Console) void {
+        if (self.camera.active()) return self.stopWebcam("webcam off");
+        self.startWebcam();
+    }
+
+    fn startWebcam(self: *Console) void {
+        // The picture is the first screen's.
+        if (self.link >= 0) return self.say("webcam: use the first screen");
+        // Only inside a login, as a recording is.
+        if (!self.session_known) return self.say("log in to use the webcam");
+        if (self.out.width() == 0 or self.out.height() == 0) return;
+        self.camera.start(self.allocator, self.settings.webcam_device, self.out.width(), self.out.height()) catch |e| return self.say(switch (e) {
+            error.NoDevice => "no webcam device: modprobe v4l2loopback",
+            error.Busy => "webcam in use at another size: close its reader",
+            error.Failed => "the webcam could not be started",
+        });
+        self.camera_frame_at = 0;
+        self.camera_changed = true;
+        self.say("webcam on");
+    }
+
+    fn stopWebcam(self: *Console, why: []const u8) void {
+        if (!self.camera.active()) return;
+        self.camera.stop(self.allocator);
+        self.say(why);
+    }
+
+    /// Sends the next frame when one is due. Unlike a recording it goes on while another VT is
+    /// shown: whatever reads the camera may well be over there.
+    fn cameraTick(self: *Console, now: i64) void {
+        if (!self.camera.active()) return;
+        if (self.out.width() & ~@as(u32, 1) != self.camera.width or self.out.height() != self.camera.height)
+            return self.stopWebcam("webcam off (the screen changed)");
+        const wait: i64 = if (self.camera_changed) record.frame_ms else record.idle_frame_ms;
+        if (now - self.camera_frame_at < wait) return;
+        self.camera_frame_at = now;
+        // Blank or held, the picture stays as it was.
+        const still = (self.blanked and self.have_display) or self.hold_until != null;
+        const sent = if (still) self.camera.write() else sent: {
+            const w = self.camera.width;
+            const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = w * 4, .size = self.camera.picture.len, .width = w, .height = self.camera.height, .pixels = self.camera.picture };
+            self.state.update(self.allocator, &self.term) catch return;
+            self.paintCapture(&buf);
+            self.camera_changed = false;
+            break :sent self.camera.send();
+        };
+        if (!sent) self.stopWebcam("the webcam has gone");
+    }
+
     /// The mark that says the screen is being recorded, or what just happened to a recording. On
     /// the screen only, not in the video.
     fn drawNotice(self: *Console, buf: *const drm.Buffer) void {
         const recording = self.recorder.active();
-        if (!recording and self.notice_until == null and !self.parked) return;
+        // The bar says CAM; without that, a mark here does.
+        const camera = self.camera.active() and (self.bar_y == null or (std.mem.indexOf(u8, self.settings.status_left, "{camera}") == null and std.mem.indexOf(u8, self.settings.status_right, "{camera}") == null));
+        if (!recording and !camera and self.notice_until == null and !self.parked) return;
         var text_buf: [48]u8 = undefined;
         const text = std.fmt.bufPrint(&text_buf, " {s} ", .{if (recording)
             if (self.recorder.audio) "REC+MIC" else "REC"
         else if (self.parked)
             "keyboard off: click or next-screen key"
+        else if (self.notice_until != null)
+            self.notice
         else
-            self.notice}) catch return;
+            "CAM"}) catch return;
         const len: u32 = @intCast(@min(text.len, self.cols));
         // Below the corner clock when that has the top right.
         const down: u32 = if (std.mem.eql(u8, self.settings.clock_overlay, "top-right")) self.renderer.cell_h else 0;
@@ -3249,7 +3329,7 @@ pub const Console = struct {
     fn drawHelp(self: *Console, buf: *const drm.Buffer) void {
         // Colors unless NO_COLOR is set to something (https://no-color.org).
         const color = if (sys.env("NO_COLOR")) |v| v.len == 0 else true;
-        boxes.drawHelp(self.frame(), buf, .{ .record = self.ffmpeg != null, .screens = self.link >= 0 or self.anyScreens() }, color);
+        boxes.drawHelp(self.frame(), buf, .{ .record = self.ffmpeg != null, .webcam = true, .screens = self.link >= 0 or self.anyScreens() }, color);
     }
 
     // ---- reading a key for the settings menu --------------------------------------------

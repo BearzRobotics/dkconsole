@@ -10,6 +10,9 @@ if grep -q dkc.two-screens /proc/cmdline; then
   insmod /lib/virtio_dma_buf.ko; insmod /lib/virtio-gpu.ko || echo "init: no virtio-gpu" > /dev/ttyS0
   sleep 2
 fi
+if [ -f /lib/v4l2loopback.ko ]; then
+  for m in mc videodev v4l2loopback; do [ ! -f /lib/$m.ko ] || insmod /lib/$m.ko || echo "init: $m did not load" > /dev/ttyS0; done
+fi
 ls /dev/dri /dev/input > /dev/ttyS0 2>&1
 eurokey || echo "init: eurokey failed" > /dev/ttyS0
 for v in 1 2; do

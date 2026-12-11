@@ -77,6 +77,7 @@ test {
     _ = @import("terminfo.zig");
     _ = @import("status.zig");
     _ = @import("sensors.zig");
+    _ = @import("webcam.zig");
     _ = @import("app.zig");
     _ = @import("keycompat.zig");
     _ = @import("tomlcfg.zig");

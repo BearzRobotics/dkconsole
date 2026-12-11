@@ -53,6 +53,20 @@ setup() {
             tar -x -C modules --wildcards '*/virtio_dma_buf.ko*' '*/virtio-gpu.ko*' || exit 1
         for m in virtio_dma_buf virtio-gpu; do zstd -qdf "$(find modules -name "$m.ko.zst")" -o "$m.ko" || exit 1; done
     fi
+    # The webcam's device: the loopback module, and the video core it stands on.
+    if ! ls debs/linux-main-modules-v4l2loopback-"$v"_*.deb >/dev/null 2>&1; then
+        echo "== fetching the v4l2loopback module"
+        (cd debs && apt-get download "linux-main-modules-v4l2loopback-$v") || echo "no v4l2loopback: the webcam checks will be skipped" >&2
+    fi
+    if [ ! -f v4l2loopback.ko ] && ls debs/linux-main-modules-v4l2loopback-"$v"_*.deb >/dev/null 2>&1; then
+        mkdir -p modules && for d in debs/linux-modules-"$v"_*.deb debs/linux-main-modules-v4l2loopback-"$v"_*.deb; do
+            dpkg-deb --fsys-tarfile "$d" | tar -x -C modules --wildcards '*/mc.ko*' '*/videodev.ko*' '*/v4l2loopback.ko*' 2>/dev/null
+        done
+        for m in mc videodev v4l2loopback; do
+            local f; f=$(find modules -name "$m.ko*" | head -1)
+            case $f in *.zst) zstd -qdf "$f" -o "$m.ko" || exit 1 ;; ?*) cp "$f" "$m.ko" ;; esac
+        done
+    fi
     echo "== building dkconsole (static musl, ReleaseSafe)"
     (cd "$REPO" && zig build -Dtarget=x86_64-linux-musl -Doptimize=ReleaseSafe --prefix "$CACHE/out") || exit 1
     (cd "$REPO" && zig cc -target x86_64-linux-musl -static -O2 -o "$CACHE/eurokey" scripts/qemu-console-test/eurokey.c) || exit 1
@@ -60,9 +74,10 @@ setup() {
     echo "== making the initramfs"
     rm -rf initrd && mkdir -p initrd/{bin,sbin,etc/dkconsole,lib,proc,sys,dev,run,tmp,root,usr/bin}
     cp virtio_dma_buf.ko virtio-gpu.ko initrd/lib/
+    for m in mc videodev v4l2loopback; do [ ! -f $m.ko ] || cp $m.ko initrd/lib/; done
     cp root/usr/bin/busybox initrd/bin/busybox 2>/dev/null || cp root/bin/busybox initrd/bin/busybox
     cp out/bin/dkconsole initrd/usr/bin/
-    for a in sh mount ls cat login getty sleep echo ps kill grep insmod tty su id; do ln -sf busybox "initrd/bin/$a"; done
+    for a in sh mount ls cat login getty sleep echo ps kill grep insmod tty su id dd wc md5sum cut; do ln -sf busybox "initrd/bin/$a"; done
     ln -sf ../bin/busybox initrd/sbin/getty
     # In place of dkde-run, which draws nothing here: says where it was run, and by whom.
     printf '#!/bin/sh\necho "APP-RAN $* uid=$(id -u) on $(tty)" > /dev/ttyS0\nsleep 6\n[ "$1" != broken ] || { echo no display here >&2; exit 3; }\n' > initrd/usr/bin/dkde-run
@@ -239,6 +254,27 @@ tests() {
     $TOOLS mon "sendkey esc"; settle 2
     $TOOLS type 'dkconsole config reset commands.ctrl+alt+o; dkconsole config reset commands.ctrl+alt+p; clear\n'
     settle 4
+
+    if [ -f "$CACHE/initrd/lib/v4l2loopback.ko" ]; then
+        echo "== the screen as a webcam"
+        local size=$((1024 * 768 * 2))
+        $TOOLS mon "sendkey shift-f5"
+        check "the webcam starts"                      wait_serial "info(console): webcam on" 30
+        # sh /tmp/g NAME: one frame read from the device, its length and sum on the serial port. A file,
+        # so that the second tty has little to type: the change below is timed.
+        $TOOLS type "echo 'dd if=/dev/video0 of=/tmp/\$1 bs=$size count=1 2>/dev/null; echo \"\$1 \$(wc -c < /tmp/\$1) \$(md5sum /tmp/\$1 | cut -c1-32)\" > /dev/ttyS0' > /tmp/g; clear\\n"
+        settle 3; $TOOLS type 'sh /tmp/g CAMA\n'
+        check "a whole frame can be read from it"      wait_serial "^CAMA $size" 30
+        # Changes tty1 while tty2 is on screen, and reads from there.
+        $TOOLS type 'clear; (sleep 60; echo CHANGED-WHILE-HIDDEN) &\n'; settle 4
+        $TOOLS mon "sendkey ctrl-alt-f2"; settle 5; $TOOLS type 'root\n'; settle 6
+        $TOOLS type 'sh /tmp/g CAMB\n'; wait_serial "^CAMB $size" 30; settle 60; $TOOLS type 'sh /tmp/g CAMC\n'; wait_serial "^CAMC $size" 30
+        check "it goes on while another tty is shown"  bash -c "b=\$(grep -a -o '^CAMB .*' serial.log | cut -d' ' -f3); c=\$(grep -a -o '^CAMC .*' serial.log | cut -d' ' -f3); [ -n \"\$b\" ] && [ -n \"\$c\" ] && [ \"\$b\" != \"\$c\" ]"
+        $TOOLS type 'exit\n'; settle 4; $TOOLS mon "sendkey ctrl-alt-f1"; settle 5
+        $TOOLS mon "sendkey shift-f5"
+        check "and the key stops it"                   wait_serial "info(console): webcam off" 30
+        $TOOLS type 'clear\n'; settle 2
+    fi
 
     if [ -f "$CACHE/initrd/usr/bin/util-terminal" ]; then
         echo "== a picture shown from the menu's browser"

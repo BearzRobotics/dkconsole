@@ -53,7 +53,7 @@ pub const keys = [_]Key{
     // A line of text at the top or bottom of the screen, outside the terminal's rows.
     .{ .name = "status-bar", .kind = .string, .default = "top", .choices = &.{ "off", "top", "bottom" } },
     .{ .name = "status-left", .kind = .string, .default = "{host}  tty{vt}  {help}" },
-    .{ .name = "status-right", .kind = .string, .default = "{net}  {battery}  {date}  {time}" },
+    .{ .name = "status-right", .kind = .string, .default = "{camera}  {net}  {battery}  {date}  {time}" },
     .{ .name = "clock-24h", .kind = .boolean, .default = "false" },
     .{ .name = "clock-seconds", .kind = .boolean, .default = "false" },
     .{ .name = "date-format", .kind = .string, .default = "us", .choices = &.{ "iso", "us", "eu", "long" } },
@@ -96,6 +96,9 @@ pub const keys = [_]Key{
     .{ .name = "record-dir", .kind = .string, .default = "" },
     .{ .name = "record-max-minutes", .kind = .int, .default = "60", .min = 1, .max = 1440 },
     .{ .name = "record-audio", .kind = .string, .default = "" },
+    // The v4l2loopback device the webcam key writes to; empty: the first there is.
+    .{ .name = "webcam-device", .kind = .string, .default = "" },
+    .{ .name = "webcam-autostart", .kind = .boolean, .default = "false" },
     // The console's own keys (binds.zig): "ctrl+shift+c", up to four separated by commas, or "none".
     .{ .name = "bind-copy", .kind = .list, .default = binds.defaults[0] },
     .{ .name = "bind-paste", .kind = .list, .default = binds.defaults[1] },
@@ -108,7 +111,8 @@ pub const keys = [_]Key{
     .{ .name = "bind-scroll-down", .kind = .list, .default = binds.defaults[8] },
     .{ .name = "bind-scroll-top", .kind = .list, .default = binds.defaults[9] },
     .{ .name = "bind-scroll-bottom", .kind = .list, .default = binds.defaults[10] },
-    .{ .name = "bind-next-screen", .kind = .list, .default = binds.defaults[11] },
+    .{ .name = "bind-webcam", .kind = .list, .default = binds.defaults[11] },
+    .{ .name = "bind-next-screen", .kind = .list, .default = binds.defaults[12] },
     // A clock in a corner of the screen, with or without the status bar.
     .{ .name = "clock-overlay", .kind = .string, .default = "off", .choices = &.{ "off", "top-left", "top-right", "bottom-left", "bottom-right" } },
     .{ .name = "clock-overlay-text", .kind = .string, .default = "{date}  {time}" },
@@ -161,6 +165,7 @@ pub fn check(key: *const Key, value: []const u8) ?[]const u8 {
                 while (it.next()) |name| if (find(name) == null and !std.mem.eql(u8, name, commands.group)) return "expected setting names separated by commas";
             }
             if (std.mem.eql(u8, key.name, "record-audio") and value.len > 0 and (value.len > 100 or value[0] == '-')) return "expected default, or the name of a sound source (empty: no sound)";
+            if (std.mem.eql(u8, key.name, "webcam-device") and value.len > 0 and (value.len > 100 or !std.mem.startsWith(u8, value, "/dev/"))) return "expected a device such as /dev/video2, or empty";
             if ((std.mem.eql(u8, key.name, "screenshot-dir") or std.mem.eql(u8, key.name, "record-dir")) and (value.len > 200 or (value.len > 0 and value[0] != '/' and !(value[0] == '~' and (value.len == 1 or value[1] == '/'))))) return "expected an absolute directory path, or one starting with ~/ (empty: your Pictures or Videos folder, or your home)";
             if (std.mem.startsWith(u8, key.name, "bind-")) return binds.why(value);
             if (isColorKey(key.name) and value.len > 0 and parseColor(value) == null) return "expected a colour as #rrggbb";
@@ -237,7 +242,7 @@ pub const user_keys = [_][]const u8{
     "font",          "fallback-fonts",     "mode",              "display",
     "osc52",         "screenshot-dir",     "background-image",  "background-opacity",
     "record-dir",    "record-max-minutes", "clock-overlay",     "clock-overlay-text",
-    "record-audio",
+    "record-audio",  "webcam-autostart",
     // Not the last binding, next-screen: it moves the keyboard between people's sessions.
 } ++ binds.setting_names[0 .. binds.setting_names.len - 1].*;
 
@@ -396,6 +401,8 @@ pub const Settings = struct {
     record_dir: []const u8,
     record_max_minutes: u32,
     record_audio: []const u8,
+    webcam_device: []const u8,
+    webcam_autostart: bool,
     key_repeat_delay: u32,
     key_repeat_rate: u32,
     mouse: bool,
@@ -475,6 +482,8 @@ pub const Settings = struct {
             .record_dir = L.get(layers, vt, "record-dir"),
             .record_max_minutes = L.int(layers, vt, "record-max-minutes"),
             .record_audio = L.get(layers, vt, "record-audio"),
+            .webcam_device = L.get(layers, vt, "webcam-device"),
+            .webcam_autostart = ini.parseBool(L.get(layers, vt, "webcam-autostart")) orelse false,
             .key_repeat_delay = L.int(layers, vt, "key-repeat-delay"),
             .key_repeat_rate = L.int(layers, vt, "key-repeat-rate"),
             .mouse = ini.parseBool(L.get(layers, vt, "mouse")) orelse true,
