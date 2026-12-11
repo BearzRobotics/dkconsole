@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Mirrored onto a smaller monitor, a laptop's panel is now stretched to fill, with no black border.
+- The status bar shows the network link and the battery charge: `{net}` and `{battery}`, in the default
+  `status-right`. A warning is shown when the battery falls to 15% and to 5%. A config that sets
+  `status-right` itself needs the two names added.
+
 ## 0.7.0-rc2
 
 - Every monitor connected to the graphics card now shows the console, mirrored; before, only the first

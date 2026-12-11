@@ -95,7 +95,7 @@ Display mode, WIDTHxHEIGHT or WIDTHxHEIGHT@HZ, for example "1920x1080". Empty, o
 .B display
 (default (empty))
 .br
-Empty: every connected monitor shows the console, mirrored. Screens of different sizes use the smallest one's resolution where they have it, and otherwise show the picture centred. To use one only, name its connector (HDMI\-A\-1, DP\-2, eDP\-1); `dkconsole report` lists the names.
+Empty: every connected monitor shows the console, mirrored. Screens of different sizes use the smallest one's resolution where they have it, and otherwise show the picture centred. A laptop's own panel is stretched to fill instead of leaving a border. To use one only, name its connector (HDMI\-A\-1, DP\-2, eDP\-1); `dkconsole report` lists the names.
 .TP
 .B monitors
 (default mirror)
@@ -125,12 +125,12 @@ A line of text on the top or bottom row of the screen, outside the terminal's ro
 .B status\-left
 (default {host}  tty{vt}  {help})
 .br
-What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} follows date\-format, {time} is HH:MM (see clock\-24h), and {help} is a reminder of the help key, Shift+F1. Anything else is shown as written; each is 200 bytes at most, and a longer one is refused.
+What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} follows date\-format, {time} is HH:MM (see clock\-24h), {help} is a reminder of the help key, Shift+F1, {battery} is the charge (+ on mains, LOW at 15% and under) and {net} the link in use (eth, wifi with signal bars, offline), both empty without the hardware. While the bar or corner clock is on, a warning is also shown when the battery falls to 15% and to 5%. Anything else is shown as written; each is 200 bytes at most, and a longer one is refused.
 .TP
 .B status\-right
-(default {date}  {time})
+(default {net}  {battery}  {date}  {time})
 .br
-What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} follows date\-format, {time} is HH:MM (see clock\-24h), and {help} is a reminder of the help key, Shift+F1. Anything else is shown as written; each is 200 bytes at most, and a longer one is refused.
+What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} follows date\-format, {time} is HH:MM (see clock\-24h), {help} is a reminder of the help key, Shift+F1, {battery} is the charge (+ on mains, LOW at 15% and under) and {net} the link in use (eth, wifi with signal bars, offline), both empty without the hardware. While the bar or corner clock is on, a warning is also shown when the battery falls to 15% and to 5%. Anything else is shown as written; each is 200 bytes at most, and a longer one is refused.
 .TP
 .B clock\-24h
 (default false)
@@ -293,7 +293,7 @@ A clock in a corner, with or without the status bar: off, top\-left, top\-right,
 .B clock\-overlay\-text
 (default {date}  {time})
 .br
-What the corner clock says; {host} {vt} {date} {time} are filled in. Colours and formats are the status bar's.
+What the corner clock says; {host} {vt} {date} {time} {battery} {net} are filled in. Colours and formats are the status bar's.
 .TP
 .B key\-repeat\-delay
 (default 0)

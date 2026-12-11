@@ -53,7 +53,7 @@ pub const keys = [_]Key{
     // A line of text at the top or bottom of the screen, outside the terminal's rows.
     .{ .name = "status-bar", .kind = .string, .default = "top", .choices = &.{ "off", "top", "bottom" } },
     .{ .name = "status-left", .kind = .string, .default = "{host}  tty{vt}  {help}" },
-    .{ .name = "status-right", .kind = .string, .default = "{date}  {time}" },
+    .{ .name = "status-right", .kind = .string, .default = "{net}  {battery}  {date}  {time}" },
     .{ .name = "clock-24h", .kind = .boolean, .default = "false" },
     .{ .name = "clock-seconds", .kind = .boolean, .default = "false" },
     .{ .name = "date-format", .kind = .string, .default = "us", .choices = &.{ "iso", "us", "eu", "long" } },

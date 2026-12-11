@@ -267,7 +267,7 @@ shown, and decoding it once, under half a second for a 3840x2160 JPEG. Repaintin
 ## Status bar
 
 The status bar is on by default, at the top, with a 12-hour clock and US dates. `status-bar = "top"` or `"bottom"` reserves one row for a line of text: host and VT on the left,
-date and time on the right by default (`status-left`, `status-right`, `clock-24h`, `date-format`). The terminal
+network, battery charge, date and time on the right by default (`status-left`, `status-right`, `clock-24h`, `date-format`). The terminal
 and the login's window size are one row smaller, so programs never write under it. It costs
 one wake-up a minute while its VT is on screen, and nothing otherwise. `status-bar = "off"` removes it.
 

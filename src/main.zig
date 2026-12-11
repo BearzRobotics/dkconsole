@@ -76,6 +76,7 @@ test {
     _ = @import("config.zig");
     _ = @import("terminfo.zig");
     _ = @import("status.zig");
+    _ = @import("sensors.zig");
     _ = @import("keycompat.zig");
     _ = @import("tomlcfg.zig");
     _ = @import("sample.zig");

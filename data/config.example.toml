@@ -28,10 +28,10 @@ scale = 1
 # Display mode, WIDTHxHEIGHT or WIDTHxHEIGHT@HZ, for example "1920x1080". Empty,
 # or a mode the display does not have: its preferred mode. Applies at once.
 mode = ""
-# Empty: every connected monitor shows the console, mirrored. Screens of
-# different sizes use the smallest one's resolution where they have it, and
-# otherwise show the picture centred. To use one only, name its connector
-# (HDMI-A-1, DP-2, eDP-1); `dkconsole report` lists the names.
+# Empty: every connected monitor shows the console, mirrored. Screens of different
+# sizes use the smallest one's resolution where they have it, and otherwise show
+# the picture centred; a laptop's own panel is stretched to fill. To use one only,
+# name its connector (HDMI-A-1, DP-2, eDP-1); `dkconsole report` lists the names.
 display = ""
 # "mirror": every monitor shows the same console. "separate": each monitor has
 # its own terminal and login; super+tab (bind-next-screen) or pushing the mouse
@@ -64,10 +64,12 @@ status-bar = "top"
 clock-overlay = "off"
 clock-overlay-text = "{date}  {time}"
 # What the bar shows at its left and right ends. {host} is the host name, {vt}
-# the VT number, {date} follows date-format, {time} is HH:MM (see clock-24h), and {help} is a reminder of the help key, Shift+F1. Anything
+# the VT number, {date} follows date-format, {time} is HH:MM (see clock-24h), {help} is a reminder of the help key, Shift+F1,
+# {battery} is the charge ("bat 87%", with + on mains, LOW at 15% and under) and {net} the link in use
+# (eth, wifi with signal bars, offline); both are empty on a machine without the hardware. Anything
 # else is shown as written; each is 200 bytes at most.
 status-left = "{host}  tty{vt}  {help}"
-status-right = "{date}  {time}"
+status-right = "{net}  {battery}  {date}  {time}"
 # {time} on a 24-hour clock (true), or 12-hour with AM/PM (false).
 clock-24h = false
 # Show seconds in {time}. The bar then wakes once a second, not once a minute.

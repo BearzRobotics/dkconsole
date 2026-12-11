@@ -9,6 +9,7 @@ const binds = @import("binds.zig");
 const config = @import("config.zig");
 const render = @import("render.zig");
 const status = @import("status.zig");
+const sensors = @import("sensors.zig");
 const Canvas = @import("canvas.zig").Canvas;
 
 /// The smallest grid worth drawing.
@@ -64,6 +65,9 @@ pub fn cellAt(frame: Frame, x: i32, y: i32) Cell {
     return .{ .col = @intCast(col), .row = @intCast(row) };
 }
 
+/// Room for the text of `{battery}` and `{net}`.
+const Readings = struct { battery: [32]u8 = undefined, net: [32]u8 = undefined };
+
 /// What the drawing below needs of one frame.
 pub const Frame = struct {
     renderer: *const render.Renderer,
@@ -81,9 +85,11 @@ pub const Frame = struct {
         };
     }
 
-    fn fields(self: Frame, host: []u8, hint: []u8) status.Fields {
+    fn fields(self: Frame, host: []u8, hint: []u8, readings: *Readings) status.Fields {
         var f = status.now(host, self.vt_num, statusStyle(self.settings));
         f.help = helpHint(hint, &self.settings.binds);
+        f.battery = sensors.batteryText(&readings.battery, sensors.battery());
+        f.net = sensors.netText(&readings.net, sensors.net());
         return f;
     }
 };
@@ -116,7 +122,8 @@ pub fn drawStatusBar(frame: Frame, canvas: *const Canvas) void {
     const y = frame.layout.bar_y orelse return;
     var host: [65]u8 = undefined;
     var hint: [96]u8 = undefined;
-    const fields = frame.fields(&host, &hint);
+    var readings: Readings = .{};
+    const fields = frame.fields(&host, &hint, &readings);
     var left_buf: [256]u8 = undefined;
     var right_buf: [256]u8 = undefined;
     const left = status.expand(&left_buf, frame.settings.status_left, fields);
@@ -139,7 +146,8 @@ pub fn drawClock(frame: Frame, canvas: *const Canvas) void {
     if (!clockOn(frame.settings)) return;
     var host: [65]u8 = undefined;
     var hint: [96]u8 = undefined;
-    const fields = frame.fields(&host, &hint);
+    var readings: Readings = .{};
+    const fields = frame.fields(&host, &hint, &readings);
     var out: [256]u8 = undefined;
     var padded: [260]u8 = undefined;
     const text = std.fmt.bufPrint(&padded, " {s} ", .{status.expand(&out, frame.settings.clock_overlay_text, fields)}) catch return;

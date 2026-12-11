@@ -30,6 +30,7 @@ const commands = @import("commands.zig");
 const screens = @import("screens.zig");
 const record = @import("record.zig");
 const status = @import("status.zig");
+const sensors = @import("sensors.zig");
 const view = @import("view.zig");
 const boxes = @import("boxes.zig");
 const select = @import("select.zig");
@@ -409,6 +410,8 @@ pub const Console = struct {
     bar_y: ?u32 = null,
     /// The wall-clock minute (or second, with clock-seconds) the bar was last redrawn for.
     bar_minute: i64 = -1,
+    /// The lowest battery level already warned of.
+    battery_warned: u8 = 0,
     /// The scroll bar was drawn the last time; when this changes the rows under it are redrawn.
     sb_visible: bool = false,
     /// The left button is held on the scroll bar: the pointer drags the viewport.
@@ -1104,7 +1107,18 @@ pub const Console = struct {
         for (&self.damage) |*dm| dm.bar = true;
         // The text under the corner clock is drawn again first: a new date can be shorter.
         if (self.clockOverlayOn()) self.markRow(self.overlayRow());
+        self.warnBattery();
         return true;
+    }
+
+    /// Said once each time the battery runs down to a new level: a figure in the bar is easy to miss.
+    fn warnBattery(self: *Console) void {
+        const level = if (sensors.battery()) |b| b.level() else 0;
+        if (level > self.battery_warned) {
+            self.say(if (level == 2) "battery nearly empty: 5% or less" else "battery low: 15% or less");
+            self.notice_until = nowMs() + 4 * notice_ms;
+        }
+        self.battery_warned = level;
     }
 
     /// Input devices, the keymap and frame buffers: what only the visible VT
@@ -1197,15 +1211,24 @@ pub const Console = struct {
         } else |_| {}
         // A screen that will not have its mode (the card cannot drive them all) is left out.
         var shown: usize = 0;
+        var refused_stretch = false;
         for (self.out.slice()) |*screen| {
             if (d.setMode(screen, &self.bufs[0].?)) {
                 screen.live = true;
                 shown += 1;
             } else |e| {
                 screen.live = false;
+                refused_stretch = refused_stretch or screen.out.stretched;
                 var nb: [32]u8 = undefined;
                 log.err("acquire: cannot set the mode of {s} ({s})", .{ drm.connectorName(&nb, screen.out.connector_type, screen.out.connector_type_id), @errorName(e) });
             }
+        }
+        // A panel that will not stretch keeps its own mode instead: a picture in a box beats none.
+        if (refused_stretch and !d.no_stretch) {
+            d.no_stretch = true;
+            self.freeBuffers();
+            self.layout_stale = true;
+            return self.takeDisplay();
         }
         if (shown == 0) return self.displayFailed();
         self.back = 1;

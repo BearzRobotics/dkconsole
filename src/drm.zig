@@ -109,6 +109,9 @@ const FbCmd2 = extern struct {
     modifier: [4]u64 = @splat(0),
 };
 const PageFlip = extern struct { crtc_id: u32, fb_id: u32, flags: u32, reserved: u32 = 0, user_data: u64 = 0 };
+const ObjProperties = extern struct { props_ptr: u64 = 0, values_ptr: u64 = 0, count: u32 = 0, obj_id: u32, obj_type: u32 };
+const Property = extern struct { values_ptr: u64 = 0, blobs_ptr: u64 = 0, prop_id: u32, flags: u32 = 0, name: [32]u8 = @splat(0), count_values: u32 = 0, count_blobs: u32 = 0 };
+const SetConnectorProperty = extern struct { value: u64, prop_id: u32, connector_id: u32 };
 const Version = extern struct {
     major: c_int = 0,
     minor: c_int = 0,
@@ -156,11 +159,16 @@ const IOCTL_CREATE_DUMB = iowr(0xB2, CreateDumb);
 const IOCTL_MAP_DUMB = iowr(0xB3, MapDumb);
 const IOCTL_DESTROY_DUMB = iowr(0xB4, DestroyDumb);
 const IOCTL_ADDFB2 = iowr(0xB8, FbCmd2);
+const IOCTL_SETPROPERTY = iowr(0xAB, SetConnectorProperty);
+const IOCTL_GETPROPERTY = iowr(0xAA, Property);
+const IOCTL_OBJ_GETPROPERTIES = iowr(0xB9, ObjProperties);
 const IOCTL_CREATE_LEASE = iowr(0xC6, CreateLease);
 const IOCTL_REVOKE_LEASE = iowr(0xC9, RevokeLease);
 
 const DRM_CAP_DUMB_BUFFER = 1;
 const DRM_MODE_CONNECTED = 1;
+const DRM_MODE_OBJECT_CONNECTOR = 0xc0c0c0c0;
+const DRM_MODE_SCALE_FULLSCREEN = 1;
 const DRM_MODE_TYPE_PREFERRED = 1 << 3;
 const DRM_MODE_FLAG_INTERLACE = 1 << 4;
 const DRM_MODE_FLAG_DBLSCAN = 1 << 5;
@@ -194,6 +202,8 @@ pub const Output = struct {
     mm_height: u32,
     connector_type: u32 = 0,
     connector_type_id: u32 = 0,
+    /// A built-in panel given a smaller mode than its own, to be stretched over all of it.
+    stretched: bool = false,
 
     pub fn width(self: Output) u32 {
         return self.mode.hdisplay;
@@ -277,6 +287,8 @@ pub const Device = struct {
     want: ModeRequest = .{},
     /// Each screen is to have its own picture, so each keeps its own resolution.
     separate: bool = false,
+    /// Set once a panel would not stretch: it keeps its own mode, with the picture centred.
+    no_stretch: bool = false,
     /// The connector name asked for (`display` setting); empty means the first connected one.
     display: [24]u8 = undefined,
     display_len: u8 = 0,
@@ -469,6 +481,9 @@ pub const Device = struct {
         // Screens of different sizes all take the smallest one's resolution, where they have it, so
         // that the picture fills them.
         var common: ModeRequest = self.want;
+        // That mode's timings, for a panel that does not list it.
+        var shared: ?ModeInfo = null;
+        var connected: usize = 0;
         if (common.w == 0 and !self.separate) {
             var smallest: u32 = std.math.maxInt(u32);
             for (res.connectors[0..res.connector_count]) |cid| {
@@ -483,6 +498,15 @@ pub const Device = struct {
                 }
             }
         }
+        if (common.w != 0 and !self.separate) {
+            for (res.connectors[0..res.connector_count]) |cid| {
+                const conn = self.readConnector(allocator, cid) orelse continue;
+                defer conn.deinit(allocator);
+                if (conn.info.connection != DRM_MODE_CONNECTED) continue;
+                connected += 1;
+                if (shared == null) shared = findMode(conn.modes[0..conn.mode_count], common);
+            }
+        }
 
         var n: usize = 0;
         for (res.connectors[0..res.connector_count]) |cid| {
@@ -492,7 +516,8 @@ pub const Device = struct {
             const c = conn.info;
             if (c.connection != DRM_MODE_CONNECTED or conn.mode_count == 0) continue;
             const modes = conn.modes[0..conn.mode_count];
-            const mode = findMode(modes, common) orelse pickModeFor(modes, self.want) orelse continue;
+            const fill: ?ModeInfo = if (connected > 1 and !self.no_stretch and isPanel(c.connector_type)) stretchMode(modes, shared) else null;
+            const mode = fill orelse findMode(modes, common) orelse pickModeFor(modes, self.want) orelse continue;
             var taken: [max_screens]u32 = undefined;
             for (found[0..n], 0..) |o, i| taken[i] = o.crtc_id;
             const crtc = self.pickCrtc(c.encoder_id, conn.encoders[0..conn.encoder_count], res.crtcs[0..res.crtc_count], taken[0..n]) orelse {
@@ -500,7 +525,7 @@ pub const Device = struct {
                 log.warn("{s}: the card has no CRTC left for this display", .{connectorName(&nb, c.connector_type, c.connector_type_id)});
                 continue;
             };
-            found[n] = .{ .connector_id = cid, .crtc_id = crtc, .mode = mode, .mm_width = c.mm_width, .mm_height = c.mm_height, .connector_type = c.connector_type, .connector_type_id = c.connector_type_id };
+            found[n] = .{ .connector_id = cid, .crtc_id = crtc, .mode = mode, .mm_width = c.mm_width, .mm_height = c.mm_height, .connector_type = c.connector_type, .connector_type_id = c.connector_type_id, .stretched = fill != null };
             n += 1;
         }
         return if (n == 0) error.NoOutput else n;
@@ -669,10 +694,28 @@ pub const Device = struct {
         _ = call(self.fd, IOCTL_DESTROY_DUMB, &DestroyDumb{ .handle = b.handle });
     }
 
+    /// Has a panel scale a smaller mode over the whole of itself; drivers otherwise tend to keep
+    /// its shape and leave bars. Not every driver offers the choice.
+    fn fillPanel(self: *Device, connector_id: u32) void {
+        var ids: [64]u32 = undefined;
+        var values: [64]u64 = undefined;
+        var list: ObjProperties = .{ .props_ptr = @intFromPtr(&ids), .values_ptr = @intFromPtr(&values), .count = ids.len, .obj_id = connector_id, .obj_type = DRM_MODE_OBJECT_CONNECTOR };
+        if (!call(self.fd, IOCTL_OBJ_GETPROPERTIES, &list) or list.count > ids.len) return;
+        for (ids[0..list.count]) |id| {
+            var property: Property = .{ .prop_id = id };
+            if (!call(self.fd, IOCTL_GETPROPERTY, &property)) continue;
+            if (!std.mem.eql(u8, std.mem.sliceTo(&property.name, 0), "scaling mode")) continue;
+            var set: SetConnectorProperty = .{ .value = DRM_MODE_SCALE_FULLSCREEN, .prop_id = id, .connector_id = connector_id };
+            if (!call(self.fd, IOCTL_SETPROPERTY, &set)) log.info("the panel keeps its shape when scaling (errno {d})", .{sys.errno()});
+            return;
+        }
+    }
+
     /// Show `fb` on the screen with a full mode set.
     pub fn setMode(self: *Device, screen: *const Screen, b: *const Buffer) Error!void {
         const out = &screen.out;
         var conn = out.connector_id;
+        if (out.stretched) self.fillPanel(conn);
         var crtc: Crtc = .{
             .set_connectors_ptr = @intFromPtr(&conn),
             .count_connectors = 1,
@@ -720,6 +763,23 @@ pub fn pickModeFor(modes: []const ModeInfo, want: ModeRequest) ?ModeInfo {
         log.warn("display has no {d}x{d} (refresh {d}, 0 = any) mode; using the default one", .{ want.w, want.h, want.hz });
     }
     return pickMode(modes);
+}
+
+/// LVDS, eDP and DSI: screens built into the machine, whose driver can scale.
+fn isPanel(connector_type: u32) bool {
+    return connector_type == 7 or connector_type == 14 or connector_type == 16;
+}
+
+/// `shared`, if a panel with these modes can be stretched over with it: smaller than its own mode
+/// in one direction and larger in neither.
+fn stretchMode(modes: []const ModeInfo, shared: ?ModeInfo) ?ModeInfo {
+    var m = shared orelse return null;
+    const own = pickMode(modes) orelse return null;
+    if (m.hdisplay > own.hdisplay or m.vdisplay > own.vdisplay) return null;
+    if (m.hdisplay == own.hdisplay and m.vdisplay == own.vdisplay) return null;
+    // It is not one of this panel's preferred modes.
+    m.type &= ~@as(u32, DRM_MODE_TYPE_PREFERRED);
+    return m;
 }
 
 /// The progressive mode asked for, if there is one.
@@ -881,6 +941,18 @@ fn testOutput(w: u16, h: u16, mm_height: u32) Output {
     mode.hdisplay = w;
     mode.vdisplay = h;
     return .{ .connector_id = 0, .crtc_id = 0, .mode = mode, .mm_width = 0, .mm_height = mm_height };
+}
+
+test "a panel is stretched only over a mode it can hold" {
+    var native = testOutput(2560, 1600, 0).mode;
+    native.type = DRM_MODE_TYPE_PREFERRED;
+    const tv = testOutput(1920, 1080, 0).mode;
+    const modes = [_]ModeInfo{native};
+    try testing.expectEqual(@as(u16, 1920), stretchMode(&modes, tv).?.hdisplay);
+    try testing.expect(stretchMode(&modes, native) == null);
+    try testing.expect(stretchMode(&modes, testOutput(3840, 1080, 0).mode) == null);
+    try testing.expect(stretchMode(&modes, null) == null);
+    try testing.expect(isPanel(14) and !isPanel(11));
 }
 
 test "mirrored screens show the whole picture, centred, whatever their sizes" {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! The text of the status bar: a template with `{host}`, `{vt}`, `{date}` and
-//! `{time}` filled in. Pure apart from `now`, which reads the clock.
+//! The text of the status bar: a template with `{host}`, `{vt}`, `{date}`,
+//! `{time}` and so on filled in. Pure apart from `now`, which reads the clock.
 
 const std = @import("std");
 
@@ -63,6 +63,9 @@ pub const Fields = struct {
     style: Style = .{},
     /// What `{help}` says; the console puts the bound keys here.
     help: []const u8 = "Shift+F1 or Ctrl+Alt+H: help",
+    /// What `{battery}` and `{net}` say; empty on a machine with neither.
+    battery: []const u8 = "",
+    net: []const u8 = "",
 };
 
 /// The host name goes into `host_buf`; the time is the local time.
@@ -111,6 +114,7 @@ fn expandTo(w: *std.Io.Writer, template: []const u8, f: Fields) !void {
             return;
         };
         const name = template[i + 1 .. end];
+        const before = w.end;
         if (std.mem.eql(u8, name, "host")) {
             try w.writeAll(f.host);
         } else if (std.mem.eql(u8, name, "vt")) {
@@ -124,10 +128,18 @@ fn expandTo(w: *std.Io.Writer, template: []const u8, f: Fields) !void {
             try writeDate(w, f);
         } else if (std.mem.eql(u8, name, "time")) {
             try writeTime(w, f);
+        } else if (std.mem.eql(u8, name, "battery")) {
+            try w.writeAll(f.battery);
+        } else if (std.mem.eql(u8, name, "net")) {
+            try w.writeAll(f.net);
         } else {
             try w.writeAll(template[i .. end + 1]);
         }
         i = end + 1;
+        // A field with nothing to say leaves no gap behind it.
+        if (w.end == before and (std.mem.eql(u8, name, "battery") or std.mem.eql(u8, name, "net"))) {
+            while (i < template.len and template[i] == ' ') i += 1;
+        }
     }
 }
 
@@ -160,6 +172,14 @@ test "fields fill in" {
     var buf: [64]u8 = undefined;
     try testing.expectEqualStrings("bearz  tty3", expand(&buf, "{host}  tty{vt}", sample));
     try testing.expectEqualStrings("2026-12-05  13:07", expand(&buf, "{date}  {time}", sample));
+}
+
+test "{battery} and {net}, and no gap when there is neither" {
+    var buf: [64]u8 = undefined;
+    var f = sample;
+    try testing.expectEqualStrings("13:07", expand(&buf, "{net}  {battery}  {time}", f));
+    f.battery = "bat 50%";
+    try testing.expectEqualStrings("bat 50%  13:07", expand(&buf, "{net}  {battery}  {time}", f));
 }
 
 test "{help} reminds of the help key" {
