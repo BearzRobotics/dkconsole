@@ -235,3 +235,5 @@ locked = ""
 # [commands]
 # "ctrl+alt+b" = "background ~/bin/backup.sh"
 # "ctrl+alt+t" = "shell htop"
+# A graphical program full screen on a tty of its own (needs dkde-run or cage):
+# "ctrl+alt+o" = "app obs"

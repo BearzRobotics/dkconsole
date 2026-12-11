@@ -67,7 +67,7 @@ def send(s, cmd, pause):
 
 SPECIAL = {" ": "spc", "/": "slash", "|": "shift-backslash", "-": "minus", ".": "dot", "_": "shift-minus",
            "=": "equal", "$": "shift-4", "(": "shift-9", ")": "shift-0", "&": "shift-7", ";": "semicolon",
-           '"': "shift-apostrophe", "'": "apostrophe", ">": "shift-dot", "<": "shift-comma", "*": "shift-8",
+           '"': "shift-apostrophe", "'": "apostrophe", ">": "shift-dot", "<": "shift-comma", "*": "shift-8", "+": "shift-equal",
            ":": "shift-semicolon", "\n": "ret", "[": "bracket_left", "]": "bracket_right"}
 
 

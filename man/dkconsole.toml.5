@@ -418,5 +418,14 @@ In a key's name, ctrl, alt, shift and super are joined with + and the key comes 
 The system file's commands apply to everyone. A user's own come first, and "none" turns one of the system's off. locked = "commands" keeps users from adding any. From a shell:
 .B dkconsole config set commands.ctrl+alt+b
 "background ~/bin/backup.sh".
+.PP
+"ctrl+alt+o" = "app obs" opens a graphical program full screen, for those without a desktop. It runs as the logged\-in user on a free tty from 7 up, and the console comes back when it exits; Ctrl+Alt+Fn switches between the two meanwhile, and the key again returns to the program. It is drawn by
+.B dkde\-run
+if installed, and otherwise by
+.BR cage .
+One at a time; it ends with the login. Needs the console to run as root and
+.BR su (1)
+to open a session, and on a second screen of its own (monitors = separate) it cannot be started.
+
 .SH SEE ALSO
 .BR dkconsole (1)

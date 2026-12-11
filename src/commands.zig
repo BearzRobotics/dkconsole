@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! The `[commands]` table: a key that runs a command in the background, or types one into the
-//! current shell. Each line is `"ctrl+alt+b" = "background ~/bin/backup.sh"` or
-//! `"ctrl+alt+t" = "shell htop"`; any number of them. `run` and `type` are the older words for the
+//! current shell, or opens a graphical one full screen (app.zig). Each line is
+//! `"ctrl+alt+b" = "background ~/bin/backup.sh"`, `"ctrl+alt+t" = "shell htop"` or
+//! `"ctrl+alt+o" = "app obs"`; any number of them. `run` and `type` are the older words for the
 //! two. The user's own come before the system's, and `"none"` takes one of the system's away.
 //!
 //! A command that is run gets the logged-in user's rights and groups, never more, and nothing of
@@ -18,7 +19,7 @@ const linux = std.os.linux;
 /// The table's name in a settings file, and in a `locked` list.
 pub const group = "commands";
 
-pub const Kind = enum { run, type };
+pub const Kind = enum { run, type, app };
 
 pub const Command = struct {
     combo: binds.Combo,
@@ -27,7 +28,7 @@ pub const Command = struct {
     kind: Kind,
     /// The command line, or what is typed.
     text: []const u8,
-    /// `background ...` or `shell ...`, as the file writes it and the help box lists it.
+    /// `background ...`, `shell ...` or `app ...`, as the file writes it and the help box lists it.
     shown: []const u8,
 };
 
@@ -66,7 +67,7 @@ pub fn parse(line: []const u8) Error!?Command {
 
 pub fn explainRefusal(e: Error) []const u8 {
     return switch (e) {
-        error.Form => "say where it runs: shell COMMAND or background COMMAND, such as background ~/bin/backup.sh",
+        error.Form => "say where it runs: shell, background or app, such as background ~/bin/backup.sh",
         error.Key => "that key cannot be bound (such as ctrl+alt+b or shift+f5; a key that types needs ctrl, alt or super)",
         error.Control => "control characters cannot be used",
         error.TooLong => "too long (400 bytes at most)",
@@ -203,6 +204,8 @@ pub const Running = struct {
     line_len: usize = 0,
     /// Ended by the console: how it exits is of no interest.
     quiet: bool = false,
+    /// What `end` sends the group.
+    stop: linux.SIG = .HUP,
 
     pub fn idle(self: *const Running) bool {
         return self.pid <= 0 and self.fd < 0;
@@ -368,7 +371,7 @@ pub const Running = struct {
     /// Logout or the console stopping: what the command started is told to go.
     pub fn end(self: *Running) void {
         if (self.idle()) return;
-        if (self.group > 0) _ = linux.kill(-self.group, .HUP);
+        if (self.group > 0) _ = linux.kill(-self.group, self.stop);
         self.quiet = true;
         self.close();
         _ = self.reap();
@@ -383,20 +386,31 @@ pub const Set = struct {
 
     /// Starts `line` as `uid`. Null when it started, else why not.
     pub fn run(self: *Set, line: []const u8, uid: u32, term: []const u8, inherited: ?Environment) ?[]const u8 {
-        for (&self.slots) |*r| r.drain();
-        const slot = for (&self.slots) |*r| {
-            if (r.idle()) break r;
-        } else for (&self.slots) |*r| {
-            // Ended, but something it started still holds its output.
-            if (r.pid <= 0) {
-                r.end();
-                break r;
-            }
-        } else return "four commands are still running";
+        const slot = self.free() orelse return "four commands are still running";
         var buf: [1024]u8 = undefined;
         const user = User.lookup(uid, &buf) orelse return "your user has no passwd entry";
         slot.start(line, &user, term, inherited) catch return "it could not be started";
         return null;
+    }
+
+    /// A place for one more.
+    pub fn free(self: *Set) ?*Running {
+        for (&self.slots) |*r| r.drain();
+        for (&self.slots) |*r| if (r.idle()) return r;
+        for (&self.slots) |*r| {
+            // Ended, but something it started still holds its output.
+            if (r.pid <= 0) {
+                r.end();
+                return r;
+            }
+        }
+        return null;
+    }
+
+    /// Whether the process `pid` is one of these and has not been reaped.
+    pub fn has(self: *const Set, pid: i32) bool {
+        for (&self.slots) |*r| if (r.pid == pid) return true;
+        return false;
     }
 
     /// A command that has just ended and did not succeed; call until null. The strings last until

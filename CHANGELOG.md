@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `app obs` in `[commands]` (or "full screen" in the shortcut form) opens one graphical program on a
+  tty of its own and comes back when it exits. Needs dkde-run or cage.
 - Mirrored onto a smaller monitor, a laptop's panel is now stretched to fill, with no black border.
 - The status bar shows the network link and the battery charge: `{net}` and `{battery}`, in the default
   `status-right`. A warning is shown when the battery falls to 15% and to 5%. A config that sets

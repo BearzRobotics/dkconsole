@@ -62,8 +62,11 @@ setup() {
     cp virtio_dma_buf.ko virtio-gpu.ko initrd/lib/
     cp root/usr/bin/busybox initrd/bin/busybox 2>/dev/null || cp root/bin/busybox initrd/bin/busybox
     cp out/bin/dkconsole initrd/usr/bin/
-    for a in sh mount ls cat login getty sleep echo ps kill grep insmod tty; do ln -sf busybox "initrd/bin/$a"; done
+    for a in sh mount ls cat login getty sleep echo ps kill grep insmod tty su id; do ln -sf busybox "initrd/bin/$a"; done
     ln -sf ../bin/busybox initrd/sbin/getty
+    # In place of dkde-run, which draws nothing here: says where it was run, and by whom.
+    printf '#!/bin/sh\necho "APP-RAN $* uid=$(id -u) on $(tty)" > /dev/ttyS0\nsleep 6\n[ "$1" != broken ] || { echo no display here >&2; exit 3; }\n' > initrd/usr/bin/dkde-run
+    chmod 755 initrd/usr/bin/dkde-run
     cp "$HERE/init" initrd/init; cp "$HERE/killcon" "$HERE/rssof" "$HERE/forklogin" eurokey kdmode initrd/bin/
     printf 'root::0:0:root:/root:/bin/sh\ntester::1000:1000:tester:/home/tester:/bin/sh\n' > initrd/etc/passwd
     mkdir -p initrd/home/tester/.config/dkconsole
@@ -220,6 +223,22 @@ tests() {
     echo "== Print Screen in a root login"
     $TOOLS mon "sendkey print"
     check "the picture is saved in root's home"        wait_serial "screenshot saved: /root/" 40
+
+    echo "== an app on a tty of its own"
+    $TOOLS type 'dkconsole config set commands.ctrl+alt+o "app one two"; dkconsole config set commands.ctrl+alt+p "app broken"; clear\n'
+    settle 4
+    $TOOLS mon "sendkey ctrl-alt-o"
+    check "it runs on a spare tty as the logged-in user" wait_serial "APP-RAN one two uid=0 on /dev/tty7" 40
+    settle 12
+    $TOOLS type 'echo BACK-FROM $(tty) > /dev/ttyS0\n'
+    wait_serial "BACK-FROM /dev/pts/" 30
+    check "and the console comes back when it exits"   bash -c "grep -q APP-RAN serial.log && grep -q 'BACK-FROM /dev/pts/' serial.log"
+    $TOOLS mon "sendkey ctrl-alt-p"
+    check "one that fails is reported"                wait_serial "command broken: " 60
+    settle 5; shot a1_failed
+    $TOOLS mon "sendkey esc"; settle 2
+    $TOOLS type 'dkconsole config reset commands.ctrl+alt+o; dkconsole config reset commands.ctrl+alt+p; clear\n'
+    settle 4
 
     if [ -f "$CACHE/initrd/usr/bin/util-terminal" ]; then
         echo "== a picture shown from the menu's browser"

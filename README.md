@@ -160,6 +160,7 @@ like, one line each:
 [commands]
 "ctrl+alt+b" = "background ~/bin/backup.sh"
 "ctrl+alt+t" = "shell htop"                    # typed into your shell, then Enter
+"ctrl+alt+o" = "app obs"                       # full screen on a tty of its own (dkde-run or cage)
 ```
 
 - `background` starts it with `/bin/sh`, as the logged-in user, in their home. Its output is not shown. If it is

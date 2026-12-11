@@ -388,7 +388,8 @@ pub const App = struct {
         key_len: usize = 0,
         command: [400]u8 = undefined,
         command_len: usize = 0,
-        /// `.type` is the current shell, `.run` the background; nothing until the user says.
+        /// `.type` is the current shell, `.run` the background, `.app` the whole screen; nothing
+        /// until the user says.
         place: ?commands.Kind = null,
         /// The key has been typed in since the field was entered: Enter then moves on.
         typed: bool = false,
@@ -561,9 +562,13 @@ pub const App = struct {
             else => switch (f.field) {
                 .place => {
                     const choice: commands.Kind = switch (input) {
-                        .left => .type,
-                        .right => .run,
-                        .char => |c| if (c != ' ') return else if (f.place == .type) .run else .type,
+                        .left => if (f.place == .app) .run else .type,
+                        .right => if (f.place == .run or f.place == .app) .app else .run,
+                        .char => |c| if (c != ' ') return else switch (f.place orelse .app) {
+                            .type => .run,
+                            .run => .app,
+                            .app => .type,
+                        },
                         else => return,
                     };
                     f.place = choice;
@@ -601,7 +606,7 @@ pub const App = struct {
         };
         const place = f.place orelse {
             self.goTo(.place);
-            return self.say(true, "say where it runs: current shell or background (Left or Right)", .{});
+            return self.say(true, "say where it runs: current shell, background or full screen (Left or Right)", .{});
         };
         if (text.len == 0) return self.say(true, "type the command to run", .{});
         var value_buf: [420]u8 = undefined;
@@ -625,6 +630,7 @@ pub const App = struct {
         return switch (kind) {
             .type => "shell",
             .run => "background",
+            .app => "app",
         };
     }
 
@@ -744,10 +750,14 @@ pub const App = struct {
                 .command => "Command",
             }, 10);
             if (field == .place) {
-                for ([_]commands.Kind{ .type, .run }) |kind| {
+                for ([_]commands.Kind{ .type, .run, .app }) |kind| {
                     if (here) try w.writeAll("\x1b[7m");
-                    try w.print("({s}) {s}", .{ if (f.place == kind) "*" else " ", if (kind == .type) "current shell" else "background" });
-                    try w.writeAll("\x1b[0m   ");
+                    try w.print("({s}) {s}", .{ if (f.place == kind) "*" else " ", switch (kind) {
+                        .type => "current shell",
+                        .run => "background",
+                        .app => "full screen",
+                    } });
+                    try w.writeAll("\x1b[0m ");
                 }
             } else if (field == .key and f.capture != .off) {
                 try w.writeAll("\x1b[7m Press the keys now ... \x1b[0m  (Esc: stop)");
@@ -775,7 +785,7 @@ pub const App = struct {
         try w.print("\x1b[{d};1H\x1b[2m", .{height - 4});
         try wrapped(w, switch (f.field) {
             .key => "Press Enter, then the keys themselves. Or type their names, such as ctrl+alt+b.",
-            .place => "Current shell: typed into your shell and run there, as if by you. Background: a separate process whose output is not shown; a box appears if it fails.",
+            .place => "Current shell: typed into your shell and run there, as if by you. Background: a separate process whose output is not shown; a box appears if it fails. Full screen: a graphical program on a tty of its own, with dkde-run or cage.",
             .command => "What to run, such as ~/bin/backup.sh. Enter saves.",
         }, width - 2);
         try w.writeAll("\x1b[0m");

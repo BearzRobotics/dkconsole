@@ -31,6 +31,7 @@ const screens = @import("screens.zig");
 const record = @import("record.zig");
 const status = @import("status.zig");
 const sensors = @import("sensors.zig");
+const app = @import("app.zig");
 const view = @import("view.zig");
 const boxes = @import("boxes.zig");
 const select = @import("select.zig");
@@ -412,6 +413,9 @@ pub const Console = struct {
     bar_minute: i64 = -1,
     /// The lowest battery level already warned of.
     battery_warned: u8 = 0,
+    /// The graphical program on a VT of its own: its `su`, and the VT.
+    app_pid: i32 = -1,
+    app_vt: u32 = 0,
     /// The scroll bar was drawn the last time; when this changes the rows under it are redrawn.
     sb_visible: bool = false,
     /// The left button is held on the scroll bar: the pointer drags the viewport.
@@ -3292,9 +3296,36 @@ pub const Console = struct {
             self.term.scrollViewport(.bottom);
             return;
         }
+        if (command.kind == .app) return self.runApp(command.text);
         if (self.running.run(command.text, self.session_uid orelse 0, self.settings.term, null)) |why|
             return self.showPopup("Command not run", command.text, why, "");
         log.info("started: {s}", .{command.text});
+    }
+
+    /// One at a time; its key again goes back to it.
+    fn runApp(self: *Console, line: []const u8) void {
+        if (self.app_pid > 0 and self.running.has(self.app_pid)) return self.vtdev.activate(self.app_vt);
+        const refuse = "App not started";
+        // A second screen has no say over the VT.
+        if (self.link >= 0) return self.showPopup(refuse, line, "start it from the first screen", "");
+        if (std.c.geteuid() != 0) return self.showPopup(refuse, line, "the console is not running as root", "");
+        const uid = self.session_uid orelse return self.say("log in to use commands");
+        const pw = std.c.getpwuid(uid) orelse return self.showPopup(refuse, line, "your user has no passwd entry", "");
+        const name = std.mem.span(pw.name orelse return);
+        const vt_num = self.vtdev.spare() orelse return self.showPopup(refuse, line, "there is no free tty", "");
+        const slot = self.running.free() orelse return self.showPopup(refuse, line, "four commands are still running", "");
+        app.start(slot, line, name, vt_num) catch return self.showPopup(refuse, line, "it could not be started", "");
+        self.app_pid = slot.pid;
+        self.app_vt = vt_num;
+        log.info("started on tty{d}: {s}", .{ vt_num, line });
+        self.vtdev.activate(vt_num);
+    }
+
+    /// Back to the console when the program has gone, unless the user is elsewhere by now.
+    fn appEnded(self: *Console) void {
+        if (self.app_pid <= 0 or self.running.has(self.app_pid)) return;
+        self.app_pid = -1;
+        if (self.vtdev.activeNum() == self.app_vt) self.vtdev.activate(self.vt_num);
     }
 
     fn reapCommands(self: *Console, dirty: *bool) void {
@@ -3304,6 +3335,7 @@ pub const Console = struct {
             self.showPopup("Command failed", failed.command, failed.why, failed.said);
             dirty.* = true;
         }
+        self.appEnded();
     }
 
     /// Logout, or the console stopping: nothing a command started outlives the session.
