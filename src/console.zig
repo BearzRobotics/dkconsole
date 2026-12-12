@@ -1240,7 +1240,7 @@ pub const Console = struct {
                 screen.live = false;
                 refused_stretch = refused_stretch or screen.out.stretched;
                 var nb: [32]u8 = undefined;
-                log.err("acquire: cannot set the mode of {s} ({s})", .{ drm.connectorName(&nb, screen.out.connector_type, screen.out.connector_type_id), @errorName(e) });
+                log.err("acquire: cannot set the mode of {s} ({s}, errno {d}; we {s} the display master)", .{ drm.connectorName(&nb, screen.out.connector_type, screen.out.connector_type_id), @errorName(e), d.last_errno, if (d.master) "are" else "are not" });
             }
         }
         // A panel that will not stretch keeps its own mode instead: a picture in a box beats none.

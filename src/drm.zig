@@ -283,6 +283,8 @@ pub const Screens = struct {
 pub const Device = struct {
     fd: c_int,
     master: bool = false,
+    /// errno of the last failed mode set, for the log.
+    last_errno: c_int = 0,
     /// The mode `probe` looks for first (the `mode` setting).
     want: ModeRequest = .{},
     /// Each screen is to have its own picture, so each keeps its own resolution.
@@ -343,6 +345,9 @@ pub const Device = struct {
 
     pub fn setMaster(self: *Device) void {
         self.master = call(self.fd, IOCTL_SET_MASTER, null);
+        // Without it a mode set fails (EACCES or EBUSY) while another program, such as a compositor
+        // that was not told to let go of the card, still holds it.
+        if (!self.master) log.warn("cannot become the master of the display device (errno {d}); another program holds it", .{sys.errno()});
     }
 
     pub fn dropMaster(self: *Device) void {
@@ -726,7 +731,10 @@ pub const Device = struct {
             .mode_valid = 1,
             .mode = out.mode,
         };
-        if (!call(self.fd, IOCTL_SETCRTC, &crtc)) return error.ModeSetFailed;
+        if (!call(self.fd, IOCTL_SETCRTC, &crtc)) {
+            self.last_errno = sys.errno();
+            return error.ModeSetFailed;
+        }
     }
 
     /// Queue a flip to `b`; completion arrives as an event on the fd, carrying `number`.
