@@ -80,6 +80,38 @@ fn openDevice(name: []const u8) Error!i32 {
     return if (denied) error.Denied else error.NoDevice;
 }
 
+/// Runs `modprobe v4l2loopback exclusive_caps=1 card_label=dkconsole`, with nothing but those
+/// arguments, and waits a few seconds for it. True: it said it succeeded.
+pub fn loadModule() bool {
+    const paths = [_][*:0]const u8{ "/usr/sbin/modprobe", "/sbin/modprobe", "/usr/bin/modprobe", "/bin/modprobe" };
+    const path = for (paths) |p| {
+        if (sys.exists(std.mem.span(p))) break p;
+    } else return false;
+    const argv = [_:null]?[*:0]const u8{ path, "v4l2loopback", "exclusive_caps=1", "card_label=dkconsole" };
+    const envp = [_:null]?[*:0]const u8{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"};
+    // libc's fork, as elsewhere: see sys.readInChild.
+    const forked = std.c.fork();
+    if (forked < 0) return false;
+    if (forked == 0) {
+        @import("vt.zig").forgetTaken();
+        const null_fd = sys.open("/dev/null", sys.O_RDWR);
+        if (null_fd >= 0) for ([_]i32{ 0, 1, 2 }) |fd| {
+            _ = linux.dup2(null_fd, fd);
+        };
+        _ = linux.execve(path, &argv, &envp);
+        linux.exit_group(127);
+    }
+    const pid: i32 = @intCast(forked);
+    var status: i32 = 0;
+    for (0..500) |_| {
+        if (linux.waitpid(pid, &status, linux.W.NOHANG) == pid) return linux.W.IFEXITED(@bitCast(status)) and linux.W.EXITSTATUS(@bitCast(status)) == 0;
+        _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 10_000_000 }, null);
+    }
+    _ = linux.kill(pid, .KILL);
+    _ = linux.waitpid(pid, &status, 0);
+    return false;
+}
+
 pub const Camera = struct {
     fd: i32 = -1,
     width: u32 = 0,

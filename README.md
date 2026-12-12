@@ -247,12 +247,29 @@ readable by you only. A red REC at the top right shows it is running; the mark i
 
 - It works only inside a login, and ffmpeg runs with that user's rights. Logging out ends it.
 - Switching to another tty or blanking the screen pauses the picture; the video holds the last frame.
-- It stops after `record-max-minutes` (60).
+- It stops after `record-max-minutes` (60). The limit keeps a forgotten recording from filling the disk; 0 turns it off.
 - No sound unless `record-audio` is set: `default` records your usual microphone, and the mark
   reads REC+MIC.
 - There is no sound. Passwords that are not shown on screen are not in the video.
 
 Without ffmpeg the key says so and nothing else changes.
+
+## Webcam
+
+Shift+F5 sends the screen to a v4l2loopback device, which OBS, a browser or ffmpeg read like a camera. The
+module is not part of the kernel: install it for the running kernel (a package, or dkms). To have it at
+boot:
+
+```
+echo v4l2loopback | sudo tee /etc/modules-load.d/v4l2loopback.conf
+echo 'options v4l2loopback exclusive_caps=1 card_label=dkconsole' | sudo tee /etc/modprobe.d/v4l2loopback.conf
+```
+
+- With `exclusive_caps=1` the device is a camera only while dkconsole holds it open: start the webcam, then
+  restart OBS or add the source again.
+- `webcam-autostart` starts it at login. `webcam-load-module` (administrator's only, off by default) makes the
+  console run `modprobe v4l2loopback exclusive_caps=1 card_label=dkconsole` itself when the module is not
+  loaded. A failed start is logged.
 
 ## Background picture
 

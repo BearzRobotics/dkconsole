@@ -185,7 +185,7 @@ pub const Decoder = struct {
 
     /// The keymap table in force: the modifiers of `mask` that are held, with the locks, as the
     /// kernel combines them.
-    fn state(self: *const Decoder, mask: u8) u8 {
+    pub fn state(self: *const Decoder, mask: u8) u8 {
         var held: u8 = 0;
         inline for (0..8) |bit| {
             if (self.held[bit] > 0) held |= @as(u8, 1) << bit;

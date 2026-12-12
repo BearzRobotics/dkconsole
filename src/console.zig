@@ -2210,6 +2210,7 @@ pub const Console = struct {
             else
                 self.record_began + @as(i64, self.settings.record_max_minutes) * 60_000;
         }
+        if (self.settings.record_max_minutes == 0 and !(self.have_display and !self.blanked and self.hold_until == null)) frame_due = null;
         const camera_due: ?i64 = if (self.camera.active()) self.camera_frame_at + @as(i64, if (self.camera_changed) record.frame_ms else record.idle_frame_ms) else null;
         for ([_]?i64{ camera_due, self.session_check_at, self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at, self.flip_retry_at, self.notice_until, self.hotplug_at, self.screens_at, frame_due, if (self.popup) |p| p.until else null }) |deadline| {
             const left = @max(0, (deadline orelse continue) - nowMs());
@@ -2683,7 +2684,10 @@ pub const Console = struct {
                 .vt => |n| self.vtdev.activate(n),
                 .previous_vt, .next_vt => if (self.vtdev.neighbour(key == .next_vt)) |n| self.vtdev.activate(n),
                 .hold => self.setOutputHeld(!self.output_held),
-                .boot => self.boot_key(self),
+                .boot => {
+                    log.info("boot key: code {d}, keymap table {d}, ctrl {}, alt {}", .{ code, self.decoder.state(0xff), ev.ctrl, ev.alt });
+                    self.boot_key(self);
+                },
             };
             return;
         };
@@ -3225,7 +3229,7 @@ pub const Console = struct {
     /// screen is blank: the video holds the last picture.
     fn recordTick(self: *Console, now: i64) void {
         if (!self.recorder.active()) return;
-        if (now - self.record_began >= @as(i64, self.settings.record_max_minutes) * 60_000) return self.stopRecording("recording saved (time limit)");
+        if (self.settings.record_max_minutes > 0 and now - self.record_began >= @as(i64, self.settings.record_max_minutes) * 60_000) return self.stopRecording("recording saved (time limit)");
         if (self.recorder.pending()) {
             if (!self.recorder.send()) self.recordingFailed();
             return;
@@ -3266,15 +3270,29 @@ pub const Console = struct {
         // Only inside a login, as a recording is.
         if (!self.session_known) return self.say("log in to use the webcam");
         if (self.out.width() == 0 or self.out.height() == 0) return;
-        self.camera.start(self.allocator, self.settings.webcam_device, self.out.width(), self.out.height()) catch |e| return self.say(switch (e) {
-            error.NoModule => "webcam: v4l2loopback is not loaded; install it, then modprobe v4l2loopback exclusive_caps=1",
-            error.NoDevice => "webcam: v4l2loopback is loaded but has no device; modprobe it with devices=1",
-            error.Missing => "webcam: webcam-device does not exist",
-            error.NotLoopback => "webcam: webcam-device is not a v4l2loopback device",
-            error.Denied => "webcam: no permission to open the loopback device",
-            error.Busy => "webcam in use at another size: close its reader",
-            error.Failed => "webcam: could not be started (see the log)",
-        });
+        self.camera.start(self.allocator, self.settings.webcam_device, self.out.width(), self.out.height()) catch |first| {
+            var e = first;
+            if (first == error.NoModule and self.settings.webcam_load_module) {
+                log.info("webcam: v4l2loopback is not loaded; running modprobe (webcam-load-module)", .{});
+                if (webcam.loadModule()) {
+                    if (self.camera.start(self.allocator, self.settings.webcam_device, self.out.width(), self.out.height())) {
+                        self.camera_frame_at = 0;
+                        self.camera_changed = true;
+                        return self.say("webcam on (module loaded)");
+                    } else |again| e = again;
+                } else log.warn("webcam: modprobe v4l2loopback failed", .{});
+            }
+            log.warn("webcam: not started: {s}", .{@errorName(e)});
+            return self.say(switch (e) {
+                error.NoModule => "webcam: v4l2loopback is not loaded; install it, then modprobe v4l2loopback exclusive_caps=1",
+                error.NoDevice => "webcam: v4l2loopback is loaded but has no device; modprobe it with devices=1",
+                error.Missing => "webcam: webcam-device does not exist",
+                error.NotLoopback => "webcam: webcam-device is not a v4l2loopback device",
+                error.Denied => "webcam: no permission to open the loopback device",
+                error.Busy => "webcam in use at another size: close its reader",
+                error.Failed => "webcam: could not be started (see the log)",
+            });
+        };
         self.camera_frame_at = 0;
         self.camera_changed = true;
         self.say("webcam on");
@@ -5171,6 +5189,34 @@ var test_boot_presses: u32 = 0;
 
 fn countBootKey(_: *Console) void {
     test_boot_presses += 1;
+}
+
+test "Ctrl+Alt+Q is not the reboot key, with Boot on Delete and keypad period as in console-setup's keymap" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    c.keymap = kbd.Keymap.init(c.allocator);
+    defer c.keymap.deinit();
+    for ([_]usize{ 0, 4, 8, 12 }) |n| {
+        const table = try c.allocator.create([256]u16);
+        table.* = @splat(0x0200);
+        table[29] = 0x0702;
+        table[56] = 0x0703;
+        c.keymap.tables[n] = table;
+    }
+    c.keymap.tables[12].?[16] = 0x0800 | 0x11; // Meta_Control_q
+    c.keymap.tables[12].?[111] = 0x020C;
+    c.keymap.tables[12].?[83] = 0x020C;
+    c.decoder = kbd.Decoder.init(&c.keymap);
+    c.boot_key = countBootKey;
+    test_boot_presses = 0;
+    var dirty = false;
+    c.handleKey(29, 1, &dirty);
+    c.handleKey(56, 1, &dirty);
+    c.handleKey(16, 1, &dirty); // Ctrl+Alt+Q
+    c.handleKey(16, 0, &dirty);
+    try std.testing.expectEqual(@as(u32, 0), test_boot_presses);
+    c.handleKey(83, 1, &dirty); // Ctrl+Alt+keypad period is Boot in that keymap
+    try std.testing.expectEqual(@as(u32, 1), test_boot_presses);
 }
 
 test "Ctrl+Alt+Del reboots when the keymap says so, also over the help box" {

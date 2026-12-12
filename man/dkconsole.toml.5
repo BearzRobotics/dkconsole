@@ -409,6 +409,10 @@ makes the device.
 names it, if not the first loopback; for /etc only.
 .B webcam\-autostart
 (false) starts it at login. It goes on while another tty is shown, shows the first monitor only, stops at logout or when the screen changes size, and costs nothing while off. Whoever may open the device sees what is on the screen.
+.B webcam\-load\-module
+(false; for /etc only) lets the console, when the webcam finds v4l2loopback not loaded, run
+.B modprobe v4l2loopback exclusive_caps=1 card_label=dkconsole
+itself and try again. Nothing from any settings file goes into that command. A failure is logged.
 .SH COMMANDS
 Keys of your own, any number of them, in a table of their own:
 .PP

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `record-max-minutes = 0` records without a time limit.
+- New setting `webcam-load-module` (default false, administrator's only): load v4l2loopback with modprobe when
+  the webcam finds it missing. A webcam that did not start is now logged.
+- The reboot key logs the key code and keymap table when it fires.
+
 ## 0.7.0-rc5
 
 - Pictures by shared memory (kitty graphics `t=s`) are taken, as well as direct ones. The segment is

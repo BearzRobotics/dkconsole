@@ -94,11 +94,13 @@ pub const keys = [_]Key{
     .{ .name = "screenshot-dir", .kind = .string, .default = "" },
     // Where Shift+F4 saves a video, when ffmpeg is installed, and how long one may get.
     .{ .name = "record-dir", .kind = .string, .default = "" },
-    .{ .name = "record-max-minutes", .kind = .int, .default = "60", .min = 1, .max = 1440 },
+    .{ .name = "record-max-minutes", .kind = .int, .default = "60", .min = 0, .max = 1440 },
     .{ .name = "record-audio", .kind = .string, .default = "" },
     // The v4l2loopback device the webcam key writes to; empty: the first there is.
     .{ .name = "webcam-device", .kind = .string, .default = "" },
     .{ .name = "webcam-autostart", .kind = .boolean, .default = "false" },
+    // Not in `user_keys`: it makes the console, which is root, load a kernel module.
+    .{ .name = "webcam-load-module", .kind = .boolean, .default = "false" },
     // The console's own keys (binds.zig): "ctrl+shift+c", up to four separated by commas, or "none".
     .{ .name = "bind-copy", .kind = .list, .default = binds.defaults[0] },
     .{ .name = "bind-paste", .kind = .list, .default = binds.defaults[1] },
@@ -406,6 +408,7 @@ pub const Settings = struct {
     record_audio: []const u8,
     webcam_device: []const u8,
     webcam_autostart: bool,
+    webcam_load_module: bool,
     key_repeat_delay: u32,
     key_repeat_rate: u32,
     mouse: bool,
@@ -488,6 +491,7 @@ pub const Settings = struct {
             .record_audio = L.get(layers, vt, "record-audio"),
             .webcam_device = L.get(layers, vt, "webcam-device"),
             .webcam_autostart = ini.parseBool(L.get(layers, vt, "webcam-autostart")) orelse false,
+            .webcam_load_module = ini.parseBool(L.get(layers, vt, "webcam-load-module")) orelse false,
             .key_repeat_delay = L.int(layers, vt, "key-repeat-delay"),
             .key_repeat_rate = L.int(layers, vt, "key-repeat-rate"),
             .mouse = ini.parseBool(L.get(layers, vt, "mouse")) orelse true,

@@ -167,7 +167,7 @@ screenshot-dir = ""
 # it is running. Nothing is recorded while another VT is shown or the screen is blank.
 record-dir = ""
 # A recording stops by itself after this many minutes.
-record-max-minutes = 60
+record-max-minutes = 60   # 0: no limit
 
 # Record a microphone with the video. Empty: no sound. "default" is your usual input; or name one,
 # from `pactl list short sources` (with PulseAudio or PipeWire) or `arecord -L` (ALSA).
@@ -208,6 +208,9 @@ bind-webcam = "shift+f5"
 webcam-device = ""
 # Start it at login.
 webcam-autostart = false
+# Load the v4l2loopback module (`modprobe v4l2loopback exclusive_caps=1 card_label=dkconsole`) when
+# the webcam finds it is not loaded. Only this file may set it, not a user's own.
+webcam-load-module = false
 bind-scroll-up = "shift+pageup"
 bind-scroll-down = "shift+pagedown"
 bind-scroll-top = "shift+home"
