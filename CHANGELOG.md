@@ -1,10 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.7.0-rc6
 
 - `record-max-minutes = 0` records without a time limit.
 - New setting `webcam-load-module` (default false, administrator's only): load v4l2loopback with modprobe when
   the webcam finds it missing. A webcam that did not start is now logged.
+- Each console takes a loopback device no other console has open (`flock`), so several ttys can be webcams at
+  once, each its own camera in OBS (load the module with `devices=4`).
+- The tests no longer start the real user's webcam (they read the user's settings).
 - The reboot key logs the key code and keymap table when it fires.
 
 ## 0.7.0-rc5

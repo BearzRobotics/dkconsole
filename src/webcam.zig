@@ -56,38 +56,56 @@ fn openLoopback(path: [*:0]const u8) Error!i32 {
         _ = sys.close(fd);
         return error.NotLoopback;
     }
+    // One console writes a device: the lock goes with the open file, so it ends with the console.
+    if (linux.errno(linux.flock(fd, lock_ex | lock_nb)) != .SUCCESS) {
+        _ = sys.close(fd);
+        return error.Busy;
+    }
     return fd;
 }
 
-/// The device named, or with no name the loopback with the lowest number.
-fn openDevice(name: []const u8) Error!i32 {
+const lock_ex = 2;
+const lock_nb = 4;
+
+const Opened = struct { fd: i32, number: u32 = 0 };
+
+/// The device named, or with no name the free loopback with the lowest number from `from` on: one
+/// that another console (another tty's) has open is passed over.
+fn openDevice(name: []const u8, from: u32) Error!Opened {
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     if (name.len > 0) {
         const z = sys.pathZ(&buf, name) orelse return error.Failed;
-        return openLoopback(z.ptr);
+        return .{ .fd = try openLoopback(z.ptr) };
     }
     var denied = false;
-    var n: u32 = 0;
+    var busy = false;
+    var n: u32 = from;
     while (n < 64) : (n += 1) {
         const path = std.fmt.bufPrintSentinel(&buf, "/dev/video{d}", .{n}, 0) catch return error.Failed;
-        if (openLoopback(path.ptr)) |fd| return fd else |e| switch (e) {
+        if (openLoopback(path.ptr)) |fd| return .{ .fd = fd, .number = n } else |e| switch (e) {
             error.Denied => denied = true,
+            error.Busy => busy = true,
             else => {},
         }
     }
     // Nothing usable: say why, from the likeliest cause back.
+    if (busy) return error.Busy;
     if (!sys.exists("/sys/module/v4l2loopback")) return error.NoModule;
     return if (denied) error.Denied else error.NoDevice;
 }
 
-/// Runs `modprobe v4l2loopback exclusive_caps=1 card_label=dkconsole`, with nothing but those
+/// What modprobe is given. No argument may hold a space: modprobe passes them on as one line and the
+/// kernel splits that at spaces.
+const module_args = [4][*:0]const u8{ "v4l2loopback", "devices=4", "exclusive_caps=1,1,1,1", "card_label=dkconsole-1,dkconsole-2,dkconsole-3,dkconsole-4" };
+
+/// Runs `modprobe v4l2loopback devices=4 exclusive_caps=1,1,1,1 card_label=dkconsole-1,...` (one camera per tty), with nothing but those
 /// arguments, and waits a few seconds for it. True: it said it succeeded.
 pub fn loadModule() bool {
     const paths = [_][*:0]const u8{ "/usr/sbin/modprobe", "/sbin/modprobe", "/usr/bin/modprobe", "/bin/modprobe" };
     const path = for (paths) |p| {
         if (sys.exists(std.mem.span(p))) break p;
     } else return false;
-    const argv = [_:null]?[*:0]const u8{ path, "v4l2loopback", "exclusive_caps=1", "card_label=dkconsole" };
+    const argv = [_:null]?[*:0]const u8{ path, module_args[0], module_args[1], module_args[2], module_args[3] };
     const envp = [_:null]?[*:0]const u8{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"};
     // libc's fork, as elsewhere: see sys.readInChild.
     const forked = std.c.fork();
@@ -112,6 +130,14 @@ pub fn loadModule() bool {
     return false;
 }
 
+fn setFormat(fd: i32, w: u32, height: u32) Error!void {
+    var format: Format = .{ .type = output, .fmt = .{ .raw = @splat(0) } };
+    format.fmt.pix = .{ .width = w, .height = height, .pixelformat = yuyv, .field = field_none, .bytesperline = w * 2, .sizeimage = w * 2 * height, .colorspace = colorspace_srgb, .priv = 0, .flags = 0, .ycbcr_enc = 0, .quantization = 0, .xfer_func = 0 };
+    if (sys.ioctl(fd, VIDIOC_S_FMT, &format) != 0) return if (sys.errno() == 16) error.Busy else error.Failed; // EBUSY
+    const got = format.fmt.pix;
+    if (got.width != w or got.height != height or got.pixelformat != yuyv) return error.Busy;
+}
+
 pub const Camera = struct {
     fd: i32 = -1,
     width: u32 = 0,
@@ -129,15 +155,22 @@ pub const Camera = struct {
     pub fn start(self: *Camera, allocator: std.mem.Allocator, device: []const u8, width: u32, height: u32) Error!void {
         std.debug.assert(!self.active());
         const w = width & ~@as(u32, 1);
-        if (w == 0 or height == 0) return error.Failed;
-        const fd = try openDevice(device);
+        // The format sizes are 32 bits: nothing near them is a screen.
+        if (w == 0 or height == 0 or w > 16384 or height > 16384) return error.Failed;
+        // With no device named, one that a reader holds at another size is passed over for the next.
+        var from: u32 = 0;
+        var passed_over = false;
+        const fd = while (true) {
+            // Having passed one over, "no device" is really "all in use".
+            const opened = openDevice(device, from) catch |e| return if (passed_over and e == error.NoDevice) error.Busy else e;
+            if (setFormat(opened.fd, w, height)) break opened.fd else |e| {
+                _ = sys.close(opened.fd);
+                if (device.len > 0 or e != error.Busy) return e;
+                passed_over = true;
+                from = opened.number + 1;
+            }
+        };
         errdefer _ = sys.close(fd);
-
-        var format: Format = .{ .type = output, .fmt = .{ .raw = @splat(0) } };
-        format.fmt.pix = .{ .width = w, .height = height, .pixelformat = yuyv, .field = field_none, .bytesperline = w * 2, .sizeimage = w * 2 * height, .colorspace = colorspace_srgb, .priv = 0, .flags = 0, .ycbcr_enc = 0, .quantization = 0, .xfer_func = 0 };
-        if (sys.ioctl(fd, VIDIOC_S_FMT, &format) != 0) return if (sys.errno() == 16) error.Busy else error.Failed; // EBUSY
-        const got = format.fmt.pix;
-        if (got.width != w or got.height != height or got.pixelformat != yuyv) return error.Busy;
 
         const picture = allocator.alignedAlloc(u8, .fromByteUnits(4096), @as(usize, w) * height * 4) catch return error.Failed;
         errdefer allocator.free(picture);
@@ -206,6 +239,10 @@ test "black, white and the primaries come out in range" {
         convert(&out, &(pixel ++ pixel));
         try std.testing.expectEqualSlices(u8, &.{ c.y, c.u, c.y, c.v }, &out);
     }
+}
+
+test "modprobe's arguments hold no space, which the kernel would split them at" {
+    for (module_args) |a| try std.testing.expect(std.mem.indexOfScalar(u8, std.mem.span(a), ' ') == null);
 }
 
 test "the structures are the kernel's size, and a file that is no camera is left alone" {

@@ -72,7 +72,7 @@ pub const table = [_]Info{
     .{ .name = "record-dir", .group = "Capture", .help = "Directory for the video that Shift+F4 records with ffmpeg. Empty: your ~/Videos or home. It must exist. f: browse." },
     .{ .name = "record-max-minutes", .group = "Capture", .help = "A recording stops by itself after this many minutes. 0: never (it then runs until you stop it or the disk is full)." },
     .{ .name = "webcam-device", .group = "Capture", .help = "The v4l2loopback device the webcam writes to, such as /dev/video2. Empty: the first one." },
-    .{ .name = "webcam-load-module", .group = "Capture", .help = "When the webcam finds no v4l2loopback module loaded, run modprobe for it (exclusive_caps=1 card_label=dkconsole). Only the system file can set this: it loads a kernel module." },
+    .{ .name = "webcam-load-module", .group = "Capture", .help = "When the webcam finds no v4l2loopback module loaded, run modprobe for it (4 devices, exclusive_caps=1). Only the system file can set this: it loads a kernel module." },
     .{ .name = "webcam-autostart", .group = "Capture", .help = "Start the webcam at login. Others who may open the device then see your screen." },
     .{ .name = "record-audio", .group = "Capture", .help = "Record a microphone with the video: default, or a source's name. Empty: no sound." },
     .{ .name = "key-repeat-delay", .group = "Input", .help = "Milliseconds before a held key repeats; 0 keeps the keyboard's own." },

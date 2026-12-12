@@ -3265,6 +3265,8 @@ pub const Console = struct {
     }
 
     fn startWebcam(self: *Console) void {
+        // A test reads the real user's settings, webcam-autostart among them: it must not open their camera.
+        if (builtin.is_test) return;
         // The picture is the first screen's.
         if (self.link >= 0) return self.say("webcam: use the first screen");
         // Only inside a login, as a recording is.
@@ -3285,11 +3287,11 @@ pub const Console = struct {
             log.warn("webcam: not started: {s}", .{@errorName(e)});
             return self.say(switch (e) {
                 error.NoModule => "webcam: v4l2loopback is not loaded; install it, then modprobe v4l2loopback exclusive_caps=1",
-                error.NoDevice => "webcam: v4l2loopback is loaded but has no device; modprobe it with devices=1",
+                error.NoDevice => "webcam: v4l2loopback is loaded but has no device; modprobe it with devices=4",
                 error.Missing => "webcam: webcam-device does not exist",
                 error.NotLoopback => "webcam: webcam-device is not a v4l2loopback device",
                 error.Denied => "webcam: no permission to open the loopback device",
-                error.Busy => "webcam in use at another size: close its reader",
+                error.Busy => "webcam: every loopback device is in use (another tty's webcam, or a reader at another size)",
                 error.Failed => "webcam: could not be started (see the log)",
             });
         };

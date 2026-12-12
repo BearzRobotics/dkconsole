@@ -262,13 +262,17 @@ boot:
 
 ```
 echo v4l2loopback | sudo tee /etc/modules-load.d/v4l2loopback.conf
-echo 'options v4l2loopback exclusive_caps=1 card_label=dkconsole' | sudo tee /etc/modprobe.d/v4l2loopback.conf
+echo 'options v4l2loopback devices=4 exclusive_caps=1,1,1,1 card_label=dkconsole-1,dkconsole-2,dkconsole-3,dkconsole-4' | sudo tee /etc/modprobe.d/v4l2loopback.conf
 ```
+
+Each console (`dktty8`, `dktty9`, ...) takes the first loopback device no other console has open, so with
+several devices each tty shows up in OBS as its own camera. One device is enough for one tty at a time; the
+second console to ask says every device is in use. Name a device with `webcam-device` to pin a tty to it.
 
 - With `exclusive_caps=1` the device is a camera only while dkconsole holds it open: start the webcam, then
   restart OBS or add the source again.
 - `webcam-autostart` starts it at login. `webcam-load-module` (administrator's only, off by default) makes the
-  console run `modprobe v4l2loopback exclusive_caps=1 card_label=dkconsole` itself when the module is not
+  console run `modprobe v4l2loopback devices=4 ...` (the options above) itself when the module is not
   loaded. A failed start is logged.
 
 ## Background picture

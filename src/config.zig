@@ -560,6 +560,8 @@ test "check explains refusals" {
     try testing.expect(check(find("issue-file").?, "issue") != null);
     try testing.expect(check(find("display").?, "HDMI-A-1") == null);
     try testing.expect(check(find("display").?, "HDMI A") != null);
+    try testing.expect(check(find("record-max-minutes").?, "0") == null); // no limit
+    try testing.expect(check(find("record-max-minutes").?, "-1") != null);
     try testing.expect(check(find("login-program").?, "/bin/login") == null);
     try testing.expect(check(find("login-program").?, "login") != null);
     try testing.expect(check(find("fallback").?, "/sbin/agetty --noclear tty%N linux") == null);
