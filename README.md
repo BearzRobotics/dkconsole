@@ -40,6 +40,10 @@ starts it now and at every boot), or `systemctl mask autovt@tty<N>` for a VT it 
 unit written to `/run/systemd/system` is gone at the next boot and cannot be enabled: use
 `/etc/systemd/system` (or the package's `/usr/lib/systemd/system`).
 
+On an SELinux system, a binary copied into place by hand gets a generic label, the service no longer runs as
+`getty_t`, and login cannot start a shell (the log shows an AVC denial for `transition`). Run
+`restorecon /usr/bin/dkconsole` after installing it by hand.
+
 Never run `dkttyN` and `ttyN` (or `getty@ttyN`) on the same VT. The dinit files come from
 `data/dinit.d/dktty.in` and the systemd units from `data/systemd/dktty.service.in`. Keep an independent rescue getty on another VT.
 
