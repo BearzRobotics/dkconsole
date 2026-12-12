@@ -4,7 +4,7 @@
 # which VTs get dkconsole. To use it on tty@VT@:
 #
 #   systemctl disable getty@tty@VT@.service
-#   systemctl enable dktty@VT@.service
+#   systemctl enable --now dktty@VT@.service
 #
 # Conflicts= stops getty@tty@VT@ when this starts. logind still starts getty (autovt@) on a VT you
 # switch to that nothing runs on; enable dktty<N> for every VT you want dkconsole on, or mask

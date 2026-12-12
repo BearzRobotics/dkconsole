@@ -31,8 +31,14 @@ agetty on the rest:
 ```
 dinitctl stop tty5; dinitctl start dktty5       # dinit: dkconsole instead of agetty on VT 5
 dinitctl enable dktty5                          # ...and at every boot (disable tty5 first)
-systemctl disable getty@tty1; systemctl enable dktty1    # systemd
+systemctl disable getty@tty1; systemctl enable --now dktty1    # systemd; --now starts it at once
 ```
+
+Under systemd, only tty1 has a getty by default. On any other VT logind starts one (`autovt@ttyN`) when you
+switch to a VT nothing runs on. So enable `dktty<N>` for every VT you want dkconsole on (`enable --now`
+starts it now and at every boot), or `systemctl mask autovt@tty<N>` for a VT it should leave alone. A
+unit written to `/run/systemd/system` is gone at the next boot and cannot be enabled: use
+`/etc/systemd/system` (or the package's `/usr/lib/systemd/system`).
 
 Never run `dkttyN` and `ttyN` (or `getty@ttyN`) on the same VT. The dinit files come from
 `data/dinit.d/dktty.in` and the systemd units from `data/systemd/dktty.service.in`. Keep an independent rescue getty on another VT.
