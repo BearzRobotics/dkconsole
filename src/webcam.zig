@@ -27,39 +27,57 @@ const colorspace_srgb = 8;
 const yuyv = std.mem.readInt(u32, "YUYV", .little);
 
 pub const Error = error{
-    /// No v4l2loopback device, or the one named is not there or not one.
+    /// The v4l2loopback module is not loaded: not installed, or not modprobed.
+    NoModule,
+    /// The module is loaded but has made no device.
     NoDevice,
+    /// The device named is not there.
+    Missing,
+    /// The device named is not a v4l2loopback one; a real camera is never written to.
+    NotLoopback,
+    /// The device may not be opened by this process.
+    Denied,
     /// A reader holds the device at another size.
     Busy,
     Failed,
 };
 
-/// Opens `path` if it is a loopback device; -1 otherwise. A real camera is never written to.
-fn openLoopback(path: [*:0]const u8) i32 {
+/// Opens `path` if it is a loopback device.
+fn openLoopback(path: [*:0]const u8) Error!i32 {
     const fd = sys.open(path, sys.O_RDWR | sys.O_NONBLOCK | sys.O_CLOEXEC);
-    if (fd < 0) return -1;
+    if (fd < 0) return switch (sys.errno()) {
+        sys.EACCES, 1 => error.Denied, // EPERM
+        2, 19 => error.Missing, // ENOENT, ENODEV
+        16 => error.Busy,
+        else => error.Failed,
+    };
     var cap: Capability = undefined;
     if (sys.ioctl(fd, VIDIOC_QUERYCAP, &cap) != 0 or !std.mem.eql(u8, std.mem.sliceTo(&cap.driver, 0), "v4l2 loopback")) {
         _ = sys.close(fd);
-        return -1;
+        return error.NotLoopback;
     }
     return fd;
 }
 
 /// The device named, or with no name the loopback with the lowest number.
-fn openDevice(name: []const u8) i32 {
+fn openDevice(name: []const u8) Error!i32 {
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     if (name.len > 0) {
-        const z = sys.pathZ(&buf, name) orelse return -1;
+        const z = sys.pathZ(&buf, name) orelse return error.Failed;
         return openLoopback(z.ptr);
     }
+    var denied = false;
     var n: u32 = 0;
     while (n < 64) : (n += 1) {
-        const path = std.fmt.bufPrintSentinel(&buf, "/dev/video{d}", .{n}, 0) catch return -1;
-        const fd = openLoopback(path.ptr);
-        if (fd >= 0) return fd;
+        const path = std.fmt.bufPrintSentinel(&buf, "/dev/video{d}", .{n}, 0) catch return error.Failed;
+        if (openLoopback(path.ptr)) |fd| return fd else |e| switch (e) {
+            error.Denied => denied = true,
+            else => {},
+        }
     }
-    return -1;
+    // Nothing usable: say why, from the likeliest cause back.
+    if (!sys.exists("/sys/module/v4l2loopback")) return error.NoModule;
+    return if (denied) error.Denied else error.NoDevice;
 }
 
 pub const Camera = struct {
@@ -80,8 +98,7 @@ pub const Camera = struct {
         std.debug.assert(!self.active());
         const w = width & ~@as(u32, 1);
         if (w == 0 or height == 0) return error.Failed;
-        const fd = openDevice(device);
-        if (fd < 0) return error.NoDevice;
+        const fd = try openDevice(device);
         errdefer _ = sys.close(fd);
 
         var format: Format = .{ .type = output, .fmt = .{ .raw = @splat(0) } };
@@ -163,5 +180,5 @@ test "the structures are the kernel's size, and a file that is no camera is left
     try std.testing.expectEqual(@as(usize, 104), @sizeOf(Capability));
     try std.testing.expectEqual(@as(usize, 208), @sizeOf(Format));
     var camera: Camera = .{};
-    try std.testing.expectError(error.NoDevice, camera.start(std.testing.allocator, "/dev/null", 64, 48));
+    try std.testing.expectError(error.NotLoopback, camera.start(std.testing.allocator, "/dev/null", 64, 48));
 }

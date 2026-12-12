@@ -396,7 +396,8 @@ a user's own settings
 every setting with its default and a longer description
 .SH WEBCAM
 .B bind\-webcam
-(shift+f5) turns the console into a webcam for OBS, a browser or ffmpeg, through the v4l2loopback module:
+(shift+f5) turns the console into a webcam for OBS, a browser or ffmpeg, through the v4l2loopback module. That module is not part of the Linux kernel: install it for the running kernel (a package, or dkms), then
+.br
 .B modprobe v4l2loopback exclusive_caps=1 card_label=dkconsole
 makes the device.
 .B webcam\-device

@@ -3027,7 +3027,7 @@ pub const Console = struct {
         // With nobody logged in the picture would be root's and anyone at the keyboard could make it:
         // only where the administrator said to put them.
         if (self.session_uid == null and (self.settings.screenshot_dir.len == 0 or self.settings.screenshot_dir[0] == '~')) {
-            log.info("screenshot: not taken, nobody is logged in and screenshot-dir is not set", .{});
+            self.say("screenshot: log in first, or set screenshot-dir");
             return;
         }
         self.last_shot_at = now;
@@ -3046,11 +3046,11 @@ pub const Console = struct {
                 }
             }
         };
-        const dir = saveDir(&dir_buf, self.settings.screenshot_dir, home, "Pictures") orelse return;
+        const dir = saveDir(&dir_buf, self.settings.screenshot_dir, home, "Pictures") orelse return self.say("screenshot: the directory path is too long");
         // A user's session with no home to be found: writing as root where their settings say is no answer.
         if (home == null and self.session_uid != null) {
             log.warn("screenshot: user {d} has no passwd entry; none taken", .{self.session_uid.?});
-            return;
+            return self.say("screenshot: no passwd entry or home directory for your user");
         }
         const as_user: ?sys.FsUser = if (home != null) sys.enterFsUser(self.session_uid.?, gid) else null;
         defer if (as_user) |s| sys.leaveFsUser(s);
@@ -3062,7 +3062,7 @@ pub const Console = struct {
         const w = self.out.width();
         const h = self.out.height();
         if (w == 0 or h == 0) return;
-        const bytes = a.alignedAlloc(u8, .fromByteUnits(4096), @as(usize, w) * h * 4) catch return;
+        const bytes = a.alignedAlloc(u8, .fromByteUnits(4096), @as(usize, w) * h * 4) catch return self.say("screenshot: out of memory");
         defer a.free(bytes);
         const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = w * 4, .size = bytes.len, .width = w, .height = h, .pixels = bytes };
         self.state.update(a, &self.term) catch return;
@@ -3078,7 +3078,7 @@ pub const Console = struct {
         };
         const png = png_mod.encodeRgb(a, w, h, rgb) catch |e| {
             log.warn("screenshot: cannot encode ({s})", .{@errorName(e)});
-            return;
+            return self.say("screenshot: could not encode the picture");
         };
         defer a.free(png);
 
@@ -3102,7 +3102,7 @@ pub const Console = struct {
                 error.Exists => continue,
                 else => {
                     log.warn("screenshot: cannot write in {s} ({s})", .{ dir, @errorName(e) });
-                    return;
+                    return self.say(if (e == error.AccessDenied) "screenshot: no permission to write in the screenshot directory" else "screenshot: could not write the file (does the directory exist? is the disk full?)");
                 },
             }
         }
@@ -3141,7 +3141,7 @@ pub const Console = struct {
             // Looked at with the user's rights, as ffmpeg will write.
             const saved = sys.enterFsUser(uid, gid);
             defer sys.leaveFsUser(saved);
-            const dir = saveDir(&dir_buf, self.settings.record_dir, home, "Videos") orelse return;
+            const dir = saveDir(&dir_buf, self.settings.record_dir, home, "Videos") orelse return self.say("cannot record: the directory path is too long");
             break :path self.freeVideoName(&path_buf, dir) orelse return self.say("cannot record: no free file name");
         };
 
@@ -3153,7 +3153,7 @@ pub const Console = struct {
 
         const audio = record.audioFor(self.settings.record_audio, uid);
         self.recorder.start(self.allocator, .{ .ffmpeg = ffmpeg, .out = path, .width = w, .height = h, .uid = uid, .gid = gid, .audio = audio, .audio_group = if (audio != null) record.audioGroup(pw.name, gid) else null }) catch
-            return self.say("cannot start ffmpeg");
+            return self.say("cannot start ffmpeg (out of memory, or no more processes)");
         log.info("recording to {s}", .{path});
         self.record_began = nowMs();
         self.record_frame_at = 0;
@@ -3187,7 +3187,9 @@ pub const Console = struct {
 
     /// ffmpeg went by itself: no room, no such directory, or killed.
     fn recordingFailed(self: *Console) void {
-        self.stopRecording("recording failed (see the log)");
+        var said: [400]u8 = undefined;
+        const text = self.recorder.said(&said);
+        self.stopRecording(record.reason(text) orelse "recording failed (see the log)");
     }
 
     /// Sends the next frame when one is due. Nothing is recorded while another VT is shown or the
@@ -3236,9 +3238,13 @@ pub const Console = struct {
         if (!self.session_known) return self.say("log in to use the webcam");
         if (self.out.width() == 0 or self.out.height() == 0) return;
         self.camera.start(self.allocator, self.settings.webcam_device, self.out.width(), self.out.height()) catch |e| return self.say(switch (e) {
-            error.NoDevice => "no webcam device: modprobe v4l2loopback",
+            error.NoModule => "webcam: v4l2loopback is not loaded; install it, then modprobe v4l2loopback exclusive_caps=1",
+            error.NoDevice => "webcam: v4l2loopback is loaded but has no device; modprobe it with devices=1",
+            error.Missing => "webcam: webcam-device does not exist",
+            error.NotLoopback => "webcam: webcam-device is not a v4l2loopback device",
+            error.Denied => "webcam: no permission to open the loopback device",
             error.Busy => "webcam in use at another size: close its reader",
-            error.Failed => "the webcam could not be started",
+            error.Failed => "webcam: could not be started (see the log)",
         });
         self.camera_frame_at = 0;
         self.camera_changed = true;

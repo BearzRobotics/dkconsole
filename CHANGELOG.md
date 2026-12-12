@@ -1,8 +1,16 @@
 # Changelog
 
+## 0.7.0-rc4
+
+- The webcam, screenshot and recording keys now say on screen why they did nothing: v4l2loopback not
+  loaded, no device, the wrong or an unreadable device; no permission or no room for a screenshot; a
+  full disk, a missing directory or a sound server that is not running for a recording. Before, most
+  of these were in the log only.
+
 ## 0.7.0-rc3
 
-- Shift+F5 turns the console into a webcam (needs v4l2loopback), so OBS and the like can record or
+- Shift+F5 turns the console into a webcam (needs the out-of-tree v4l2loopback module, installed and
+  loaded with `exclusive_caps=1`), so OBS and the like can record or
   stream it; it goes on while another tty is shown. `CAM` in the status bar says it is on.
 - A console that is not allowed to open any keyboard (a security policy, as a rule) hands its tty to
   the plain getty, instead of showing a cursor that takes no keys.

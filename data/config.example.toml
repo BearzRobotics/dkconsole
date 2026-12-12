@@ -193,8 +193,10 @@ bind-help = "shift+f1, ctrl+alt+h"
 bind-blank = "shift+f2"
 bind-screenshot = "printscreen, shift+f3"
 bind-record = "shift+f4"
-# The screen as a webcam, for OBS or a browser, on and off. It needs the v4l2loopback module
-# (modprobe v4l2loopback exclusive_caps=1 card_label=dkconsole), goes on while another tty is shown,
+# The screen as a webcam, for OBS or a browser, on and off. It needs the v4l2loopback kernel module,
+# which is not part of the Linux kernel: install it (a package, or dkms) for the running kernel, then
+# load it: modprobe v4l2loopback exclusive_caps=1 card_label=dkconsole
+# (exclusive_caps=1 is what makes OBS list it). It goes on while another tty is shown,
 # and stops at logout. Whoever may open the device sees what is on the screen.
 bind-webcam = "shift+f5"
 # The device, such as /dev/video2; empty: the first loopback there is.

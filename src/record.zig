@@ -190,6 +190,13 @@ pub const Recorder = struct {
         return true;
     }
 
+    /// What ffmpeg has said so far, for finding out why it went.
+    pub fn said(self: *const Recorder, buf: []u8) []u8 {
+        if (self.messages < 0) return buf[0..0];
+        const n = linux.pread(self.messages, buf.ptr, buf.len, 0);
+        return buf[0..if (linux.errno(n) == .SUCCESS) n else 0];
+    }
+
     /// Ends ffmpeg's input, which makes it finish the file. Returns the process, to be reaped
     /// with `reap` once it has exited.
     pub fn stop(self: *Recorder, allocator: std.mem.Allocator) Ending {
@@ -200,6 +207,22 @@ pub const Recorder = struct {
         return ending;
     }
 };
+
+/// A short reason for a recording that ended, from what ffmpeg said; null when it is not recognised.
+pub fn reason(said: []const u8) ?[]const u8 {
+    const table = [_]struct { find: []const u8, why: []const u8 }{
+        .{ .find = "No space left", .why = "recording failed: the disk is full" },
+        .{ .find = "Disk quota", .why = "recording failed: over the disk quota" },
+        .{ .find = "Permission denied", .why = "recording failed: no permission to write there (or to the sound device)" },
+        .{ .find = "No such file or directory", .why = "recording failed: the video directory does not exist" },
+        .{ .find = "Read-only file system", .why = "recording failed: the video directory is read-only" },
+        .{ .find = "Connection refused", .why = "recording failed: the sound server is not running (see record-audio)" },
+        .{ .find = "Device or resource busy", .why = "recording failed: the sound device is busy" },
+        .{ .find = "Unknown input format", .why = "recording failed: ffmpeg has no support for the sound system (see record-audio)" },
+    };
+    for (table) |t| if (std.mem.indexOf(u8, said, t.find) != null) return t.why;
+    return null;
+}
 
 /// An ffmpeg that is finishing its file.
 pub const Ending = struct {
@@ -326,4 +349,9 @@ test "as root, ffmpeg runs as the user and the video is theirs" {
     try testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.statx(linux.AT.FDCWD, out.ptr, 0, .{ .UID = true, .GID = true }, &st)));
     try testing.expectEqual(@as(u32, nobody), st.uid);
     try testing.expectEqual(@as(u32, nobody), st.gid);
+}
+
+test "what ffmpeg said becomes a reason a person can act on" {
+    try testing.expect(std.mem.indexOf(u8, reason("av_interleaved_write_frame(): No space left on device").?, "disk is full") != null);
+    try testing.expect(reason("something odd") == null);
 }
