@@ -114,7 +114,7 @@ Root is a user like any other: `dkconsole config tui --user`, run as root, edits
 
 A font the user names is read with the user's own file rights, as the settings file is, and a
 screenshot is saved with their rights. What runs a program or uses the console's own rights
-(`login-program`, `issue-file`, `fallback`, `term`, `image-memory`, `image-max-megapixels`, `log-level`) stays with the
+(`login-program`, `issue-file`, `fallback`, `term`, `image-memory`, `image-max-megapixels`, `image-shared-memory`, `log-level`) stays with the
 administrator, who can also take more away with `locked = "status-bar, ..."`. In the settings menu a
 user sees every setting, the administrator's greyed out, and `S` runs the menu again under sudo for the
 system's. `dkconsole config set --user KEY VALUE` does the same from the command line.
@@ -220,6 +220,12 @@ above the text, scaled to fit, and scroll with it. Only the first frame of an an
 A picture is decoded by a helper that has no rights and no open files, is limited to `image-max-megapixels` (default 50: an 8K
 screen is 33), 5 seconds of CPU and a bounded amount of memory; after a slow one the next pictures are refused for
 a while, so a program cannot keep the console busy with them.
+A picture may also come through POSIX shared memory (kitty graphics `t=s`), which is much cheaper
+than base64 for moving images; this is how dkde-run shows a graphical program in a console. The console
+opens the segment with the logged-in user's file rights and removes its name once read (so a program can
+remove any segment its own user can open); `image-shared-memory = false` turns it off, and files (`t=f`, `t=t`)
+are never taken. A program that set focus reporting (mode 1004) gets `ESC [ I` and `ESC [ O` when the keyboard
+comes and goes, a VT switch included.
 
 ## Recording
 

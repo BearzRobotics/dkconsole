@@ -120,6 +120,8 @@ pub const keys = [_]Key{
     .{ .name = "locked", .kind = .list, .default = "" },
     .{ .name = "image-memory", .kind = .int, .default = "256", .min = 0, .max = 4096 },
     .{ .name = "image-max-megapixels", .kind = .int, .default = "50", .min = 1, .max = 1000 },
+    // Pictures sent by shared memory (kitty graphics t=s), as the graphical programs of dkde-run do.
+    .{ .name = "image-shared-memory", .kind = .boolean, .default = "true" },
 };
 
 pub fn find(name: []const u8) ?*const Key {
@@ -230,7 +232,7 @@ pub const Layers = struct {
 
 /// What a user may set in their own file: how the console looks and feels, and their own keys.
 /// Nothing is done with more than the user's rights: their commands run as them, and their files
-/// are read as them. Not login-program, fallback, issue-file, term or image-memory.
+/// are read as them. Not login-program, fallback, issue-file, term, image-memory or image-shared-memory.
 pub const user_keys = [_][]const u8{
     "status-bar",    "status-left",        "status-right",      "clock-24h",
     "clock-seconds", "date-format",        "status-foreground", "status-background",
@@ -397,6 +399,7 @@ pub const Settings = struct {
     fallback: []const u8,
     image_memory_mb: u32,
     image_max_megapixels: u32,
+    image_shared_memory: bool,
     screenshot_dir: []const u8,
     record_dir: []const u8,
     record_max_minutes: u32,
@@ -478,6 +481,7 @@ pub const Settings = struct {
             .fallback = L.get(layers, vt, "fallback"),
             .image_memory_mb = L.int(layers, vt, "image-memory"),
             .image_max_megapixels = L.int(layers, vt, "image-max-megapixels"),
+            .image_shared_memory = ini.parseBool(L.get(layers, vt, "image-shared-memory")) orelse true,
             .screenshot_dir = L.get(layers, vt, "screenshot-dir"),
             .record_dir = L.get(layers, vt, "record-dir"),
             .record_max_minutes = L.int(layers, vt, "record-max-minutes"),
@@ -667,7 +671,7 @@ test "a user's file overrides the system's for the settings a user may set, unle
     try testing.expect(check(find("locked").?, "not-a-setting") != null);
     // Everything a user may set is a real setting, and nothing dangerous is on the list.
     for (user_keys) |k| try testing.expect(find(k) != null);
-    for ([_][]const u8{ "login-program", "issue-file", "term", "colorterm", "fallback", "locked", "image-memory", "image-max-megapixels", "log-level", "login-preserve-env" }) |k| try testing.expect(!userMay(k));
+    for ([_][]const u8{ "login-program", "issue-file", "term", "colorterm", "fallback", "locked", "image-memory", "image-max-megapixels", "image-shared-memory", "log-level", "login-preserve-env" }) |k| try testing.expect(!userMay(k));
 }
 
 test "layout and date settings" {

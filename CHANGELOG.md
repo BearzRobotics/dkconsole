@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.0-rc5
+
+- Pictures by shared memory (kitty graphics `t=s`) are taken, as well as direct ones. The segment is
+  opened with the logged-in user's file rights and removed by the console once read. Files (`t=f`,
+  `t=t`) stay refused.
+- A program that set mode 1004 is told with `ESC [ I` and `ESC [ O` when the keyboard comes to the
+  console and leaves it, a switch to another VT included. Nothing is sent when the mode is turned on.
+- New setting `image-shared-memory` (default true, administrator's only) turns the shared-memory
+  pictures off.
+
 ## 0.7.0-rc4
 
 - The webcam, screenshot and recording keys now say on screen why they did nothing: v4l2loopback not

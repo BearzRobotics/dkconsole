@@ -306,6 +306,7 @@ pub const Console = struct {
     /// Whose settings `user_doc` holds; a reload keeps them when the file cannot be read or parsed.
     user_doc_uid: ?u32 = null,
     session_uid: ?u32 = null,
+    session_gid: u32 = 65534,
     recorder: record.Recorder = .{},
     camera: webcam.Camera = .{},
     camera_frame_at: i64 = 0,
@@ -825,6 +826,7 @@ pub const Console = struct {
         ) orelse return;
         self.session_known = true;
         self.session_uid = uid;
+        self.session_gid = if (std.c.getpwuid(uid)) |pw| pw.gid else 65534;
         log.info("session of user {d} began; reading their settings", .{uid});
         self.reloadConfig(dirty);
         if (self.settings.webcam_autostart and self.link < 0 and !self.camera.active()) self.startWebcam();
@@ -1309,6 +1311,7 @@ pub const Console = struct {
     /// acknowledgement is sent no matter what, or the user cannot leave.
     fn release(self: *Console) void {
         log.debug("release: another VT is being shown", .{});
+        if (self.focused) self.reportFocus(false);
         self.takeBackAll();
         self.lent = false;
         if (self.dev) |*d| {
@@ -1321,6 +1324,7 @@ pub const Console = struct {
     fn onAcquire(self: *Console) void {
         self.vtdev.ackAcquire();
         self.acquire();
+        if (self.focused) self.reportFocus(true);
     }
 
     // ---- a screen for each monitor ------------------------------------------------
@@ -1492,7 +1496,15 @@ pub const Console = struct {
         }
     }
 
+    /// Mode 1004: `ESC [ I` or `ESC [ O` for a program that asked to know. Not sent when the mode is
+    /// turned on (xterm does not either); a program that wants the state at the start asks the console.
+    fn reportFocus(self: *Console, on: bool) void {
+        if (self.login_running and self.term.modes.get(.focus_event)) self.send(&.{if (on) "\x1b[I" else "\x1b[O"});
+    }
+
     fn setFocused(self: *Console, on: bool, entered: i8) void {
+        // Mode 1004: the program is told when the keyboard comes and goes.
+        if (on != self.focused) self.reportFocus(on);
         self.focused = on;
         self.push = 0;
         if (!on) self.pointer_visible = false;
@@ -1727,6 +1739,7 @@ pub const Console = struct {
             .max_scrollback_bytes = scrollbackBytes(self.settings.scrollback_lines),
             .max_scrollback_lines = self.settings.scrollback_lines,
             .kitty_image_storage_limit = self.imageLimit(),
+            .kitty_image_loading_limits = self.imageMediums(),
             .default_cursor_style = self.cursorStyle(),
             .colors = colors,
         });
@@ -1740,6 +1753,12 @@ pub const Console = struct {
     /// limit: with a line limit of zero a page would still be kept.
     fn scrollbackBytes(lines: u32) ?usize {
         return if (lines == 0) 0 else null;
+    }
+
+    /// Direct pictures, and by shared memory (t=s) unless `image-shared-memory` is off. Files (t=f,
+    /// t=t) stay refused. The name is opened as the logged-in user, see feedPty.
+    fn imageMediums(self: *const Console) @FieldType(vt.Terminal.Options, "kitty_image_loading_limits") {
+        return .{ .file = false, .temporary_file = .disabled, .shared_memory = self.settings.image_shared_memory };
     }
 
     fn imageLimit(self: *const Console) usize {
@@ -1759,6 +1778,7 @@ pub const Console = struct {
         self.term.setScrollbackMaxBytes(scrollbackBytes(self.settings.scrollback_lines));
         self.term.setScrollbackMaxLines(self.settings.scrollback_lines);
         self.term.setKittyGraphicsSizeLimit(self.allocator, self.imageLimit());
+        self.term.setKittyGraphicsLoadingLimits(self.imageMediums());
         imgdecode.max_pixels = @as(usize, self.settings.image_max_megapixels) * 1_000_000;
         // A shape the running program chose stays until it asks for the default.
         self.term.setDefaultCursorStyle(self.cursorStyle());
@@ -2299,6 +2319,15 @@ pub const Console = struct {
         dirty.* = true;
     }
 
+    /// Output of the program on the terminal. A picture sent by shared memory is opened by the
+    /// terminal, which runs as root: with the file rights of the logged-in user (nobody at the prompt),
+    /// a program cannot show a segment it could not read itself.
+    fn feedPty(self: *Console, data: []const u8) void {
+        const as = sys.enterFsUser(self.session_uid orelse 65534, if (self.session_uid != null) self.session_gid else 65534);
+        defer sys.leaveFsUser(as);
+        self.stream.nextSlice(data);
+    }
+
     fn readPty(self: *Console, dirty: *bool) void {
         if (!self.login_running) return;
         var buf: [16384]u8 = undefined;
@@ -2313,7 +2342,7 @@ pub const Console = struct {
                 return;
             };
             if (n == 0) break;
-            self.stream.nextSlice(buf[0..n]);
+            self.feedPty(buf[0..n]);
             dirty.* = true;
             // Whoever the login is now, look soon: at the prompt it is root's, after a login the user's.
             if (!self.session_known and self.session_check_at == null) self.session_check_at = nowMs() + session_check_ms;
@@ -4076,6 +4105,46 @@ fn useShiftCtrlKeymap(c: *Console) !void {
     c.decoder = kbd.Decoder.init(&c.keymap);
 }
 
+test "kitty graphics: a picture in shared memory (t=s) is drawn and its segment is removed by the terminal; a file (t=f) is refused" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 640, 400);
+    try c.buildLayout();
+    c.resizeTerminal();
+    const name = "/dkconsole-test-shm";
+    const fd = std.c.shm_open(name, @bitCast(std.c.O{ .ACCMODE = .RDWR, .CREAT = true, .EXCL = true }), 0o600);
+    try std.testing.expect(fd >= 0);
+    _ = std.c.shm_unlink(name); // in case it is not read below
+    const fd2 = std.c.shm_open(name, @bitCast(std.c.O{ .ACCMODE = .RDWR, .CREAT = true, .EXCL = true }), 0o600);
+    try std.testing.expect(fd2 >= 0);
+    _ = std.c.close(fd);
+    try std.testing.expectEqual(@as(c_int, 0), std.c.ftruncate(fd2, 4096));
+    const map = try std.posix.mmap(null, 4096, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd2, 0);
+    @memcpy(map[0..3], "\xff\x00\x00");
+    std.posix.munmap(map);
+    _ = std.c.close(fd2);
+    c.feedPty("\x1b_Ga=T,t=s,f=24,s=1,v=1,c=2,r=1,q=2;L2RrY29uc29sZS10ZXN0LXNobQ==\x1b\\");
+    try c.state.update(a, &c.term);
+    var it = c.state.imagePlacementIterator();
+    try std.testing.expect(it.next() != null);
+    // The terminal took the name off: it cannot be opened again.
+    try std.testing.expect(std.c.shm_open(name, @bitCast(std.c.O{ .ACCMODE = .RDONLY }), 0) < 0);
+    // A file is not a medium this console takes.
+    c.feedPty("\x1b_Ga=T,t=f,i=9,f=24,s=1,v=1,q=2;L2V0Yy9ob3N0bmFtZQ==\x1b\\");
+    try std.testing.expect(c.term.screens.active.kitty_images.imageById(9) == null);
+    // With image-shared-memory off a segment is not taken either.
+    c.settings.image_shared_memory = false;
+    c.applyTerminalLimits();
+    const fd3 = std.c.shm_open(name, @bitCast(std.c.O{ .ACCMODE = .RDWR, .CREAT = true, .EXCL = true }), 0o600);
+    try std.testing.expect(fd3 >= 0);
+    defer _ = std.c.shm_unlink(name);
+    try std.testing.expectEqual(@as(c_int, 0), std.c.ftruncate(fd3, 4096));
+    _ = std.c.close(fd3);
+    c.feedPty("\x1b_Ga=T,t=s,i=7,f=24,s=1,v=1,q=2;L2RrY29uc29sZS10ZXN0LXNobQ==\x1b\\");
+    try std.testing.expect(c.term.screens.active.kitty_images.imageById(7) == null);
+}
+
 test "kitty graphics: the support query is answered and a placed picture is drawn" {
     const a = std.testing.allocator;
     const c = try testConsole(a);
@@ -5210,6 +5279,31 @@ test "a mouse report names the row that was clicked, wherever the status bar is"
         var want: [32]u8 = undefined;
         try std.testing.expectEqualStrings(try std.fmt.bufPrint(&want, "\x1b[<0;1;{d}M", .{c.rows}), got[0..@intCast(n)]);
     }
+}
+
+test "mode 1004: the program is told when the keyboard comes and goes, and only then" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    var p: [2]c_int = undefined;
+    try std.testing.expect(pipe2(&p, sys.O_NONBLOCK) == 0);
+    defer {
+        _ = sys.close(p[0]);
+        _ = sys.close(p[1]);
+        c.pty = .{ .master = -1, .pid = 0 };
+    }
+    c.pty = .{ .master = p[1], .pid = 0 };
+    c.login_running = true;
+    defer c.login_running = false;
+    var got: [16]u8 = undefined;
+    c.setFocused(false, 0);
+    try std.testing.expect(sys.read(p[0], &got, got.len) < 0); // mode off: nothing
+    c.setFocused(true, 0);
+    c.stream.nextSlice("\x1b[?1004h");
+    c.setFocused(false, 0);
+    c.setFocused(false, 0);
+    c.setFocused(true, 0);
+    const n = sys.read(p[0], &got, got.len);
+    try std.testing.expectEqualStrings("\x1b[O\x1b[I", got[0..@intCast(n)]);
 }
 
 test "a modifier alone stays in the scrollback" {

@@ -185,6 +185,17 @@ limited by
 (default 50), five seconds of CPU and a bounded amount of memory; after a slow one the next pictures are refused for a
 while. The total stored is limited by
 .BR image\-memory .
+A program may also send a picture through POSIX shared memory (transmission
+.BR t=s ,
+which dkde\-run uses to show a graphical program in a console); see
+.B image\-shared\-memory
+in
+.BR dkconsole.toml (5).
+Files (t=f, t=t) are not taken. A program that turned on focus reporting (mode 1004) is sent
+.B ESC [ I
+and
+.B ESC [ O
+when the keyboard comes to the console and leaves it, including a switch to another VT. The state is not sent when the mode is turned on.
 .SH EXIT STATUS
 .B config
 and

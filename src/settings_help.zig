@@ -66,6 +66,7 @@ pub const table = [_]Info{
     .{ .name = "scrollbar", .group = "Terminal", .help = "Strip showing where the screen is in the history: off, auto (while scrolled back) or always." },
     .{ .name = "osc52", .group = "Terminal", .help = "Let programs set the paste buffer. Off: only what you select can be pasted." },
     .{ .name = "image-max-megapixels", .group = "Terminal", .help = "Largest picture (millions of pixels) the terminal will decode; larger ones are refused. 8K is 33; a phone photo 12-50." },
+    .{ .name = "image-shared-memory", .group = "Terminal", .help = "Let programs send pictures by shared memory (kitty graphics t=s). Off: direct data only." },
     .{ .name = "image-memory", .group = "Terminal", .help = "Megabytes of image data (kitty graphics) the terminal stores; 0 turns it off." },
     .{ .name = "screenshot-dir", .group = "Capture", .help = "Directory for the PNG that Print Screen or Shift+F3 saves. Empty: your ~/Pictures or home. It must exist. f: browse." },
     .{ .name = "record-dir", .group = "Capture", .help = "Directory for the video that Shift+F4 records with ffmpeg. Empty: your ~/Videos or home. It must exist. f: browse." },

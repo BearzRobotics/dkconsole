@@ -41,7 +41,7 @@ padding, font\-size, scale, visual\-bell, blank\-timeout, key repeat, mouse, scr
 fallback\-fonts, mode, display, osc52, screenshot\-dir, record\-dir, record\-max\-minutes, record\-audio, background\-image, background\-opacity, bind\-* except bind\-next\-screen, clock\-overlay*, and [commands]). A user's commands run with that user's rights. Files a user
 names (fonts, a background picture) are read with that user's rights. Settings that choose a program run
 or a file read with the console's rights
-(login\-program, issue\-file, term, colorterm, fallback, locked, image\-memory, image\-max\-megapixels, log\-level,
+(login\-program, issue\-file, term, colorterm, fallback, locked, image\-memory, image\-max\-megapixels, image\-shared\-memory, log\-level,
 login\-preserve\-env) are the administrator's. The key
 .B locked
 takes further settings away from users, for example
@@ -266,6 +266,11 @@ The most image data (kitty graphics) the terminal stores, in megabytes; 0 turns 
 (default 50)
 .br
 The largest picture (kitty graphics) the terminal will decode, in millions of pixels; a bigger one is refused ("invalid data") from its header, before anything is allocated. 8K is 33, a phone's photo 12 to 50. While a picture decodes the console waits (a 50\-megapixel PNG takes a second or so), and after a slow one the next pictures are refused for a while. A decoded picture also needs 4 bytes a pixel of image\-memory (50 megapixels: 200). Applies at once.
+.TP
+.B image\-shared\-memory
+(default true)
+.br
+Let a program send its pictures through POSIX shared memory (kitty graphics t=s), which avoids the base64 text and the pipe; this is how dkde\-run shows a graphical program in a console. The console opens the segment with the logged\-in user's file rights (nobody's at the login prompt), copies it, and removes the name, as the protocol requires, so a program can remove any segment its own user can open. Files (t=f, t=t) are never taken. Applies at once; not a user setting.
 .TP
 .B screenshot\-dir
 (default (empty))
