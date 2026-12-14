@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-Documentation audit (no program change):
+- `dkconsole recovery status` exits 1, not 0, when the crash records are there but the caller may not read them
+  (it says to use sudo). A script can now tell "nothing to report" from "could not look".
+
+Documentation audit:
 
 - `dkconsole(1)`: `--screen`, `recovery status [--vt N]`, Shift+F5 (webcam) and Super+Tab, the settings menu's keys,
   the log and crash-record files, `DKCONSOLE_CONFIG`, `DKCONSOLE_DATA_DIR` and `NO_COLOR`, a DIAGNOSTICS section

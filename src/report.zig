@@ -103,7 +103,7 @@ pub fn report(allocator: std.mem.Allocator) u8 {
 
     heading("virtual terminals");
     showFile(allocator, "/sys/class/tty/tty0/active", 1);
-    recoveryStatus(allocator, 0);
+    _ = recoveryStatus(allocator, 0);
 
     heading("console log");
     var n: u32 = 1;
@@ -129,10 +129,12 @@ pub fn report(allocator: std.mem.Allocator) u8 {
 }
 
 /// Print the crash record of one VT, or of every VT that has one when `vt` is 0.
-pub fn recoveryStatus(allocator: std.mem.Allocator, vt: u32) void {
+/// Says what the crash records hold. False when they exist but the caller may not read them (nothing
+/// could be said, so `recovery status` fails), true otherwise, a VT with no record included.
+pub fn recoveryStatus(allocator: std.mem.Allocator, vt: u32) bool {
     if (fallback.denied(allocator, fallback.state_dir)) {
         sys.print(out, "the crash records under {s} can only be read by root: use sudo\n", .{fallback.state_dir});
-        return;
+        return false;
     }
     var shown = false;
     var n: u32 = 1;
@@ -155,6 +157,7 @@ pub fn recoveryStatus(allocator: std.mem.Allocator, vt: u32) void {
         }
     }
     if (!shown) sys.print(out, "no console has started since boot\n", .{});
+    return true;
 }
 
 /// `dkconsole recovery status [--vt N]` and `recovery reset --vt N`.
@@ -176,8 +179,7 @@ pub fn recovery(allocator: std.mem.Allocator, args: []const []const u8) u8 {
         return 2;
     }
     if (std.mem.eql(u8, args[0], "status")) {
-        recoveryStatus(allocator, vt);
-        return 0;
+        return if (recoveryStatus(allocator, vt)) 0 else 1;
     }
     if (std.mem.eql(u8, args[0], "reset") and vt != 0) {
         if (std.c.geteuid() != 0) {

@@ -96,9 +96,9 @@ The fonts that can be used.
 What the console sees (display, connectors and modes, input devices) and its settings, for a bug report. Without root the console's logs and crash records are left out.
 .TP
 .BR "recovery status" " [" \-\-vt " " \fIN\fR ]
-Says why a console fell back to the plain getty, if it did: for each VT with a crash record, the failures in the last 60 seconds and whether the VT is latched (every start goes to the plain getty until reset or reboot). Without
+Says why a console fell back to the plain getty, if it did: for each VT with a crash record, the failures in the last 60 seconds and whether the VT is latched (every start goes to the plain getty until reset or reboot). With
 .B \-\-vt
-all VTs with a record are listed. The records are readable by root only, so run it with sudo. Exit status 0.
+that VT is shown even if it has no record (0 failures); without it, only the VTs that have a record are listed. The records are readable by root only: without root it says so and exits 1, so a script can tell.
 .TP
 .BI "recovery reset \-\-vt " N
 Starts using the console on that VT again after a fallback: it clears the VT's crash record and latch (root only; exit status 1 without root). A console that is running is not disturbed.
