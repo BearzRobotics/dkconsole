@@ -61,7 +61,7 @@ pub const keys = [_]Key{
     .{ .name = "status-background", .kind = .string, .default = "" },
     // `color-scheme`, `cursor-style`, `scrollback-lines` and `osc52` are the
     // terminal settings DKTerm shares; see `Settings.resolve`.
-    .{ .name = "color-scheme", .alias = "colors", .kind = .string, .default = "campbell", .choices = &color_schemes },
+    .{ .name = "color-scheme", .alias = "colors", .kind = .string, .default = termcore.schemes.default_scheme, .choices = &color_schemes },
     // Colours override the scheme's: "#rrggbb", or empty for the scheme's own.
     .{ .name = "foreground", .kind = .string, .default = "" },
     .{ .name = "background", .kind = .string, .default = "" },
@@ -338,7 +338,7 @@ pub fn lookup(layers: Layers, vt: u32, key: *const Key) Value {
 /// checked here, are handed to it as the TOML they stand for.
 fn sharedOptions(color_scheme: []const u8, cursor: []const u8, scrollback: u32, osc52: bool) termcore.options.Options {
     // This console's own defaults, for anything that cannot be passed on.
-    const base: termcore.options.Options = .{ .color_scheme = "campbell", .scrollback_lines = 2000, .osc52 = false };
+    const base: termcore.options.Options = .{ .color_scheme = termcore.schemes.default_scheme, .scrollback_lines = 2000, .osc52 = false };
     var memory: [8192]u8 = undefined;
     var fixed: std.heap.FixedBufferAllocator = .init(&memory);
     var doc = toml.Document.init(fixed.allocator()) catch return base;
@@ -518,7 +518,7 @@ const testing = std.testing;
 test "defaults when there is no file" {
     const s = Settings.resolve(.{}, 1);
     try testing.expectEqual(@as(u32, 2000), s.scrollback_lines);
-    try testing.expectEqualStrings("campbell", s.color_scheme);
+    try testing.expectEqualStrings("linux", s.color_scheme);
     try testing.expect(!s.cursor_blink);
     try testing.expectEqual(@as(u32, 1), s.scale);
 }
@@ -545,7 +545,7 @@ test "invalid values fall back instead of failing" {
     defer etc.deinit();
     const s = Settings.resolve(.{ .etc = &etc }, 1);
     try testing.expectEqual(@as(u32, 1), s.scale);
-    try testing.expectEqualStrings("campbell", s.color_scheme);
+    try testing.expectEqualStrings("linux", s.color_scheme);
     try testing.expect(!s.cursor_blink);
     try testing.expectEqual(@as(u32, 2000), s.scrollback_lines);
 }

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.0-rc7
+
+- New colour scheme `linux`, the Linux kernel console's VGA palette (background `000000`, text `AAAAAA`,
+  red `AA0000`, bright white `FFFFFF`), and it is the **default** `color-scheme`. Campbell's colours read as
+  grey, pink and cream next to the plain console. A config that sets no `color-scheme` changes look on
+  update; `color-scheme = "campbell"` keeps the old one. A name that is not a scheme now gives `linux`.
+  Comes with dkterm 0.4.0.
+- Documentation: the README's status and the license of dkterm were out of date; the settings menu help,
+  `dkconsole.toml(5)` and `config.example.toml` list the new scheme.
+
 ## 0.7.0-rc6
 
 - `record-max-minutes = 0` records without a time limit.

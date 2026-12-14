@@ -37,7 +37,7 @@ pub const table = [_]Info{
     .{ .name = "font", .group = "Fonts", .help = "Font file (PSF or TrueType), or spleen-16/-24/-32/-64. Empty: the built-in font." },
     .{ .name = "fallback-fonts", .group = "Fonts", .help = "Font files for characters the main font lacks, separated by commas." },
     .{ .name = "font-size", .group = "Fonts", .help = "Cell height in pixels: built-in 16/24/32/64, TrueType any. A PSF font has its own fixed size and ignores this. 0: from the screen, at least 24 where 80x24 fits." },
-    .{ .name = "color-scheme", .group = "Colors", .help = "campbell, one-half-dark, solarized-dark or solarized-light." },
+    .{ .name = "color-scheme", .group = "Colors", .help = "linux (the kernel console's colors; default), campbell, one-half-dark, solarized-dark or solarized-light." },
     .{ .name = "foreground", .group = "Colors", .help = "Text color as #rrggbb, replacing the scheme's. Empty: the scheme's own." },
     .{ .name = "background", .group = "Colors", .help = "Background color as #rrggbb, replacing the scheme's. Empty: the scheme's own." },
     .{ .name = "background-image", .group = "Colors", .help = "A PNG or JPEG file shown behind the text, scaled to fill the screen. Empty: none." },

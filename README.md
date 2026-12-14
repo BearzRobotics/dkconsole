@@ -88,7 +88,14 @@ with status 1. A running console keeps the settings it had; one that is starting
 defaults.
 
 `color-scheme`, `cursor-style`, `scrollback-lines` and `osc52` are the settings shared with
-DKTerm. `colors`, the earlier name of `color-scheme`, still works. `osc52` is `false` unless you
+DKTerm. `colors`, the earlier name of `color-scheme`, still works.
+
+`color-scheme` is `linux` unless you set it: the Linux kernel console's own VGA colours (background
+`000000`, text `AAAAAA`, red `AA0000`, bright white `FFFFFF`), so text looks as it did on the plain console.
+`campbell` (the default up to 0.7.0-rc6, softer: its black is `0C0C0C`, red `C50F1F`, white `CCCCCC`),
+`one-half-dark`, `solarized-dark` and `solarized-light` are also built in; a name that is none of these
+gives `linux`. `foreground`, `background`, `cursor-color` and `palette` replace single colours of the scheme.
+To keep the old look after updating: `sudo dkconsole config set color-scheme campbell`. `osc52` is `false` unless you `osc52` is `false` unless you
 set it, so only what you select with the mouse can be pasted.
 
 ## TERM and COLORTERM
@@ -395,7 +402,7 @@ See the spec's open questions: launching a Wayland session from the console
 
 ## Status
 
-0.6.0 (see `CHANGELOG.md`). It has run on real hardware under systemd and dinit; there
+0.7.0-rc7 (see `CHANGELOG.md`; `master` is still 0.6.0, the last full release). It has run on real hardware under systemd and dinit; there
 is also a QEMU test (`scripts/qemu-console-test/run`). To try it on your machine, start with
 `docs/HARDWARE-TESTING.md`.
 
@@ -412,5 +419,5 @@ any later version (`GPL-2.0-or-later`). It comes with no warranty. See `LICENSE`
 to 0.3.0 were published under the MIT License.
 
 What is built into the program keeps its own license: DKTermCore (dkterm) is
-`LGPL-2.0-or-later`, toml-zig and libghostty-vt are MIT, and the Spleen font (BSD-2-Clause)'s license is in
+`LGPL-2.1-or-later WITH Simple-Library-Usage-exception`, toml-zig and libghostty-vt are MIT, and the Spleen font (BSD-2-Clause)'s license is in
 `third_party/spleen`.
