@@ -4,6 +4,7 @@ dkconsole \- login console for the Linux virtual terminals, a replacement for ag
 .SH SYNOPSIS
 .B dkconsole \-\-vt
 .I N
+.RB [ \-\-screen ]
 .br
 .B dkconsole config
 .I COMMAND
@@ -12,12 +13,14 @@ dkconsole \- login console for the Linux virtual terminals, a replacement for ag
 .B dkconsole report
 .br
 .B dkconsole recovery status
+.RB [ \-\-vt
+.IR N ]
 .br
 .B dkconsole recovery reset \-\-vt
 .I N
 .br
 .B dkconsole
-.RB [ \-\-help | \-\-version ]
+.RB [ \-h | \-\-help | \-\-version ]
 .SH DESCRIPTION
 .B dkconsole
 draws a text console on a Linux virtual terminal (VT) straight to the display (DRM/KMS), reads the
@@ -42,7 +45,11 @@ program (by default agetty) so the machine can always be logged into.
 .BI \-\-vt " N"
 Run the console on VT
 .IR N " (1 to 63)."
-This is what the service files do; it is not meant to be typed.
+This is what the service files do; it is not meant to be typed. With
+.B \-\-screen
+after it, the process is the console of one more monitor (with
+.B monitors = "separate"
+the main console starts these itself); not for typing either.
 .TP
 .B config tui
 The settings menu. Without sudo it edits the user's own file; the key
@@ -59,6 +66,13 @@ runs it again for the system's settings. On every setting that names a file or a
 .B f
 browses for it: Right opens a folder, Left goes back, Enter takes what is
 selected, and typing narrows the list (start with a dot to see hidden files).
+Up and Down move, Left and Right change group, Enter edits or chooses, Esc cancels,
+.B r
+puts a setting back to the default (it removes the key from the file; for a command in the Commands group, d deletes it),
+.B t
+chooses which tty the settings apply to (a mark shows what is set for that tty alone), and
+.B q
+quits. The menu needs a terminal.
 .TP
 .B config list
 Every setting, its value and which layer it comes from.
@@ -81,11 +95,13 @@ The fonts that can be used.
 .B report
 What the console sees (display, connectors and modes, input devices) and its settings, for a bug report. Without root the console's logs and crash records are left out.
 .TP
-.B recovery status
-Says why a console fell back to the plain getty, if it did.
+.BR "recovery status" " [" \-\-vt " " \fIN\fR ]
+Says why a console fell back to the plain getty, if it did: for each VT with a crash record, the failures in the last 60 seconds and whether the VT is latched (every start goes to the plain getty until reset or reboot). Without
+.B \-\-vt
+all VTs with a record are listed. The records are readable by root only, so run it with sudo. Exit status 0.
 .TP
 .BI "recovery reset \-\-vt " N
-Starts using the console on that VT again after a fallback.
+Starts using the console on that VT again after a fallback: it clears the VT's crash record and latch (root only; exit status 1 without root). A console that is running is not disturbed.
 .TP
 .BR \-\-version ", " version
 Print the version.
@@ -158,6 +174,18 @@ Start or stop recording the screen to a video, when ffmpeg is installed and some
 in
 .BR dkconsole.toml (5)).
 .TP
+.B Shift+F5
+Send the screen to a v4l2loopback device, to be a webcam for OBS, a browser or ffmpeg; press again to stop (see
+.B WEBCAM
+in
+.BR dkconsole.toml (5)).
+.TP
+.B Super+Tab
+With
+.B monitors = "separate"
+move the keyboard to the next monitor's console (only the administrator can rebind it, as
+.BR bind\-next\-screen ).
+.TP
 .B Shift+F2
 Blank the screen at once (see
 .BR blank\-timeout ).
@@ -200,8 +228,10 @@ when the keyboard comes to the console and leaves it, including a switch to anot
 .B config
 and
 .B recovery
-commands return 0 on success, 1 when the requested thing failed (a rejected value, a file that cannot be written) and
-2 for wrong usage. A console started with
+commands, and
+.BR report ,
+return 0 on success, 1 when the requested thing failed (a rejected value, a file that cannot be written) and
+2 for wrong usage (also for anything else that is not a command, with the usage text on standard error). A console started with
 .B \-\-vt
 returns 0 after being stopped and non\-zero when it could not run.
 .SH FILES
@@ -218,6 +248,16 @@ all settings, documented
 .I /etc/issue
 the banner shown before each login (setting
 .BR issue\-file )
+.TP
+.I /run/dkconsole/tty\fIN\fP.log
+the console's log for VT N, 1 MiB, then it moves to
+.IR tty N .log.1
+and starts over; readable by root only
+.TP
+.I /run/dkconsole/tty\fIN\fP.state
+the crash record
+.B recovery
+reads and clears; gone at reboot
 .SH ENVIRONMENT
 The login program is started with
 .B TERM
@@ -229,6 +269,29 @@ default xterm\-256color) and
 .BR colorterm )
 and nothing else of dkconsole's; the log goes to standard error, where the init system collects it
 .RB ( log\-level ).
+.PP
+The settings tools read two variables, for a test or an unusual install:
+.TP
+.B DKCONSOLE_CONFIG
+the system settings file, instead of /etc/dkconsole/config.toml.
+.TP
+.B DKCONSOLE_DATA_DIR
+the directory that holds config.example.toml, instead of /usr/share/dkconsole. That file is the defaults layer, so an old copy left there keeps an old default (for color\-scheme, campbell before 0.7.0\-rc7).
+.TP
+.B NO_COLOR
+if set to a non\-empty value, the help box (Shift+F1) is drawn without colour.
+.SH DIAGNOSTICS
+The console logs to standard error and to /run/dkconsole/ttyN.log. Run
+.B dkconsole report
+as root for a bug report. A console that cannot start (no display), cannot start the login, or fails three times in 60 seconds hands its VT to the
+.B fallback
+program (agetty); see
+.B recovery status
+and
+.BR "recovery reset" .
+Never run dktty\fIN\fP and getty on the same VT. On an SELinux system a binary copied in by hand has a generic label, so the service no longer runs as getty_t and login cannot start a shell (the log shows an AVC denial); run
+.B restorecon \-v /usr/bin/dkconsole
+after installing it by hand.
 .SH SEE ALSO
 .BR dkconsole.toml (5),
 .BR agetty (8),

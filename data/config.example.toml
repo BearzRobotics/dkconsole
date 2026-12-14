@@ -5,6 +5,14 @@
 # checks a value before writing it. Changes apply to running consoles at once,
 # except `fallback`, which is read when a console starts.
 #
+# A value that is not valid for its setting (a wrong type, a number out of range, a
+# name that is not a choice) is skipped and the next layer's value applies, so a
+# typo never breaks the console; `dkconsole config check` lists them, and
+# `config set` refuses them. Order of layers, first that has the key: the user's
+# [vt.N], the user's [console] (only for settings a user may set and the
+# administrator has not locked), /etc [vt.N], /etc [console], this file, the built-in
+# default.
+#
 # A [vt.N] group overrides keys for one virtual terminal, for example:
 #   [vt.1]
 #   font-size = 32
@@ -22,6 +30,7 @@ fallback-fonts = ""
 # least 24, or 16 on a screen too small for 80x24 characters at 24. A PSF font (the ones in /usr/share/consolefonts) has a
 # fixed size of its own, so font-size does not change it: choose another font file for
 # another size (CyrSlav-Terminus20x10 is 20 pixels high, for example).
+# Range 0 to 128; a value out of range is ignored (`config set` refuses it).
 font-size = 0
 # 1, or 2 to double every pixel on very dense screens.
 scale = 1
@@ -100,9 +109,11 @@ background-image = ""
 background-opacity = 30
 # Bold text in the colours 0 to 7 is drawn in 8 to 15, as the Linux console does.
 bold-bright = true
-# Space kept clear around the text, in pixels, and the largest grid to use, in
-# characters (0: as large as fits; at least 20 columns and 5 rows otherwise). The
-# grid is centred in what is left. Useful on a TV that crops the screen edges.
+# Space kept clear around the text, in pixels (0 to 500; held back where it would
+# leave fewer than 20 columns or 5 rows), and the largest grid to use, in
+# characters (max-columns and max-rows, 0 to 1000; 0: as large as fits, and a
+# smaller number than 20 columns or 5 rows is taken as that). The grid is centred
+# in what is left. Useful on a TV that crops the screen edges.
 padding = 0
 max-columns = 0
 max-rows = 0
@@ -114,7 +125,7 @@ issue-file = "/etc/issue"
 color-scheme = "linux"
 # The cursor's shape unless a program chooses one: block, bar or underline.
 cursor-style = "block"
-# Lines kept for Shift+PageUp; 0 keeps none. History is dropped a block at a
+# Lines kept for Shift+PageUp, 0 to 100000; 0 keeps none. History is dropped a block at a
 # time, so the number kept can be a few hundred more or less.
 scrollback-lines = 2000
 # A strip at the right edge of the screen showing where it is in the scrollback:
@@ -137,11 +148,11 @@ fallback = "/sbin/agetty --noclear tty%N linux"
 # input devices, login) and every problem; debug adds each VT switch and each
 # step behind it. Applies at once.
 log-level = "info"
-# The most image data (kitty graphics) the terminal stores, in megabytes; 0
+# The most image data (kitty graphics) the terminal stores, in megabytes, 0 to 4096; 0
 # turns the protocol off. A picture is stored decoded (4 bytes a pixel), so a
 # 12-megapixel photo needs 48; one over the limit is refused with ENOMEM.
 image-memory = 256
-# The largest picture (kitty graphics) the terminal will decode, in millions of pixels; a bigger
+# The largest picture (kitty graphics) the terminal will decode, in millions of pixels, 1 to 1000; a bigger
 # one is refused ("invalid data") from its header, before anything is allocated. 8K is 33, a phone's
 # photo 12 to 50. While a picture decodes the console waits (a 50-megapixel PNG takes a second or
 # so), and after a slow one the next pictures are refused for a while. A decoded picture also needs
@@ -166,8 +177,8 @@ screenshot-dir = ""
 # home if there is none). Only inside a login; logging out ends it. A red REC at the top right shows
 # it is running. Nothing is recorded while another VT is shown or the screen is blank.
 record-dir = ""
-# A recording stops by itself after this many minutes.
-record-max-minutes = 60   # 0: no limit
+# A recording stops by itself after this many minutes, 0 to 1440 (0: no limit).
+record-max-minutes = 60
 
 # Record a microphone with the video. Empty: no sound. "default" is your usual input; or name one,
 # from `pactl list short sources` (with PulseAudio or PipeWire) or `arecord -L` (ALSA).
@@ -175,8 +186,8 @@ record-max-minutes = 60   # 0: no limit
 record-audio = ""
 
 # ---- Input -------------------------------------------------------------------
-# Key repeat on every keyboard: milliseconds before a held key repeats, and
-# repeats per second. 0 keeps the keyboard's own (the kernel's 250 ms and 33/s).
+# Key repeat on every keyboard: milliseconds before a held key repeats (0 to 2000), and
+# repeats per second (0 to 100). 0 keeps the keyboard's own (the kernel's 250 ms and 33/s).
 # Once set, a value put back to 0 takes a restart of the console to undo.
 key-repeat-delay = 0
 key-repeat-rate = 0
@@ -219,7 +230,7 @@ bind-scroll-bottom = "shift+end"
 bind-next-screen = "super+tab"
 
 # ---- Power and bell ----------------------------------------------------------
-# Seconds without input before the screen goes black (0: never). Any key or
+# Seconds without input before the screen goes black, 0 to 86400 (0: never). Any key or
 # click wakes it and is not passed on; Shift+F2 blanks at once. The screen is
 # drawn black; the display itself is not switched off.
 blank-timeout = 0

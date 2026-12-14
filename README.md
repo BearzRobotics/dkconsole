@@ -25,6 +25,10 @@ install prefix: dinit services `etc/dinit.d/dktty1` to `dktty9` and the systemd 
 a package that wants `/etc/dinit.d` with prefix `/usr`. For SysV init see
 `data/sysvinit/inittab-dkconsole`.
 
+The build makes service files for VT 1 to 9 only. For another VT (`--vt` takes 1 to 63) copy one and put the
+number in place of `@VT@` in `data/dinit.d/dktty.in` or `data/systemd/dktty.service.in`:
+`sed "s/@VT@/10/g" data/systemd/dktty.service.in | sudo tee /etc/systemd/system/dktty10.service`.
+
 Nothing is enabled by default. A distribution chooses which VTs get dkconsole, and leaves
 agetty on the rest:
 
@@ -165,7 +169,8 @@ bind-blank = "none"                         # no key
 ```
 
 The names are `bind-copy`, `bind-paste`, `bind-copy-mode`, `bind-help`, `bind-blank`,
-`bind-screenshot`, `bind-record`, `bind-scroll-up`, `bind-scroll-down`, `bind-scroll-top` and `bind-scroll-bottom`;
+`bind-screenshot`, `bind-record`, `bind-scroll-up`, `bind-scroll-down`, `bind-scroll-top`, `bind-scroll-bottom`,
+`bind-webcam` and `bind-next-screen` (the administrator's only);
 dkconsole.toml(5) lists the keys that can be named. A key that types needs Ctrl, Alt or Super.
 Switching tty, Scroll Lock and Ctrl+Alt+Del follow the kernel's keymap. Edits to a settings file take
 effect when it is saved; there is nothing to reload.

@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+Documentation audit (no program change):
+
+- `dkconsole(1)`: `--screen`, `recovery status [--vt N]`, Shift+F5 (webcam) and Super+Tab, the settings menu's keys,
+  the log and crash-record files, `DKCONSOLE_CONFIG`, `DKCONSOLE_DATA_DIR` and `NO_COLOR`, a DIAGNOSTICS section
+  (fallback, the SELinux label), and exit status 0 for `report`.
+- `dkconsole.toml(5)` and `config.example.toml`: the range of every number setting (`font-size`, `padding`,
+  `max-columns`, `max-rows`, `scrollback-lines`, `key-repeat-*`, `blank-timeout`, `record-max-minutes`, `image-*`),
+  what a value that is out of range does, the order of the layers, `record-max-minutes = 0`, the rc6 webcam
+  behaviour (several devices, one per tty), `webcam-autostart` among the settings a user may set, and separate
+  descriptions for `padding`, `max-columns`, `max-rows`, `key-repeat-delay` and `key-repeat-rate`.
+- README: `bind-webcam` and `bind-next-screen` in the list of key names, and how to make service files for a VT
+  above 9.
+
 ## 0.7.0-rc7
 
 - New colour scheme `linux`, the Linux kernel console's VGA palette (background `000000`, text `AAAAAA`,
