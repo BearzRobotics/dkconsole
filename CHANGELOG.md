@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0-rc10
 
 - A console held with Scroll Lock no longer looks hung: it says HELD at the top right, and typing lets the
   output go on, as pressing Scroll Lock again does.
