@@ -147,6 +147,7 @@ pub const Help = struct {
         if (has.screenshot) _ = self.bound(table, &.{.screenshot}, "save a screenshot (PNG)");
         if (has.record) _ = self.bound(table, &.{.record}, "start or stop recording");
         if (has.webcam) _ = self.bound(table, &.{.webcam}, "webcam on or off");
+        if (has.tty) _ = self.bound(table, &.{.drop_down}, "drop-down terminal (once logged in)");
         if (has.screens) _ = self.bound(table, &.{.next_screen}, "type on the next monitor");
         self.add("Settings", "dkconsole config tui");
     }

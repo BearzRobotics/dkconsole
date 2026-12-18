@@ -367,6 +367,23 @@ tests() {
     $TOOLS type 'dkconsole config set background-image ""; dkconsole config set blank-power-off false; dkconsole config set log-level info; clear\n'
     settle 3
 
+    echo "== the drop-down terminal"
+    $TOOLS type 'clear; echo UNDERNEATH\n'; settle 2
+    $TOOLS mon "sendkey f12"
+    check "F12 starts a drop-down terminal"       wait_serial "tty1.*drop-down terminal started" 30
+    settle 4
+    $TOOLS type 'echo DROP-$((6*7)) > /dev/ttyS0; tty > /dev/ttyS0\n'
+    check "it is logged in and takes the keys"    wait_serial "^DROP-42" 30
+    settle 3; shot d1_drop
+    $TOOLS mon "sendkey f12"; settle 2
+    $TOOLS type 'echo MAIN-$((40+2)) > /dev/ttyS0\n'
+    check "hidden, the keys are the console's again" wait_serial "^MAIN-42" 30
+    $TOOLS mon "sendkey f12"; settle 2
+    $TOOLS type 'exit\n'; settle 4
+    $TOOLS type 'echo AFTER-$((40+3)) > /dev/ttyS0\n'
+    check "its shell ending leaves the session"   wait_serial "^AFTER-43" 30
+    shot d2_after
+
     echo "== logout and a new login, with TERM=linux"
     $TOOLS type "f=/etc/dkconsole/config.toml; echo '[vt.1]' >> \$f; echo 'term = \"linux\"' >> \$f; echo 'colorterm = \"\"' >> \$f\n"
     settle 2

@@ -297,6 +297,36 @@ const FontSet = struct {
     }
 };
 
+/// The drop-down terminal: a second terminal and login. It holds these fields of `Console`, and
+/// `swapDrop` exchanges them with the console's own, so that everything that types at, scrolls,
+/// selects in or paints "the terminal" does the same for this one. While it is swapped in,
+/// `in_drop` says so; the console's own terminal is here meanwhile.
+const Pane = struct {
+    term: vt.Terminal = undefined,
+    stream: vt.TerminalStream = undefined,
+    state: vt.RenderState = .empty,
+    pty: Pty = .{ .master = -1, .pid = 0 },
+    pty_resume_at: ?i64 = null,
+    outbox: termcore.pty.Outbox = .{},
+    login_running: bool = false,
+    rows: u16 = 1,
+    cols: u16 = 2,
+    sel: select.Selector = .{},
+    selecting: bool = false,
+    sb_dragging: bool = false,
+    held_button: vt.input.MouseButton = .left,
+    mouse_cell: MouseCell = null,
+    output_held: bool = false,
+    last_cursor: ?render.Cursor = null,
+    image_gen: u64 = 0,
+    images_shown: bool = false,
+    hold_until: ?i64 = null,
+    title_check_at: ?i64 = null,
+    title_pgrp: c_int = 0,
+    session_known: bool = true,
+    session_check_at: ?i64 = null,
+};
+
 pub const Console = struct {
     allocator: std.mem.Allocator,
     vt_num: u32,
@@ -456,6 +486,13 @@ pub const Console = struct {
     /// Input the program has not taken yet.
     outbox: termcore.pty.Outbox = .{},
     login_running: bool = false,
+    /// The drop-down terminal, from its first showing until it or the session ends.
+    drop: ?Pane = null,
+    drop_shown: bool = false,
+    in_drop: bool = false,
+    /// Asked for while a key was being handled, done once that is over.
+    drop_toggle: bool = false,
+    drop_ended: bool = false,
     /// The key-help box (Shift+F1) is on screen.
     help_open: bool = false,
     /// Pictures were drawn last time, so the rows under them must be drawn again when they go.
@@ -683,6 +720,7 @@ pub const Console = struct {
         self.stopWebcam("webcam off");
         self.endCommands();
         self.wallpaper.cancel();
+        self.closeDrop();
         self.shared.leave();
         if (self.running.leaving()) {
             _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 500_000_000 }, null);
@@ -1722,10 +1760,20 @@ pub const Console = struct {
                     self.setFocused(f.on, f.entered);
                     if (f.on) self.say("keyboard here");
                 },
-                .key => |key| self.screenInput(key, dirty),
+                .key => |key| {
+                    self.enterDrop();
+                    self.screenInput(key, dirty);
+                    self.leaveDrop();
+                    self.settleDrop(dirty);
+                },
                 .pointer => |p| {
                     self.sent_mods = .{ .shift = p.shift, .ctrl = p.ctrl, .alt = p.alt };
-                    if (self.have_display) self.handleInput(p.event, dirty);
+                    if (self.have_display) {
+                        self.enterDrop();
+                        self.handleInput(p.event, dirty);
+                        self.leaveDrop();
+                        self.settleDrop(dirty);
+                    }
                 },
                 .hold => self.setOutputHeld(!self.output_held),
                 .activity => {
@@ -1942,6 +1990,7 @@ pub const Console = struct {
 
     fn onTitle(handler: *vt.TerminalStream.Handler) void {
         const self = fromHandler(handler);
+        if (self.in_drop) return; // the status bar names what the console's own terminal runs
         self.title_pgrp = if (self.login_running) tcgetpgrp(self.pty.fd()) else 0;
         if (self.title_check_at == null) self.title_check_at = nowMs() + title_check_ms;
     }
@@ -2036,6 +2085,7 @@ pub const Console = struct {
             .cell_size_px = .{ .width = self.renderer.cell_w, .height = self.renderer.cell_h },
         }) catch |e| log.warn("resize failed: {s}", .{@errorName(e)});
         if (self.login_running) self.pty.resize(self.ptySize());
+        self.resizeDrop();
     }
 
     // ---- login -------------------------------------------------------------------------
@@ -2132,6 +2182,14 @@ pub const Console = struct {
     /// `login` ended: discard the session and start it again. It never runs a
     /// shell itself.
     fn loginExited(self: *Console) void {
+        // The drop-down's shell ending is not the session ending.
+        if (self.in_drop) {
+            self.login_running = false;
+            self.drop_ended = true;
+            return;
+        }
+        // Its login belongs to the session that is over.
+        self.closeDrop();
         log.info("login ended; starting it again", .{});
         // First: nothing of what follows belongs in that user's video.
         self.stopRecording("recording saved");
@@ -2199,6 +2257,14 @@ pub const Console = struct {
             const hotplug_i = n;
             fds[n] = .{ .fd = self.hotplug_fd, .events = evdev.POLLIN, .revents = 0 };
             n += 1;
+            const drop_i = n;
+            fds[n] = .{ .fd = -1, .events = 0, .revents = 0 };
+            if (self.drop != null) {
+                self.swapDrop();
+                fds[n] = self.ptyPollFd(nowMs());
+                self.swapDrop();
+            }
+            n += 1;
             const wall_i = n;
             fds[n] = .{ .fd = self.wallpaper.fd, .events = evdev.POLLIN, .revents = 0 };
             n += 1;
@@ -2232,6 +2298,15 @@ pub const Console = struct {
                     dirty = true;
                 }
             }
+            if (fds[drop_i].revents != 0 and self.drop != null) {
+                self.swapDrop();
+                if (fds[drop_i].revents & evdev.POLLOUT != 0 and self.login_running) self.flushInput();
+                var changed = false;
+                if (fds[drop_i].revents & ~@as(c_short, evdev.POLLOUT) != 0) self.readPty(&changed);
+                self.swapDrop();
+                if (changed and self.drop_shown) dirty = true;
+                self.settleDrop(&dirty);
+            }
             for (&self.running.slots, fds[command_i..][0..self.running.slots.len]) |*running, p| if (p.revents != 0) running.drain();
             if (self.have_input) {
                 events.clearRetainingCapacity();
@@ -2240,7 +2315,12 @@ pub const Console = struct {
                 }
                 for (events.items) |ev| {
                     const locks = .{ self.decoder.caps, self.decoder.num };
-                    if (self.have_display or self.lent) self.handleInput(ev, &dirty) else self.handleBlindInput(ev);
+                    if (self.have_display or self.lent) {
+                        self.enterDrop();
+                        self.handleInput(ev, &dirty);
+                        self.leaveDrop();
+                        self.settleDrop(&dirty);
+                    } else self.handleBlindInput(ev);
                     if (locks[0] != self.decoder.caps or locks[1] != self.decoder.num) {
                         kbd.setLockLeds(self.vtdev.fd, self.decoder.caps, self.decoder.num);
                     }
@@ -2573,6 +2653,8 @@ pub const Console = struct {
         }
         self.state.clean();
 
+        // With the drop-down over it, the whole frame is painted: rows of two terminals overlap.
+        if (self.drop_shown) self.markAll();
         if (self.flip_pending) return; // keep the damage; the flip event brings us back
         const dm = &self.damage[self.back];
         const any = dm.full or dm.bar or std.mem.indexOfScalar(bool, dm.rows.items, true) != null;
@@ -2588,7 +2670,8 @@ pub const Console = struct {
         } else if (dm.full) {
             self.useBackdrop(buf);
             self.renderer.drawMargins(buf, self.origin_y, self.rows, render.pack(self.state.colors.background));
-            self.paintGrid(buf, cursor, null);
+            self.paintGrid(buf, if (self.drop_shown) null else cursor, null);
+            self.paintDrop(buf);
         } else {
             // A row redrawn from its cells loses the picture under it: paint it again, in that row only.
             self.useBackdrop(buf);
@@ -2602,7 +2685,7 @@ pub const Console = struct {
         if (!self.blanked) {
             self.drawStatusBar(buf);
             self.drawClockOverlay(buf);
-            self.drawScrollbar(buf);
+            if (!self.drop_shown) self.drawScrollbar(buf);
             self.drawNotice(buf);
             if (self.help_open) self.drawHelp(buf);
             self.drawPopup(buf);
@@ -2887,6 +2970,10 @@ pub const Console = struct {
             dirty.* = true;
             return;
         }
+        if (bound == .drop_down and !self.help_open) {
+            if (ev.action == .press) self.drop_toggle = true;
+            return;
+        }
         if (bound == .webcam and !self.help_open) {
             if (ev.action == .press) {
                 self.toggleWebcam();
@@ -2935,7 +3022,7 @@ pub const Console = struct {
                     dirty.* = true;
                 },
                 // Dealt with before this, when there is another screen.
-                .screenshot, .blank, .record, .webcam, .next_screen => {},
+                .screenshot, .blank, .record, .webcam, .drop_down, .next_screen => {},
             }
             return;
         }
@@ -2967,6 +3054,134 @@ pub const Console = struct {
             self.send(&.{out});
         }
         dirty.* = true;
+    }
+
+    // ---- the drop-down terminal ----------------------------------------------------
+
+    fn swapDrop(self: *Console) void {
+        const pane = &(self.drop orelse return);
+        inline for (@typeInfo(Pane).@"struct".field_names) |name| std.mem.swap(@FieldType(Pane, name), &@field(self, name), &@field(pane, name));
+        self.in_drop = !self.in_drop;
+    }
+
+    /// Where keys and the mouse go while the drop-down is shown. `leaveDrop` undoes it.
+    fn enterDrop(self: *Console) void {
+        if (self.drop_shown and !self.in_drop) self.swapDrop();
+    }
+
+    fn leaveDrop(self: *Console) void {
+        if (self.in_drop) self.swapDrop();
+    }
+
+    fn dropRows(self: *const Console, of: u16) u16 {
+        const rows: u32 = @as(u32, of) * self.settings.drop_down_height / 100;
+        return @intCast(std.math.clamp(rows, 1, @max(1, of)));
+    }
+
+    /// Does what a key asked for and what the drop-down's own end calls for.
+    fn settleDrop(self: *Console, dirty: *bool) void {
+        if (self.drop_ended) {
+            self.drop_ended = false;
+            self.closeDrop();
+            dirty.* = true;
+        }
+        if (!self.drop_toggle) return;
+        self.drop_toggle = false;
+        dirty.* = true;
+        if (self.drop_shown) {
+            self.drop_shown = false;
+        } else if (self.drop == null) {
+            self.openDrop();
+        } else self.drop_shown = true;
+        self.markAll();
+    }
+
+    /// A login for who is already logged in here: `login -f`, which asks for no password.
+    fn openDrop(self: *Console) void {
+        const uid = self.session_uid orelse return self.say("log in to use the drop-down terminal");
+        const pw = std.c.getpwuid(uid) orelse return self.say("drop-down: your user has no passwd entry");
+        const name = std.mem.span(pw.name orelse return);
+        const configured = self.allocator.dupeSentinel(u8, self.settings.login_program, 0) catch return;
+        defer self.allocator.free(configured);
+        const path: [:0]const u8 = if (configured.len > 0 and sys.exists(configured)) configured else for (login_paths) |p| {
+            if (sys.exists(p)) break p;
+        } else return self.say("drop-down: no login program found");
+        self.startDrop(path, &.{ "login", "-p", "-f", name }) catch |e| {
+            log.warn("drop-down terminal not started: {s}", .{@errorName(e)});
+            self.say("drop-down terminal not started");
+        };
+    }
+
+    fn startDrop(self: *Console, path: [:0]const u8, argv: []const [:0]const u8) !void {
+        const rows = self.dropRows(self.rows);
+        const cols = self.cols;
+        self.drop = .{ .rows = rows, .cols = cols };
+        self.swapDrop();
+        errdefer {
+            self.swapDrop();
+            self.drop = null;
+        }
+        self.term = try self.newTerminal();
+        self.attachStream();
+        errdefer self.deinitTerminal();
+        var term_buf: [80]u8 = undefined;
+        var colorterm_buf: [40]u8 = undefined;
+        var env_buf: [2][:0]const u8 = undefined;
+        var env_len: usize = 0;
+        env_buf[env_len] = envLine(&term_buf, "TERM={s}", .{terminfo.choose(self.settings.term)}) orelse "TERM=xterm-256color";
+        env_len += 1;
+        if (self.settings.colorterm.len > 0) {
+            env_buf[env_len] = envLine(&colorterm_buf, "COLORTERM={s}", .{self.settings.colorterm}) orelse "COLORTERM=truecolor";
+            env_len += 1;
+        }
+        var failure: c_int = 0;
+        self.pty = try Pty.spawn(self.allocator, .{ .failure_errno = &failure, .path = path, .argv = argv, .env = env_buf[0..env_len], .size = self.ptySize() });
+        self.login_running = true;
+        log.info("drop-down terminal started, pid {d}", .{self.pty.pid});
+        self.swapDrop();
+        self.drop_shown = true;
+    }
+
+    fn closeDrop(self: *Console) void {
+        self.leaveDrop();
+        if (self.drop == null) return;
+        self.swapDrop();
+        self.pty.deinit();
+        self.outbox.deinit(self.allocator);
+        self.deinitTerminal();
+        // The LED is the console's own again.
+        self.output_held = false;
+        self.swapDrop();
+        self.drop = null;
+        self.drop_shown = false;
+        self.markAll();
+    }
+
+    /// The drop-down follows the grid when the font or the screen changes.
+    fn resizeDrop(self: *Console) void {
+        if (self.drop == null or self.in_drop) return;
+        const rows = self.dropRows(self.rows);
+        const cols = self.cols;
+        self.swapDrop();
+        defer self.swapDrop();
+        self.rows = rows;
+        self.cols = cols;
+        self.resizeTerminal();
+    }
+
+    /// Over the top rows of the console's own terminal, with a line under it.
+    fn paintDrop(self: *Console, buf: *const drm.Buffer) void {
+        if (!self.drop_shown or self.in_drop) return;
+        self.swapDrop();
+        defer self.swapDrop();
+        self.state.update(self.allocator, &self.term) catch return;
+        const bg = render.pack(self.state.colors.background);
+        const height = @as(u32, self.rows) * self.renderer.cell_h;
+        const width = @as(u32, self.cols) * self.renderer.cell_w;
+        render.Renderer.fill(buf, self.origin_x, self.origin_y, width, height, bg);
+        self.paintGrid(buf, self.cursorToDraw(), null);
+        render.Renderer.fill(buf, self.origin_x, self.origin_y + height, width, @max(2, self.renderer.cell_h / 8), render.pack(self.state.colors.foreground));
+        self.state.clean();
     }
 
     // ---- keyboard copy mode ---------------------------------------------------------
@@ -3248,7 +3463,8 @@ pub const Console = struct {
         self.useBackdrop(buf);
         self.renderer.drawMargins(buf, self.origin_y, self.rows, render.pack(self.state.colors.background));
         const cursor = self.cursorToDraw();
-        self.paintGrid(buf, cursor, null);
+        self.paintGrid(buf, if (self.drop_shown) null else cursor, null);
+        self.paintDrop(buf);
         self.drawStatusBar(buf);
         self.drawClockOverlay(buf);
         self.drawScrollbar(buf);
@@ -3256,6 +3472,9 @@ pub const Console = struct {
 
     /// Saves the screen as a PNG in `screenshot-dir`, and flashes the frame to say so.
     fn takeScreenshot(self: *Console) void {
+        const inside = self.in_drop;
+        if (inside) self.swapDrop();
+        defer if (inside) self.swapDrop();
         // One a second at most, so a held or tapped key cannot fill the disk.
         const now = nowMs();
         if (self.last_shot_at != 0 and now - self.last_shot_at < screenshot_gap_ms) return;
@@ -5491,6 +5710,60 @@ test "what is copied reaches the user's other consoles, and nobody at a login pr
     two.settings.shared_clipboard = false;
     two.syncClipboard();
     try std.testing.expect(two.shared.get(a) == null);
+}
+
+test "the drop-down is a second terminal: keys go to it while shown, and its end leaves the session" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    defer c.closeDrop();
+    c.cols = 80;
+    c.rows = 24;
+    c.resizeTerminal();
+    c.stream.nextSlice("main terminal");
+    var dirty = false;
+
+    // Nobody logged in: there is nobody to open it for.
+    c.drop_toggle = true;
+    c.settleDrop(&dirty);
+    try std.testing.expect(c.drop == null and !c.drop_shown);
+
+    try c.startDrop("/bin/cat", &.{"cat"});
+    try std.testing.expect(c.drop_shown);
+    try std.testing.expectEqual(@as(u16, 12), c.drop.?.rows);
+    try std.testing.expectEqual(@as(u16, 24), c.rows);
+    try std.testing.expect(!c.login_running);
+
+    c.enterDrop();
+    try std.testing.expect(c.in_drop and c.login_running and c.rows == 12);
+    c.send(&.{"typed below\n"});
+    var i: usize = 0;
+    while (i < 500 and !try screenHas(c, "typed below")) : (i += 1) {
+        _ = poll(&[0]evdev.PollFd{}, 0, 10);
+        c.readPty(&dirty);
+    }
+    try std.testing.expect(try screenHas(c, "typed below"));
+    c.leaveDrop();
+    try std.testing.expect(!try screenHas(c, "typed below"));
+    try std.testing.expect(try screenHas(c, "main terminal"));
+
+    // Hidden, keys are the console's again, and it is still there.
+    c.drop_toggle = true;
+    c.settleDrop(&dirty);
+    c.enterDrop();
+    try std.testing.expect(!c.in_drop and c.drop != null);
+
+    // A new size reaches it.
+    c.rows = 40;
+    c.resizeTerminal();
+    try std.testing.expectEqual(@as(u16, 20), c.drop.?.rows);
+
+    // Its program ending closes it and nothing else.
+    c.swapDrop();
+    c.loginExited();
+    c.swapDrop();
+    c.settleDrop(&dirty);
+    try std.testing.expect(c.drop == null and !c.in_drop);
+    try std.testing.expect(try screenHas(c, "main terminal"));
 }
 
 test "blank-power-off sleeps the monitors with a blank screen, and only then" {

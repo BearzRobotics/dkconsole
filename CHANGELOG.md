@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- A drop-down terminal: F12 (`bind-drop-down`) shows or hides a second terminal over the top of the screen,
+  logged in as who is logged in there, while the program underneath goes on. `drop-down-height` sets how much
+  it covers. It is started when first asked for and ends with the session.
+
 ## 0.7.0-rc10
 
 - A console held with Scroll Lock no longer looks hung: it says HELD at the top right, and typing lets the

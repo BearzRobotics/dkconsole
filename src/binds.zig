@@ -6,7 +6,7 @@
 
 const std = @import("std");
 
-pub const Action = enum { copy, paste, copy_mode, help, blank, screenshot, record, scroll_up, scroll_down, scroll_top, scroll_bottom, webcam, next_screen };
+pub const Action = enum { copy, paste, copy_mode, help, blank, screenshot, record, scroll_up, scroll_down, scroll_top, scroll_bottom, webcam, drop_down, next_screen };
 
 const action_count = @typeInfo(Action).@"enum".field_names.len;
 /// The most bindings one action may have.
@@ -110,7 +110,7 @@ pub const action_titles = [action_count][]const u8{
     "Copy",         "Paste",         "Copy mode",     "Key help",
     "Blank screen", "Screenshot",    "Record video",  "Scroll up",
     "Scroll down",  "Scroll to top", "Scroll to end", "Webcam",
-    "Next screen",
+    "Drop-down",    "Next screen",
 };
 
 /// A combination as a settings file writes it, such as `ctrl+alt+b`. Null for a key with no name.
@@ -216,14 +216,14 @@ pub const setting_names = [action_count][]const u8{
     "bind-copy",        "bind-paste",      "bind-copy-mode",     "bind-help",
     "bind-blank",       "bind-screenshot", "bind-record",        "bind-scroll-up",
     "bind-scroll-down", "bind-scroll-top", "bind-scroll-bottom", "bind-webcam",
-    "bind-next-screen",
+    "bind-drop-down",   "bind-next-screen",
 };
 
 pub const defaults = [action_count][]const u8{
     "ctrl+shift+c",   "ctrl+shift+v, shift+insert", "ctrl+shift+space, ctrl+shift+x", "shift+f1, ctrl+alt+h",
     "shift+f2",       "printscreen, shift+f3",      "shift+f4",                       "shift+pageup",
     "shift+pagedown", "shift+home",                 "shift+end",                      "shift+f5",
-    "super+tab",
+    "f12",            "super+tab",
 };
 
 fn onNumberPad(code: u16) bool {
