@@ -381,6 +381,8 @@ pub const Running = struct {
 /// The commands running at once: a few, so that a key held down cannot fill the machine.
 pub const Set = struct {
     slots: [4]Running = @splat(.{}),
+    /// Process groups told to go, which `killEnded` makes sure of.
+    ending: [8]i32 = @splat(0),
 
     pub const Failure = struct { command: []const u8, why: []const u8, said: []const u8 };
 
@@ -424,7 +426,31 @@ pub const Set = struct {
 
     /// Tells every command to go, without waiting for it.
     pub fn end(self: *Set) void {
-        for (&self.slots) |*r| r.end();
+        for (&self.slots) |*r| {
+            if (!r.idle() and r.group > 0) {
+                for (&self.ending) |*g| if (g.* == 0) {
+                    g.* = r.group;
+                    break;
+                };
+            }
+            r.end();
+        }
+    }
+
+    /// Whether `end` told anything to go that `killEnded` has not yet seen to.
+    pub fn leaving(self: *const Set) bool {
+        for (self.ending) |g| if (g > 0) return true;
+        return false;
+    }
+
+    /// Nothing a command started outlives the session: what ignored the signal is killed. For a
+    /// little while after `end`.
+    pub fn killEnded(self: *Set) void {
+        for (&self.ending) |*g| {
+            if (g.* > 0) _ = linux.kill(-g.*, .KILL);
+            g.* = 0;
+        }
+        for (&self.slots) |*r| _ = r.reap();
     }
 
     /// Collects the children that have exited; false while one has yet to. A program that goes on
@@ -451,6 +477,24 @@ pub fn explain(out: []u8, status: u32) []const u8 {
 }
 
 const testing = std.testing;
+
+test "a command that ignores the signal at logout is killed" {
+    var set: Set = .{};
+    defer set.killEnded();
+    try testing.expect(set.run("trap '' HUP TERM; sleep 30", linux.getuid(), "linux", null) == null);
+    const started = set.slots[0].group;
+    _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 200_000_000 }, null);
+    set.end();
+    try testing.expect(set.leaving());
+    set.killEnded();
+    try testing.expect(!set.leaving());
+    for (0..2000) |_| {
+        _ = set.slots[0].reap();
+        if (linux.errno(linux.kill(-started, @enumFromInt(0))) == .SRCH) return;
+        _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 5_000_000 }, null);
+    }
+    return error.StillRunning;
+}
 
 test "a command is a key, run or type, and the rest" {
     const c = (try parse("ctrl+alt+b: run ~/bin/backup.sh --all: now")).?;

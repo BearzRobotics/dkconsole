@@ -50,7 +50,9 @@ pub fn pathZ(buf: *[std.fs.max_path_bytes]u8, path: []const u8) ?[:0]const u8 {
 pub fn exists(path: []const u8) bool {
     var b: [std.fs.max_path_bytes]u8 = undefined;
     const z = pathZ(&b, path) orelse return false;
-    return access(z.ptr, 0) == 0;
+    // With the rights in force (a user's, under `enterFsUser`), which plain access() ignores.
+    // 0x200 is AT_EACCESS.
+    return std.c.faccessat(std.c.AT.FDCWD, z.ptr, 0, 0x200) == 0;
 }
 
 pub fn env(name: [:0]const u8) ?[]const u8 {

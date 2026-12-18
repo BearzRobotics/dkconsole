@@ -154,6 +154,8 @@ fn saveDir(buf: []u8, configured: []const u8, home: ?[]const u8, usual: []const 
 /// How long a few words about recording stay on the screen.
 const notice_ms = 3000;
 
+/// How long a command has to go at logout before it is killed.
+const command_grace_ms = 3000;
 /// How long after output what is running is looked up, for the status bar.
 const title_check_ms = 250;
 /// The shortest time between two screenshots.
@@ -315,6 +317,8 @@ pub const Console = struct {
     camera_changed: bool = false,
     /// Earlier recordings whose ffmpeg is still finishing.
     endings: [4]record.Ending = @splat(.{}),
+    /// When commands told to go at logout are killed if still there.
+    commands_kill_at: ?i64 = null,
     record_began: i64 = 0,
     record_frame_at: i64 = 0,
     /// The screen changed since the last frame recorded.
@@ -460,7 +464,7 @@ pub const Console = struct {
     pointer_in_margin: bool = false,
     image_gen: u64 = 0,
     /// The file the last screenshot went to.
-    last_shot: [256]u8 = undefined,
+    last_shot: [std.fs.max_path_bytes]u8 = undefined,
     last_shot_at: i64 = 0,
     last_shot_len: usize = 0,
     /// The screen is black for want of input (blank-timeout, or Shift+F2).
@@ -664,6 +668,10 @@ pub const Console = struct {
         self.stopRecording("recording saved");
         self.stopWebcam("webcam off");
         self.endCommands();
+        if (self.running.leaving()) {
+            _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 500_000_000 }, null);
+            self.running.killEnded();
+        }
         self.stopScreens();
         self.releaseDisplayResources();
         self.input.deinit();
@@ -723,26 +731,27 @@ pub const Console = struct {
         const home = std.mem.span(pw.dir orelse return);
         var pb: [std.fs.max_path_bytes]u8 = undefined;
         const path = std.fmt.bufPrint(&pb, "{s}/.config/dkconsole/config.toml", .{home}) catch return;
-        self.loadUserDocFrom(path, uid, pw.gid);
-        self.watchUserFile(path);
+        // Watching walks the path as root: not one that has just failed to answer.
+        if (self.loadUserDocFrom(path, uid, pw.gid)) self.watchUserFile(path);
     }
 
-    fn loadUserDocFrom(self: *Console, path: []const u8, uid: u32, gid: u32) void {
+    fn loadUserDocFrom(self: *Console, path: []const u8, uid: u32, gid: u32) bool {
         const text = sys.readFileAs(self.allocator, uid, gid, path, user_config_max) catch |e| {
             if (e == error.NotFound) {
                 // The file is gone: so are the settings in it.
                 self.user_doc.deinit();
                 self.user_doc = @import("tomlcfg.zig").Document.init(self.allocator);
             } else log.warn("{s}: cannot read it ({s}); the user's settings stay as they were", .{ path, @errorName(e) });
-            return;
+            return e != error.Failed;
         };
         defer self.allocator.free(text);
         const doc = @import("tomlcfg.zig").Document.parse(self.allocator, text) catch {
             log.warn("{s}: not valid TOML; the user's settings stay as they were", .{path});
-            return;
+            return true;
         };
         self.user_doc.deinit();
         self.user_doc = doc;
+        return true;
     }
 
     /// Reload when the user's file changes: watch its directory, or the nearest one there is while
@@ -756,7 +765,7 @@ pub const Console = struct {
             const z = sys.pathZ(&b, dir) orelse break;
             const wd = inotify_add_watch(self.conf_watch, z.ptr, mask | in_mask_add);
             if (wd >= 0) {
-                self.user_wds[0] = wd;
+                self.replaceUserWatch(0, wd);
                 break;
             }
             dir = parentDir(dir);
@@ -774,9 +783,17 @@ pub const Console = struct {
         if (name.len > self.user_link_name.len) return;
         var db: [std.fs.max_path_bytes]u8 = undefined;
         const dz = sys.pathZ(&db, parentDir(full)) orelse return;
-        self.user_wds[1] = inotify_add_watch(self.conf_watch, dz.ptr, in_file_changes | in_mask_add);
+        self.replaceUserWatch(1, inotify_add_watch(self.conf_watch, dz.ptr, in_file_changes | in_mask_add));
         @memcpy(self.user_link_name[0..name.len], name);
         self.user_link_len = name.len;
+    }
+
+    /// Takes `wd` as user watch `i`, and drops the one it replaces unless something else uses it.
+    fn replaceUserWatch(self: *Console, i: usize, wd: c_int) void {
+        const old = self.user_wds[i];
+        self.user_wds[i] = wd;
+        if (old < 0 or old == self.conf_wd or old == self.user_wds[0] or old == self.user_wds[1]) return;
+        _ = inotify_rm_watch(self.conf_watch, old);
     }
 
     fn unwatchUser(self: *Console) void {
@@ -804,6 +821,11 @@ pub const Console = struct {
                 const name = std.mem.sliceTo(buf[at + 16 ..][0..len], 0);
                 at += 16 + len;
                 if (mask & 0x4000 != 0) changed = true; // IN_Q_OVERFLOW: events were lost
+                // IN_IGNORED: the system's settings directory was removed, and its watch with it.
+                if (mask & 0x8000 != 0 and std.mem.readInt(i32, buf[at - 16 - len ..][0..4], .little) == self.conf_wd) {
+                    self.addConfigWatch(etc);
+                    changed = true;
+                }
                 for (names) |wanted| if (std.mem.eql(u8, name, wanted)) {
                     changed = true;
                 };
@@ -2214,6 +2236,10 @@ pub const Console = struct {
             };
             self.sessionCheck(nowMs(), &dirty);
             self.titleCheck(nowMs(), &dirty);
+            if (self.commands_kill_at) |at| if (nowMs() >= at) {
+                self.commands_kill_at = null;
+                self.running.killEnded();
+            };
             if (self.notice_until) |t| if (nowMs() >= t) {
                 self.notice_until = null;
                 self.markAll();
@@ -2270,8 +2296,10 @@ pub const Console = struct {
                 self.record_began + @as(i64, self.settings.record_max_minutes) * 60_000;
         }
         if (self.settings.record_max_minutes == 0 and !(self.have_display and !self.blanked and self.hold_until == null)) frame_due = null;
+        // A frame stuck on its way must not put off the time limit.
+        if (self.recorder.pending() and self.settings.record_max_minutes > 0) frame_due = self.record_began + @as(i64, self.settings.record_max_minutes) * 60_000;
         const camera_due: ?i64 = if (self.camera.active()) self.camera_frame_at + @as(i64, if (self.camera_changed) record.frame_ms else record.idle_frame_ms) else null;
-        for ([_]?i64{ camera_due, self.session_check_at, self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at, self.flip_retry_at, self.notice_until, self.hotplug_at, self.screens_at, self.title_check_at, frame_due, if (self.popup) |p| p.until else null }) |deadline| {
+        for ([_]?i64{ camera_due, self.session_check_at, self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at, self.flip_retry_at, self.notice_until, self.hotplug_at, self.screens_at, self.title_check_at, self.commands_kill_at, frame_due, if (self.popup) |p| p.until else null }) |deadline| {
             const left = @max(0, (deadline orelse continue) - nowMs());
             ms = if (ms < 0) left else @min(ms, left);
         }
@@ -2301,6 +2329,10 @@ pub const Console = struct {
                     dirty.* = true;
                 },
                 vtmod.SIGCHLD => {
+                    if (self.recorder.exited()) {
+                        self.recordingFailed();
+                        dirty.* = true;
+                    }
                     for (&self.endings) |*e| _ = e.reap();
                     for (&self.followers) |*f| if (!f.alive()) {
                         _ = f.reap();
@@ -2670,6 +2702,11 @@ pub const Console = struct {
                 const wanted_x = self.pointer_x +| m.dx;
                 self.pointer_x = std.math.clamp(wanted_x, 0, @as(i32, @intCast(self.out.width())) - 1);
                 self.pointer_y = std.math.clamp(self.pointer_y + m.dy, 0, @as(i32, @intCast(self.out.height())) - 1);
+                // Parked, the pointer only moves: it takes a click or a key to say where typing goes.
+                if (self.parked) {
+                    dirty.* = true;
+                    return;
+                }
                 self.pointerMoved(dirty);
                 self.pushEdge(wanted_x -| self.pointer_x);
             },
@@ -2677,6 +2714,10 @@ pub const Console = struct {
                 self.pointer_visible = true;
                 self.pointer_x = @intCast(@as(u32, p.x) * (self.out.width() - 1) / 65535);
                 self.pointer_y = @intCast(@as(u32, p.y) * (self.out.height() - 1) / 65535);
+                if (self.parked) {
+                    dirty.* = true;
+                    return;
+                }
                 self.pointerMoved(dirty);
             },
             .button => |b| self.handleButton(b.code, b.pressed, dirty),
@@ -2883,7 +2924,10 @@ pub const Console = struct {
     fn pasteText(self: *Console, text: []const u8) void {
         if (text.len == 0 or !self.login_running) return;
         const copy = self.allocator.dupe(u8, text) catch return;
-        defer self.allocator.free(copy);
+        defer {
+            std.crypto.secureZero(u8, copy);
+            self.allocator.free(copy);
+        }
         const opts = vt.input.PasteOptions.fromTerminal(&self.term);
         const parts = vt.input.encodePaste(copy, opts);
         self.send(&parts);
@@ -3140,7 +3184,6 @@ pub const Console = struct {
                 }
             }
         };
-        const dir = saveDir(&dir_buf, self.settings.screenshot_dir, home, "Pictures") orelse return self.say("screenshot: the directory path is too long");
         // A user's session with no home to be found: writing as root where their settings say is no answer.
         if (home == null and self.session_uid != null) {
             log.warn("screenshot: user {d} has no passwd entry; none taken", .{self.session_uid.?});
@@ -3148,6 +3191,7 @@ pub const Console = struct {
         }
         const as_user: ?sys.FsUser = if (home != null) sys.enterFsUser(self.session_uid.?, gid) else null;
         defer if (as_user) |s| sys.leaveFsUser(s);
+        const dir = saveDir(&dir_buf, self.settings.screenshot_dir, home, "Pictures") orelse return self.say("screenshot: the directory path is too long");
         self.saveScreenshot(dir);
     }
 
@@ -3159,9 +3203,9 @@ pub const Console = struct {
         const bytes = a.alignedAlloc(u8, .fromByteUnits(4096), @as(usize, w) * h * 4) catch return self.say("screenshot: out of memory");
         defer a.free(bytes);
         const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = w * 4, .size = bytes.len, .width = w, .height = h, .pixels = bytes };
-        self.state.update(a, &self.term) catch return;
+        self.state.update(a, &self.term) catch return self.say("screenshot: the directory path is too long");
         self.paintScene(&buf);
-        const rgb = a.alloc(u8, @as(usize, w) * h * 3) catch return;
+        const rgb = a.alloc(u8, @as(usize, w) * h * 3) catch return self.say("screenshot: the directory path is too long");
         defer a.free(rgb);
         var o: usize = 0;
         for (0..h) |y| for (buf.row(@intCast(y))) |px| {
@@ -3180,11 +3224,11 @@ pub const Console = struct {
         const t = status.now(&host, self.vt_num, .{});
         var n: u32 = 1;
         while (n < 100) : (n += 1) {
-            var name: [256]u8 = undefined;
+            var name: [std.fs.max_path_bytes]u8 = undefined;
             const path = if (n == 1)
-                std.fmt.bufPrint(&name, "{s}/dkconsole-tty{d}-{d:0>4}{d:0>2}{d:0>2}-{d:0>2}{d:0>2}{d:0>2}.png", .{ dir, self.vt_num, t.year, t.month, t.day, t.hour, t.minute, t.second }) catch return
+                std.fmt.bufPrint(&name, "{s}/dkconsole-tty{d}-{d:0>4}{d:0>2}{d:0>2}-{d:0>2}{d:0>2}{d:0>2}.png", .{ dir, self.vt_num, t.year, t.month, t.day, t.hour, t.minute, t.second }) catch return self.say("screenshot: the directory path is too long")
             else
-                std.fmt.bufPrint(&name, "{s}/dkconsole-tty{d}-{d:0>4}{d:0>2}{d:0>2}-{d:0>2}{d:0>2}{d:0>2}-{d}.png", .{ dir, self.vt_num, t.year, t.month, t.day, t.hour, t.minute, t.second, n }) catch return;
+                std.fmt.bufPrint(&name, "{s}/dkconsole-tty{d}-{d:0>4}{d:0>2}{d:0>2}-{d:0>2}{d:0>2}{d:0>2}-{d}.png", .{ dir, self.vt_num, t.year, t.month, t.day, t.hour, t.minute, t.second, n }) catch return self.say("screenshot: the directory path is too long");
             if (sys.writePrivateFile(path, png)) {
                 log.info("screenshot saved: {s} ({d}x{d})", .{ path, w, h });
                 @memcpy(self.last_shot[0..path.len], path);
@@ -3544,6 +3588,7 @@ pub const Console = struct {
     /// Logout, or the console stopping: nothing a command started outlives the session.
     fn endCommands(self: *Console) void {
         self.running.end();
+        if (self.running.leaving()) self.commands_kill_at = nowMs() + command_grace_ms;
         self.popup = null;
     }
 
@@ -4476,7 +4521,7 @@ test "a user's file is read with their rights, and applies only while they are l
 
     c.user_doc = @import("tomlcfg.zig").Document.init(a);
     c.user_loaded = true;
-    c.loadUserDocFrom(path, uid, gid);
+    _ = c.loadUserDocFrom(path, uid, gid);
     // Applied only with a session: at the login prompt there is no user layer.
     var etc = try @import("tomlcfg.zig").Document.parse(a, "[console]\nstatus-bar = \"bottom\"\nlogin-program = \"/bin/login\"\n");
     defer etc.deinit();
@@ -4513,16 +4558,16 @@ test "a typo in the user's file keeps their last good settings; a deleted file c
     c.user_doc_uid = uid;
 
     try sys.writePrivateFile(path, "[console]\nstatus-bar = \"top\"\n");
-    c.loadUserDocFrom(path, uid, gid);
+    _ = c.loadUserDocFrom(path, uid, gid);
     try std.testing.expectEqualStrings("top", c.user_doc.get("console", "status-bar").?);
     // Saved half way through an edit: the last good settings stay.
     _ = sys.unlink(z.ptr);
     try sys.writePrivateFile(path, "[console\nstatus-bar = ");
-    c.loadUserDocFrom(path, uid, gid);
+    _ = c.loadUserDocFrom(path, uid, gid);
     try std.testing.expectEqualStrings("top", c.user_doc.get("console", "status-bar").?);
     // The file is removed: the settings go with it.
     _ = sys.unlink(z.ptr);
-    c.loadUserDocFrom(path, uid, gid);
+    _ = c.loadUserDocFrom(path, uid, gid);
     try std.testing.expect(c.user_doc.get("console", "status-bar") == null);
 }
 

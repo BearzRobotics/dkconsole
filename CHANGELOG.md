@@ -6,6 +6,15 @@
 - A keyboard that went away while another device appeared no longer leaves Shift, Ctrl, Alt or a mouse button
   held, nor does one unplugged with keys that were already down when the console came to the front.
 - The Caps Lock and Num Lock lamps follow the keys.
+- A command that ignores the signal it gets at logout is killed 3 seconds later, instead of running on and
+  keeping one of the four command places.
+- An ffmpeg that stops by itself during a recording is noticed at once and its error logged, and a stalled
+  one no longer puts off `record-max-minutes`.
+- A screenshot with a long directory path saves, or says why not.
+- With separate screens and no screen holding the keyboard, moving the mouse no longer hands it to another.
+- `~/Pictures` and `~/Videos` are found in a home that root cannot look into (NFS with root squashed).
+- The console no longer watches a home directory that has just failed to answer, live settings reload keeps
+  working after `/etc/dkconsole` is replaced, and pasted text is wiped from memory.
 - The status bar names what is running: the new `{title}` field is the title the program in front has set
   (OSC 0 or 2), else its name; it is empty at the login prompt. The default `status-left` is now
   `{host}  tty{vt}  {title}  {help}`. A config that sets `status-left` needs `{title}` added.

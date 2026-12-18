@@ -94,6 +94,21 @@ pub const Recorder = struct {
         return self.fd >= 0;
     }
 
+    /// Whether ffmpeg has gone while still being recorded to; it is left to be waited for.
+    pub fn exited(self: *const Recorder) bool {
+        if (self.fd < 0 or self.pid <= 0) return false;
+        var path: [48]u8 = undefined;
+        const z = std.fmt.bufPrintSentinel(&path, "/proc/{d}/stat", .{self.pid}, 0) catch return false;
+        const fd = sys.open(z.ptr, 0, @as(c_uint, 0));
+        if (fd < 0) return false;
+        defer _ = sys.close(fd);
+        var text: [512]u8 = undefined;
+        const n = sys.read(fd, &text, text.len);
+        if (n <= 0) return false;
+        const after = std.mem.lastIndexOfScalar(u8, text[0..@intCast(n)], ')') orelse return false;
+        return after + 2 < n and text[after + 2] == 'Z';
+    }
+
     /// Part of a frame is still to be sent: poll `fd` for writing.
     pub fn pending(self: *const Recorder) bool {
         return self.fd >= 0 and self.sent < self.frame.len;
