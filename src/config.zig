@@ -121,7 +121,7 @@ pub const keys = [_]Key{
     // A second terminal over the top of the screen, and how much of the screen it takes.
     .{ .name = "bind-drop-down", .kind = .list, .default = binds.defaults[12] },
     .{ .name = "drop-down-height", .kind = .int, .default = "50", .min = 20, .max = 90 },
-    .{ .name = "bind-next-screen", .kind = .list, .default = binds.defaults[12] },
+    .{ .name = "bind-next-screen", .kind = .list, .default = binds.defaults[13] },
     // A clock in a corner of the screen, with or without the status bar.
     .{ .name = "clock-overlay", .kind = .string, .default = "off", .choices = &.{ "off", "top-left", "top-right", "bottom-left", "bottom-right" } },
     .{ .name = "clock-overlay-text", .kind = .string, .default = "{date}  {time}" },
@@ -802,4 +802,8 @@ test "a lock written as an array, or for one console, holds" {
     defer one.deinit();
     try std.testing.expect(isLockedFor(&one, 2, "status-bar"));
     try std.testing.expect(!isLockedFor(&one, 3, "status-bar") and !isLockedFor(&one, 0, "status-bar"));
+}
+
+test "every key setting has its own action's default" {
+    for (binds.setting_names, binds.defaults) |name, default| try testing.expectEqualStrings(default, find(name).?.default);
 }
