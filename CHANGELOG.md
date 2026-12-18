@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0-rc9
 
 - `shared-clipboard` (on by default): text copied on one console can be pasted on the others the same user is
   logged in on. It is kept in `/run/dkconsole`, readable by root only, until the user's last session ends.
