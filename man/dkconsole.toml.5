@@ -123,14 +123,14 @@ COLORTERM for the login: "truecolor" or "24bit" tell programs they may send 24\-
 A line of text on the top or bottom row of the screen, outside the terminal's rows (programs see one row fewer): off, top or bottom. It follows the terminal's colours, swapped, and is redrawn once a minute, only while its VT is on screen; off, the console never wakes for it.
 .TP
 .B status\-left
-(default {host}  tty{vt}  {help})
+(default {host}  tty{vt}  {title}  {help})
 .br
-What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} follows date\-format, {time} is HH:MM (see clock\-24h), {help} is a reminder of the help key, Shift+F1, {battery} is the charge (+ on mains, LOW at 15% and under) and {net} the link in use (eth, wifi with signal bars, offline), both empty without the hardware, and {camera} is CAM while the webcam is on. While the bar or corner clock is on, a warning is also shown when the battery falls to 15% and to 5%. Anything else is shown as written; each is 200 bytes at most, and a longer one is refused.
+What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} follows date\-format, {time} is HH:MM (see clock\-24h), {help} is a reminder of the help key, Shift+F1, {battery} is the charge (+ on mains, LOW at 15% and under) and {net} the link in use (eth, wifi with signal bars, offline), both empty without the hardware, and {camera} is CAM while the webcam is on. {title} is what is running after a login: the title the program in front has set (up to 48 characters), else its name; nothing at the login prompt. While the bar or corner clock is on, a warning is also shown when the battery falls to 15% and to 5%. Anything else is shown as written; each is 200 bytes at most, and a longer one is refused.
 .TP
 .B status\-right
 (default {camera}  {net}  {battery}  {date}  {time})
 .br
-What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} follows date\-format, {time} is HH:MM (see clock\-24h), {help} is a reminder of the help key, Shift+F1, {battery} is the charge (+ on mains, LOW at 15% and under) and {net} the link in use (eth, wifi with signal bars, offline), both empty without the hardware, and {camera} is CAM while the webcam is on. While the bar or corner clock is on, a warning is also shown when the battery falls to 15% and to 5%. Anything else is shown as written; each is 200 bytes at most, and a longer one is refused.
+What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} follows date\-format, {time} is HH:MM (see clock\-24h), {help} is a reminder of the help key, Shift+F1, {battery} is the charge (+ on mains, LOW at 15% and under) and {net} the link in use (eth, wifi with signal bars, offline), both empty without the hardware, and {camera} is CAM while the webcam is on. {title} is what is running after a login: the title the program in front has set (up to 48 characters), else its name; nothing at the login prompt. While the bar or corner clock is on, a warning is also shown when the battery falls to 15% and to 5%. Anything else is shown as written; each is 200 bytes at most, and a longer one is refused.
 .TP
 .B clock\-24h
 (default false)

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- The status bar names what is running: the new `{title}` field is the title the program in front has set
+  (OSC 0 or 2), else its name; it is empty at the login prompt. The default `status-left` is now
+  `{host}  tty{vt}  {title}  {help}`. A config that sets `status-left` needs `{title}` added.
+- Characters no font has are drawn by the console instead of as a box: block and quadrant elements,
+  shades, braille, and the prompt, bullet, spinner and check marks terminal programs use. With a console
+  font such as Terminus, Claude Code and similar programs now show correctly.
+
 ## 0.7.0-rc8
 
 - `dkconsole recovery status` exits 1, not 0, when the crash records are there but the caller may not read them

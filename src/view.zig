@@ -78,6 +78,8 @@ pub const Frame = struct {
     vt_num: u32 = 0,
     /// Whether the webcam is on, for `{camera}`.
     camera: bool = false,
+    /// What is running, for `{title}`.
+    title: []const u8 = "",
 
     /// The bar's colours: the terminal's, swapped, unless the settings say otherwise.
     fn barColors(self: Frame) struct { fg: u32, bg: u32 } {
@@ -91,6 +93,7 @@ pub const Frame = struct {
         var f = status.now(host, self.vt_num, statusStyle(self.settings));
         f.help = helpHint(hint, &self.settings.binds);
         f.camera = if (self.camera) "CAM" else "";
+        f.title = self.title;
         f.battery = sensors.batteryText(&readings.battery, sensors.battery());
         f.net = sensors.netText(&readings.net, sensors.net());
         return f;

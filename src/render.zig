@@ -7,6 +7,7 @@
 const std = @import("std");
 const vt = @import("ghostty-vt");
 const psf = @import("psf.zig");
+const symbols = @import("symbols.zig");
 const ttf = @import("ttf.zig");
 const Canvas = @import("canvas.zig").Canvas;
 
@@ -64,6 +65,8 @@ pub const Renderer = struct {
         /// `x` and `y` place a glyph of another size in the cell, in font pixels.
         bitmap: struct { font: *const psf.Font, bitmap: []const u8, x: i32 = 0, y: i32 = 0, stretch: bool = false },
         coverage: []const u8,
+        /// No font has it: `symbols.zig` draws it.
+        drawn: u21,
     };
 
     pub fn glyphFor(self: *const Renderer, cp: u21, wide: bool, bold: bool) ?Glyph {
@@ -72,9 +75,16 @@ pub const Renderer = struct {
             if (self.faceGlyph(cp, wide, bold)) |g| return g;
             // A blank glyph in the main face (a space) has no coverage: not "missing".
             if (self.faces[0].has(cp)) return null;
-            return self.bitmapGlyph(cp) orelse self.fittedGlyph(cp);
+            return self.bitmapGlyph(cp) orelse self.lastGlyph(cp);
         }
-        return self.bitmapGlyph(cp) orelse self.faceGlyph(cp, wide, bold) orelse self.fittedGlyph(cp);
+        return self.bitmapGlyph(cp) orelse self.faceGlyph(cp, wide, bold) orelse self.lastGlyph(cp);
+    }
+
+    /// What no font of the cell's size has. Blocks are best drawn to measure; other marks are taken
+    /// from a font of about the size before being drawn here.
+    fn lastGlyph(self: *const Renderer, cp: u21) ?Glyph {
+        if (symbols.isCellShape(cp)) return .{ .drawn = cp };
+        return self.fittedGlyph(cp) orelse if (symbols.has(cp)) .{ .drawn = cp } else null;
     }
 
     fn faceGlyph(self: *const Renderer, cp: u21, wide: bool, bold: bool) ?Glyph {
@@ -209,6 +219,7 @@ pub const Renderer = struct {
                 switch (g) {
                     .bitmap => |b| if (b.stretch) self.blitStretched(buf, px, py, b.font, b.bitmap, fg, flags.bold) else self.blit(buf, px, py, b.font, b.bitmap, b.x, b.y, fg, flags.bold),
                     .coverage => |c| self.blend(buf, px, py, c, w, fg, bg),
+                    .drawn => |d| symbols.draw(buf, px, py, w, self.cell_h, self.scale, d, fg),
                 }
             } else if (!self.blank(cp)) self.box(buf, px, py, fg);
         }
@@ -226,6 +237,7 @@ pub const Renderer = struct {
         switch (glyph) {
             .bitmap => |b| if (b.stretch) self.blitStretched(buf, px, py, b.font, b.bitmap, fg, bold) else self.blit(buf, px, py, b.font, b.bitmap, b.x, b.y, fg, bold),
             .coverage => |c| self.blend(buf, px, py, c, w, fg, null),
+            .drawn => |d| symbols.draw(buf, px, py, w, self.cell_h, self.scale, d, fg),
         }
     }
 

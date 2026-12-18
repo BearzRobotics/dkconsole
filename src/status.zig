@@ -68,6 +68,8 @@ pub const Fields = struct {
     /// What `{battery}` and `{net}` say; empty on a machine with neither.
     battery: []const u8 = "",
     net: []const u8 = "",
+    /// What `{title}` says: what is running, by the title it set or its name.
+    title: []const u8 = "",
 };
 
 /// The host name goes into `host_buf`; the time is the local time.
@@ -136,12 +138,14 @@ fn expandTo(w: *std.Io.Writer, template: []const u8, f: Fields) !void {
             try w.writeAll(f.camera);
         } else if (std.mem.eql(u8, name, "net")) {
             try w.writeAll(f.net);
+        } else if (std.mem.eql(u8, name, "title")) {
+            try w.writeAll(f.title);
         } else {
             try w.writeAll(template[i .. end + 1]);
         }
         i = end + 1;
         // A field with nothing to say leaves no gap behind it.
-        if (w.end == before and (std.mem.eql(u8, name, "battery") or std.mem.eql(u8, name, "net") or std.mem.eql(u8, name, "camera"))) {
+        if (w.end == before and (std.mem.eql(u8, name, "battery") or std.mem.eql(u8, name, "net") or std.mem.eql(u8, name, "camera") or std.mem.eql(u8, name, "title"))) {
             while (i < template.len and template[i] == ' ') i += 1;
         }
     }
@@ -184,6 +188,44 @@ test "{battery} and {net}, and no gap when there is neither" {
     try testing.expectEqualStrings("13:07", expand(&buf, "{net}  {battery}  {time}", f));
     f.battery = "bat 50%";
     try testing.expectEqualStrings("bat 50%  13:07", expand(&buf, "{net}  {battery}  {time}", f));
+}
+
+test "{title}, and no gap when nothing runs" {
+    var buf: [64]u8 = undefined;
+    var f = sample;
+    try testing.expectEqualStrings("tty3  help", expand(&buf, "tty{vt}  {title}  help", f));
+    f.title = "vim";
+    try testing.expectEqualStrings("tty3  vim  help", expand(&buf, "tty{vt}  {title}  help", f));
+}
+
+/// A program's title or name, fit for the bar: whole characters, no control codes, and at most
+/// `max_title_chars` of them.
+pub fn cleanTitle(out: []u8, text: []const u8) []const u8 {
+    var view = std.unicode.Utf8View.init(text) catch return "";
+    var it = view.iterator();
+    var len: usize = 0;
+    var chars: usize = 0;
+    while (it.nextCodepointSlice()) |piece| {
+        const cp = std.unicode.utf8Decode(piece) catch break;
+        if (cp < 0x20 or (cp >= 0x7F and cp < 0xA0)) continue;
+        if (chars == max_title_chars or len + piece.len > out.len) break;
+        @memcpy(out[len..][0..piece.len], piece);
+        len += piece.len;
+        chars += 1;
+    }
+    return std.mem.trim(u8, out[0..len], " ");
+}
+
+pub const max_title_chars = 48;
+
+test "a title is cut to whole characters and loses control codes" {
+    var buf: [192]u8 = undefined;
+    try testing.expectEqualStrings("ab", cleanTitle(&buf, " a\x1b\nb "));
+    try testing.expectEqualStrings("", cleanTitle(&buf, "\xff\xfe"));
+    const long: [100]u8 = @splat('x');
+    try testing.expectEqual(@as(usize, max_title_chars), cleanTitle(&buf, &long).len);
+    var small: [4]u8 = undefined;
+    try testing.expectEqualStrings("\u{2733}", cleanTitle(&small, "\u{2733}\u{2733}"));
 }
 
 test "{help} reminds of the help key" {

@@ -77,8 +77,9 @@ clock-overlay-text = "{date}  {time}"
 # {battery} is the charge ("bat 87%", with + on mains, LOW at 15% and under) and {net} the link in use
 # (eth, wifi with signal bars, offline); both are empty on a machine without the hardware. {camera}
 # is CAM while the webcam is on. Anything
-# else is shown as written; each is 200 bytes at most.
-status-left = "{host}  tty{vt}  {help}"
+# else is shown as written; each is 200 bytes at most. {title} is what is running after a login: the
+# title the program in front has set, else its name.
+status-left = "{host}  tty{vt}  {title}  {help}"
 status-right = "{camera}  {net}  {battery}  {date}  {time}"
 # {time} on a 24-hour clock (true), or 12-hour with AM/PM (false).
 clock-24h = false

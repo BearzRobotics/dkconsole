@@ -154,6 +154,8 @@ fn saveDir(buf: []u8, configured: []const u8, home: ?[]const u8, usual: []const 
 /// How long a few words about recording stay on the screen.
 const notice_ms = 3000;
 
+/// How long after output what is running is looked up, for the status bar.
+const title_check_ms = 250;
 /// The shortest time between two screenshots.
 const screenshot_gap_ms = 1000;
 
@@ -433,6 +435,12 @@ pub const Console = struct {
     tiny_io: vt.TinyIo = .init,
     term: vt.Terminal = undefined,
     stream: vt.TerminalStream = undefined,
+    /// What `{title}` shows.
+    title_buf: [192]u8 = undefined,
+    title_len: usize = 0,
+    /// The process group that was in front when the terminal's title was set: the title is its own.
+    title_pgrp: c_int = 0,
+    title_check_at: ?i64 = null,
     state: vt.RenderState = .empty,
     /// While set, the program has asked for the screen to stay as it is.
     hold_until: ?i64 = null,
@@ -1064,6 +1072,7 @@ pub const Console = struct {
             .colors = &self.state.colors,
             .layout = .{ .cols = self.cols, .rows = self.rows, .origin_x = self.origin_x, .origin_y = self.origin_y, .bar_y = self.bar_y },
             .camera = self.camera.active(),
+            .title = self.title_buf[0..self.title_len],
             .vt_num = self.vt_num,
         };
     }
@@ -1792,6 +1801,7 @@ pub const Console = struct {
         e.render_hold = onRenderHold;
         e.clipboard_write = onClipboardWrite;
         e.bell = onBell;
+        e.title_changed = onTitle;
         e.device_attributes = onDeviceAttributes;
         e.size = onSizeReport;
         e.xtversion = onXtversion;
@@ -1825,6 +1835,9 @@ pub const Console = struct {
         self.sel = .{}; // the terminal its pin was in is gone
         self.pointer_visible = false;
         self.last_cursor = null;
+        self.title_len = 0;
+        self.title_pgrp = 0;
+        self.title_check_at = null;
         self.markAll();
     }
 
@@ -1859,6 +1872,47 @@ pub const Console = struct {
         // A failed write means the terminal has hung up; keeping the input
         // for whoever opens it next would be wrong.
         self.outbox.flush(self.allocator, &self.pty) catch self.outbox.clear(self.allocator);
+    }
+
+    fn onTitle(handler: *vt.TerminalStream.Handler) void {
+        const self = fromHandler(handler);
+        self.title_pgrp = if (self.login_running) tcgetpgrp(self.pty.fd()) else 0;
+        if (self.title_check_at == null) self.title_check_at = nowMs() + title_check_ms;
+    }
+
+    /// Looks up what is running, once it is due.
+    fn titleCheck(self: *Console, now: i64, dirty: *bool) void {
+        const at = self.title_check_at orelse return;
+        if (now < at) return;
+        self.title_check_at = null;
+        if (self.refreshTitle()) dirty.* = true;
+    }
+
+    /// Takes up what `{title}` should say now: the title the program in front has set, else its
+    /// name. Nothing before a login. Returns whether that changed.
+    fn refreshTitle(self: *Console) bool {
+        var buf: [192]u8 = undefined;
+        var comm: []u8 = &.{};
+        defer self.allocator.free(comm);
+        var text: []const u8 = "";
+        if (self.login_running and self.session_uid != null) {
+            const front = tcgetpgrp(self.pty.fd());
+            const set = self.term.getTitle() orelse "";
+            if (set.len > 0 and front == self.title_pgrp) {
+                text = status.cleanTitle(&buf, set);
+            } else if (front > 0) {
+                var path: [48]u8 = undefined;
+                const name = std.fmt.bufPrint(&path, "/proc/{d}/comm", .{front}) catch unreachable;
+                comm = sys.readFile(self.allocator, name, 64) catch &.{};
+                text = status.cleanTitle(&buf, std.mem.trimEnd(u8, comm, "\n"));
+            }
+        }
+        if (std.mem.eql(u8, text, self.title_buf[0..self.title_len])) return false;
+        @memcpy(self.title_buf[0..text.len], text);
+        self.title_len = text.len;
+        // Both frame buffers need it; the cells are as they were.
+        for (&self.damage) |*dm| dm.bar = true;
+        return true;
     }
 
     fn onRenderHold(handler: *vt.TerminalStream.Handler, hold: bool) void {
@@ -2155,6 +2209,7 @@ pub const Console = struct {
                 dirty = true;
             };
             self.sessionCheck(nowMs(), &dirty);
+            self.titleCheck(nowMs(), &dirty);
             if (self.notice_until) |t| if (nowMs() >= t) {
                 self.notice_until = null;
                 self.markAll();
@@ -2212,7 +2267,7 @@ pub const Console = struct {
         }
         if (self.settings.record_max_minutes == 0 and !(self.have_display and !self.blanked and self.hold_until == null)) frame_due = null;
         const camera_due: ?i64 = if (self.camera.active()) self.camera_frame_at + @as(i64, if (self.camera_changed) record.frame_ms else record.idle_frame_ms) else null;
-        for ([_]?i64{ camera_due, self.session_check_at, self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at, self.flip_retry_at, self.notice_until, self.hotplug_at, self.screens_at, frame_due, if (self.popup) |p| p.until else null }) |deadline| {
+        for ([_]?i64{ camera_due, self.session_check_at, self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at, self.flip_retry_at, self.notice_until, self.hotplug_at, self.screens_at, self.title_check_at, frame_due, if (self.popup) |p| p.until else null }) |deadline| {
             const left = @max(0, (deadline orelse continue) - nowMs());
             ms = if (ms < 0) left else @min(ms, left);
         }
@@ -2345,6 +2400,8 @@ pub const Console = struct {
             if (n == 0) break;
             self.feedPty(buf[0..n]);
             dirty.* = true;
+            // A program starting or ending writes, or is typed at: look once it has had time to.
+            if (self.title_check_at == null) self.title_check_at = nowMs() + title_check_ms;
             // Whoever the login is now, look soon: at the prompt it is root's, after a login the user's.
             if (!self.session_known and self.session_check_at == null) self.session_check_at = nowMs() + session_check_ms;
         }
@@ -3840,12 +3897,48 @@ test "a hung-up terminal with a running program does not spin the loop" {
         _ = poll(&fds, 1, if (wait < 0 or wait > 100) 100 else wait);
         if (fds[0].revents != 0) c.readPty(&dirty);
         c.sessionCheck(nowMs(), &dirty);
+        c.titleCheck(nowMs(), &dirty);
         wakes += 1;
     }
     try std.testing.expect(wakes < 100);
     try std.testing.expect(c.login_running);
     // What the program wrote after reopening the terminal still arrived.
     try std.testing.expect(try screenHas(c, "back"));
+}
+
+test "{title} is the program's title, else its name, and empty at the prompt" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    c.pty = try Pty.spawn(std.testing.allocator, .{
+        .path = "/bin/sh",
+        .argv = &.{ "sh", "-c", "read x; printf '\\033]0;my title\\007'; read x" },
+        .env = &.{"PATH=/usr/bin:/bin"},
+        .size = .{ .cols = 80, .rows = 24 },
+    });
+    c.login_running = true;
+    // Nothing is named before a login.
+    try std.testing.expect(!c.refreshTitle());
+    c.session_uid = std.c.getuid();
+    const deadline = nowMs() + 5000;
+    var dirty = false;
+    while (nowMs() < deadline and c.title_len == 0) {
+        _ = c.refreshTitle();
+        _ = poll(&[0]evdev.PollFd{}, 0, 10);
+    }
+    // /bin/sh's name, whichever shell it is.
+    try std.testing.expect(c.title_len > 0 and !std.mem.eql(u8, c.title_buf[0..c.title_len], "my title"));
+    c.send(&.{"\n"});
+    while (nowMs() < deadline and !std.mem.eql(u8, c.title_buf[0..c.title_len], "my title")) {
+        var fds = [1]evdev.PollFd{c.ptyPollFd(nowMs())};
+        _ = poll(&fds, 1, 50);
+        if (fds[0].revents != 0) c.readPty(&dirty);
+        c.titleCheck(nowMs(), &dirty);
+    }
+    try std.testing.expectEqualStrings("my title", c.title_buf[0..c.title_len]);
+    // A title left by a program no longer in front is not shown.
+    c.title_pgrp += 1;
+    try std.testing.expect(c.refreshTitle());
+    try std.testing.expect(!std.mem.eql(u8, c.title_buf[0..c.title_len], "my title"));
 }
 
 /// A screen of `w` by `h` pixels, as far as laying out text goes.
