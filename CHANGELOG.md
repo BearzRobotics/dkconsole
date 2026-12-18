@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A console held with Scroll Lock no longer looks hung: it says HELD at the top right, and typing lets the
+  output go on, as pressing Scroll Lock again does.
+
 ## 0.7.0-rc9
 
 - `shared-clipboard` (on by default): text copied on one console can be pasted on the others the same user is

@@ -482,7 +482,8 @@ pub const Console = struct {
     shared: clipboard.Clipboard = .{},
     wallpaper_began: i64 = 0,
     wallpaper_wait: i64 = wallpaper_wait_ms,
-    /// Scroll Lock: the program's output is left unread, so it waits, until pressed again.
+    /// Scroll Lock: the program's output is left unread, so it waits, until pressed again or
+    /// something is typed.
     output_held: bool = false,
     /// What the reboot key does; tests put their own here.
     boot_key: *const fn (*Console) void = ctrlAltDel,
@@ -2813,6 +2814,7 @@ pub const Console = struct {
     fn setOutputHeld(self: *Console, held: bool) void {
         self.output_held = held;
         kbd.setScrollLockLed(self.vtdev.fd, held);
+        self.markAll(); // the HELD mark comes or goes
     }
 
     /// What the kernel does for this key on its own console, which no longer sees the keyboard here:
@@ -2958,7 +2960,12 @@ pub const Console = struct {
         const out = keycompat.translate(self.key_profile, w.buffered());
         // Typing returns to the newest line; a key that sends nothing, or Shift or Ctrl alone, does not.
         if (out.len > 0 and ev.action != .release and !isModifierKey(code)) self.term.scrollViewport(.bottom);
-        if (out.len > 0) self.send(&.{out});
+        if (out.len > 0) {
+            // Typing ends a hold, unlike on the kernel's console: Scroll Lock is easily hit by
+            // accident, not every keyboard shows it, and a held screen looks like a hung one.
+            if (self.output_held and ev.action == .press and !isModifierKey(code)) self.setOutputHeld(false);
+            self.send(&.{out});
+        }
         dirty.* = true;
     }
 
@@ -3529,9 +3536,11 @@ pub const Console = struct {
         const recording = self.recorder.active();
         // The bar says CAM; without that, a mark here does.
         const camera = self.camera.active() and (self.bar_y == null or (std.mem.indexOf(u8, self.settings.status_left, "{camera}") == null and std.mem.indexOf(u8, self.settings.status_right, "{camera}") == null));
-        if (!recording and !camera and self.notice_until == null and !self.parked) return;
+        if (!recording and !camera and self.notice_until == null and !self.parked and !self.output_held) return;
         var text_buf: [48]u8 = undefined;
-        const text = std.fmt.bufPrint(&text_buf, " {s} ", .{if (recording)
+        const text = std.fmt.bufPrint(&text_buf, " {s} ", .{if (self.output_held)
+            "HELD: type or press Scroll Lock"
+        else if (recording)
             if (self.recorder.audio) "REC+MIC" else "REC"
         else if (self.parked)
             "keyboard off: click or next-screen key"
@@ -5614,6 +5623,18 @@ test "Scroll Lock holds the output, Alt+F keys never reach the program" {
     c.handleKey(70, 1, &dirty);
     try std.testing.expect(!c.output_held);
     c.handleKey(70, 0, &dirty);
+    // Typing ends the hold as well; Shift alone does not.
+    c.keymap.tables[0].?[30] = 0x0B61; // a
+    c.handleKey(70, 1, &dirty);
+    c.handleKey(70, 0, &dirty);
+    c.login_running = true;
+    c.handleKey(42, 1, &dirty);
+    c.handleKey(42, 0, &dirty);
+    try std.testing.expect(c.output_held);
+    c.handleKey(30, 1, &dirty);
+    c.handleKey(30, 0, &dirty);
+    try std.testing.expect(!c.output_held);
+    c.login_running = false;
     c.handleKey(56, 1, &dirty);
     try std.testing.expectEqual(kbd.ConsoleKey{ .vt = 2 }, c.decoder.consoleKey(60).?);
     try std.testing.expectEqual(kbd.ConsoleKey.previous_vt, c.decoder.consoleKey(105).?);

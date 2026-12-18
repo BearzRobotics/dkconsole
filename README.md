@@ -155,7 +155,8 @@ console has its own buffer, so nothing carries over to another tty. Hold Shift t
 program is using the mouse. Shift+F1 (or Ctrl+Alt+H) shows a box listing the console's keys (any key closes it);
 `{help}` in `status-left` or `status-right` adds a reminder of it to the status bar.
 The kernel console's own keys work as before: Alt+F1 to F12 (or Ctrl+Alt) switch tty, Alt+Left and Right
-go to the previous or next one, Scroll Lock holds the output and Ctrl+Alt+Del reboots.
+go to the previous or next one, Scroll Lock holds the output (until pressed again or something is typed; HELD is shown meanwhile) and
+Ctrl+Alt+Del reboots.
 
 ## Your own keys
 
