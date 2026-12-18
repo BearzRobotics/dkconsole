@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0-rc11
 
 - A drop-down terminal: F12 (`bind-drop-down`) shows or hides a second terminal over the top of the screen,
   logged in as who is logged in there, while the program underneath goes on. `drop-down-height` sets how much
