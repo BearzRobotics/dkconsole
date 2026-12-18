@@ -2169,7 +2169,11 @@ pub const Console = struct {
                     if (p.revents != 0) self.input.service(p.fd, &events);
                 }
                 for (events.items) |ev| {
+                    const locks = .{ self.decoder.caps, self.decoder.num };
                     if (self.have_display or self.lent) self.handleInput(ev, &dirty) else self.handleBlindInput(ev);
+                    if (locks[0] != self.decoder.caps or locks[1] != self.decoder.num) {
+                        kbd.setLockLeds(self.vtdev.fd, self.decoder.caps, self.decoder.num);
+                    }
                 }
             }
             if (fds[link_i].revents != 0) self.fromConsole(&dirty);

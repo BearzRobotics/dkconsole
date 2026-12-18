@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Letter shortcuts work on layouts that put letters on punctuation keys: on Dvorak, Ctrl+Shift+V did not paste.
+- A keyboard that went away while another device appeared no longer leaves Shift, Ctrl, Alt or a mouse button
+  held, nor does one unplugged with keys that were already down when the console came to the front.
+- The Caps Lock and Num Lock lamps follow the keys.
 - The status bar names what is running: the new `{title}` field is the title the program in front has set
   (OSC 0 or 2), else its name; it is empty at the login prompt. The default `status-left` is now
   `{host}  tty{vt}  {title}  {help}`. A config that sets `status-left` needs `{title}` added.

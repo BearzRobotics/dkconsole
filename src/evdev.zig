@@ -161,7 +161,10 @@ pub const Input = struct {
             self.watch_fd = inotify_init1(sys.O_CLOEXEC | sys.O_NONBLOCK);
             if (self.watch_fd >= 0) _ = inotify_add_watch(self.watch_fd, "/dev/input", 0x100); // IN_CREATE
         }
-        self.scan();
+        // Nothing is open yet, so nothing can be let go of.
+        var none: std.ArrayList(Event) = .empty;
+        defer none.deinit(self.allocator);
+        self.scan(&none);
     }
 
     /// The number of an `eventN` node, or null for anything else in /dev/input.
@@ -172,11 +175,12 @@ pub const Input = struct {
 
     /// Drops the devices that have gone, then opens every node not yet open. In this order: a keyboard
     /// plugged in again can get the number the old one still holds.
-    fn scan(self: *Input) void {
+    fn scan(self: *Input, out: *std.ArrayList(Event)) void {
         var i: usize = 0;
         while (i < self.devices.items.len) {
             var version: c_int = 0;
             if (sys.ioctl(self.devices.items[i].fd, EVIOCGVERSION, &version) < 0 and sys.errno() == 19) { // ENODEV
+                self.releaseKeys(&self.devices.items[i], null, out);
                 _ = sys.close(self.devices.items[i].fd);
                 _ = self.devices.swapRemove(i);
             } else i += 1;
@@ -193,13 +197,17 @@ pub const Input = struct {
     }
 
     /// Calls `down` for each key now held on a keyboard.
-    pub fn eachHeldKey(self: *const Input, context: anytype, down: fn (@TypeOf(context), u16) void) void {
-        for (self.devices.items) |d| {
+    pub fn eachHeldKey(self: *Input, context: anytype, down: fn (@TypeOf(context), u16) void) void {
+        for (self.devices.items) |*d| {
             if (d.kind != .keyboard) continue;
             var bits: [32]u8 = @splat(0);
             if (sys.ioctl(d.fd, EVIOCGKEY, &bits) < 0) continue;
             for (0..256) |code| {
-                if (bits[code / 8] & (@as(u8, 1) << @intCast(code % 8)) != 0) down(context, @intCast(code));
+                if (bits[code / 8] & (@as(u8, 1) << @intCast(code % 8)) != 0) {
+                    // So that its release is made up if the keyboard goes first.
+                    d.down.set(code);
+                    down(context, @intCast(code));
+                }
             }
         }
     }
@@ -328,7 +336,7 @@ pub const Input = struct {
     /// append the events. A device that went away is closed and dropped.
     pub fn service(self: *Input, fd: c_int, out: *std.ArrayList(Event)) void {
         if (fd == self.watch_fd) {
-            self.drainWatch();
+            self.drainWatch(out);
             return;
         }
         var index: ?usize = null;
@@ -467,7 +475,7 @@ pub const Input = struct {
         }
     }
 
-    fn drainWatch(self: *Input) void {
+    fn drainWatch(self: *Input, out: *std.ArrayList(Event)) void {
         var buf: [1024]u8 align(4) = undefined;
         while (true) {
             const n = sys.read(self.watch_fd, &buf, buf.len);
@@ -475,7 +483,7 @@ pub const Input = struct {
         }
         // devtmpfs may still be setting the node up; scanning again is cheap
         // and ignores devices that are already open.
-        self.scan();
+        self.scan(out);
     }
 };
 

@@ -226,13 +226,21 @@ pub const defaults = [action_count][]const u8{
     "super+tab",
 };
 
+fn onNumberPad(code: u16) bool {
+    return switch (code) {
+        55, 71...83, 96, 98, 117, 121 => true,
+        else => false,
+    };
+}
+
 /// The key a press counts as: a letter or digit is found where the layout puts it.
 pub fn keyOf(code: u16, unshifted: u21) u16 {
     if (unshifted < 128) {
         const byte = [1]u8{@intCast(unshifted)};
         if (std.ascii.isAlphanumeric(byte[0])) if (byText(&byte)) |n| {
-            // The number pad types digits too, and is not the digit row.
-            if (byCode(code) != null) return n.code;
+            // The number pad types digits too, and is not the digit row. Any other key counts:
+            // Dvorak has V, W, S and Z where US keyboards have punctuation.
+            if (!onNumberPad(code)) return n.code;
         };
     }
     return code;
@@ -387,4 +395,10 @@ test "a combination is written back as it is read, and the kernel's are known" {
     try std.testing.expectEqual(Kernel.usually, kernel(try parse("alt+left")));
     try std.testing.expectEqual(Kernel.free, kernel(try parse("ctrl+alt+h")));
     try std.testing.expectEqual(Kernel.free, kernel(try parse("shift+alt+f2")));
+}
+
+test "a letter on a punctuation key is that letter, a digit on the number pad is not" {
+    // US Dvorak: V is where a US keyboard has the full stop.
+    try std.testing.expectEqual(keyOf(47, 'v'), keyOf(52, 'v'));
+    try std.testing.expectEqual(@as(u16, 79), keyOf(79, '1'));
 }
