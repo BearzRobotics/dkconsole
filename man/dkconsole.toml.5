@@ -37,7 +37,7 @@ from the layer below applies. A file that cannot be read at all (not TOML) leave
 read from it in effect.
 .PP
 Users may set only how the console looks and feels (status bar and clock, colours, cursor, scrollbar,
-padding, font\-size, scale, visual\-bell, blank\-timeout, blank\-power\-off, key repeat, mouse, scrollback\-lines, font,
+padding, font\-size, scale, visual\-bell, blank\-timeout, blank\-power\-off, key repeat, mouse, shared\-clipboard, scrollback\-lines, font,
 fallback\-fonts, mode, display, osc52, screenshot\-dir, record\-dir, record\-max\-minutes, record\-audio, background\-image, background\-opacity, bind\-* except bind\-next\-screen, clock\-overlay*, and [commands]). A user's commands run with that user's rights. Files a user
 names (fonts, a background picture) are read with that user's rights. Settings that choose a program run
 or a file read with the console's rights
@@ -317,6 +317,11 @@ Repeats per second of a held key, 0 to 100, on every keyboard. 0 keeps the keybo
 .br
 false ignores mice and touchpads: no pointer, no selecting, no wheel.
 .TP
+.B shared\-clipboard
+(default true)
+.br
+Text selected, or set by a program (osc52), on one console can be pasted on the other consoles the same user is logged in on. Nothing is shared at the login prompt or between users. The text is kept in /run/dkconsole, readable by root only, and removed when the user's last session ends. Off, this console keeps its own.
+.TP
 .B bind\-copy
 (default ctrl+shift+c)
 .br
@@ -395,7 +400,7 @@ Flash a frame around the screen when a program rings the bell (BEL).
 .B locked
 (default (empty))
 .br
-Every user may keep their own settings in ~/.config/dkconsole/config.toml (same keys, a [console] table and [vt.N] tables); they apply while that user is logged in on a console and are taken off at logout. This file stays the default. A user may set only how the console looks and feels (the status bar and clock, colors, cursor, scrollbar, padding, max\-columns, max\-rows, font\-size, scale, visual\-bell, blank\-timeout, blank\-power\-off, key repeat, mouse, scrollback\-lines, font, fallback\-fonts, mode, display, osc52, screenshot\-dir, record\-dir, record\-max\-minutes, record\-audio, webcam\-autostart, background\-image, background\-opacity, bind\-* except bind\-next\-screen, clock\-overlay*, and [commands]); a user's commands run with that user's rights only. `locked` takes settings away from users as well: locked = "status\-bar, blank\-timeout" `dkconsole config tui` run without sudo edits the user's own file; root edits its own with \-\-user.
+Every user may keep their own settings in ~/.config/dkconsole/config.toml (same keys, a [console] table and [vt.N] tables); they apply while that user is logged in on a console and are taken off at logout. This file stays the default. A user may set only how the console looks and feels (the status bar and clock, colors, cursor, scrollbar, padding, max\-columns, max\-rows, font\-size, scale, visual\-bell, blank\-timeout, blank\-power\-off, key repeat, mouse, shared\-clipboard, scrollback\-lines, font, fallback\-fonts, mode, display, osc52, screenshot\-dir, record\-dir, record\-max\-minutes, record\-audio, webcam\-autostart, background\-image, background\-opacity, bind\-* except bind\-next\-screen, clock\-overlay*, and [commands]); a user's commands run with that user's rights only. `locked` takes settings away from users as well: locked = "status\-bar, blank\-timeout" `dkconsole config tui` run without sudo edits the user's own file; root edits its own with \-\-user.
 .SH FILES
 .TP
 .I /etc/dkconsole/config.toml

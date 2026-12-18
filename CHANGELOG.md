@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `shared-clipboard` (on by default): text copied on one console can be pasted on the others the same user is
+  logged in on. It is kept in `/run/dkconsole`, readable by root only, until the user's last session ends.
 - `blank-power-off` (off by default): a blanked screen also puts the monitor to sleep.
 - A `background-image` on a slow disk (one mounted on first use, say) no longer holds up the login prompt and
   the keyboard: it is read in a process of its own and appears when ready.

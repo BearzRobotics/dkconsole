@@ -87,6 +87,8 @@ pub const keys = [_]Key{
     .{ .name = "key-repeat-delay", .kind = .int, .default = "0", .min = 0, .max = 2000 },
     .{ .name = "key-repeat-rate", .kind = .int, .default = "0", .min = 0, .max = 100 },
     .{ .name = "mouse", .kind = .boolean, .default = "true" },
+    // A user's consoles share what is copied.
+    .{ .name = "shared-clipboard", .kind = .boolean, .default = "true" },
     // Power and bell: blank after this many idle seconds (0: never), and flash on BEL.
     .{ .name = "blank-timeout", .kind = .int, .default = "0", .min = 0, .max = 86400 },
     // A blanked screen also puts the monitor to sleep.
@@ -238,17 +240,17 @@ pub const Layers = struct {
 /// Nothing is done with more than the user's rights: their commands run as them, and their files
 /// are read as them. Not login-program, fallback, issue-file, term, image-memory or image-shared-memory.
 pub const user_keys = [_][]const u8{
-    "status-bar",         "status-left",      "status-right",       "clock-24h",
-    "clock-seconds",      "date-format",      "status-foreground",  "status-background",
-    "color-scheme",       "foreground",       "background",         "cursor-color",
-    "palette",            "bold-bright",      "cursor-style",       "cursor-blink",
-    "scrollbar",          "scrollback-lines", "padding",            "max-columns",
-    "max-rows",           "font-size",        "scale",              "visual-bell",
-    "blank-timeout",      "blank-power-off",  "key-repeat-delay",   "key-repeat-rate",
-    "mouse",              "font",             "fallback-fonts",     "mode",
-    "display",            "osc52",            "screenshot-dir",     "background-image",
-    "background-opacity", "record-dir",       "record-max-minutes", "clock-overlay",
-    "clock-overlay-text", "record-audio",     "webcam-autostart",
+    "status-bar",       "status-left",        "status-right",      "clock-24h",
+    "clock-seconds",    "date-format",        "status-foreground", "status-background",
+    "color-scheme",     "foreground",         "background",        "cursor-color",
+    "palette",          "bold-bright",        "cursor-style",      "cursor-blink",
+    "scrollbar",        "scrollback-lines",   "padding",           "max-columns",
+    "max-rows",         "font-size",          "scale",             "visual-bell",
+    "blank-timeout",    "blank-power-off",    "key-repeat-delay",  "key-repeat-rate",
+    "mouse",            "shared-clipboard",   "font",              "fallback-fonts",
+    "mode",             "display",            "osc52",             "screenshot-dir",
+    "background-image", "background-opacity", "record-dir",        "record-max-minutes",
+    "clock-overlay",    "clock-overlay-text", "record-audio",      "webcam-autostart",
     // Not the last binding, next-screen: it moves the keyboard between people's sessions.
 } ++ binds.setting_names[0 .. binds.setting_names.len - 1].*;
 
@@ -422,6 +424,7 @@ pub const Settings = struct {
     key_repeat_delay: u32,
     key_repeat_rate: u32,
     mouse: bool,
+    shared_clipboard: bool,
     blank_timeout: u32,
     blank_power_off: bool,
     visual_bell: bool,
@@ -506,6 +509,7 @@ pub const Settings = struct {
             .key_repeat_delay = L.int(layers, vt, "key-repeat-delay"),
             .key_repeat_rate = L.int(layers, vt, "key-repeat-rate"),
             .mouse = ini.parseBool(L.get(layers, vt, "mouse")) orelse true,
+            .shared_clipboard = ini.parseBool(L.get(layers, vt, "shared-clipboard")) orelse true,
             .blank_timeout = L.int(layers, vt, "blank-timeout"),
             .blank_power_off = ini.parseBool(L.get(layers, vt, "blank-power-off")) orelse false,
             .visual_bell = ini.parseBool(L.get(layers, vt, "visual-bell")) orelse false,

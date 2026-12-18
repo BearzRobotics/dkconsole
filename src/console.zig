@@ -23,6 +23,7 @@ const render = @import("render.zig");
 const sys = @import("sys.zig");
 const imgdecode = @import("imgdecode.zig");
 const wallpaper = @import("wallpaper.zig");
+const clipboard = @import("clipboard.zig");
 const png_mod = @import("png.zig");
 const terminfo = @import("terminfo.zig");
 const keycompat = @import("keycompat.zig");
@@ -477,6 +478,8 @@ pub const Console = struct {
     hotplug_missed: bool = false,
     /// Makes `background-image` ready, out of the loop's way.
     wallpaper: wallpaper.Loader = .{},
+    /// The logged-in user's clipboard, shared with their other consoles.
+    shared: clipboard.Clipboard = .{},
     wallpaper_began: i64 = 0,
     wallpaper_wait: i64 = wallpaper_wait_ms,
     /// Scroll Lock: the program's output is left unread, so it waits, until pressed again.
@@ -679,6 +682,7 @@ pub const Console = struct {
         self.stopWebcam("webcam off");
         self.endCommands();
         self.wallpaper.cancel();
+        self.shared.leave();
         if (self.running.leaving()) {
             _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 500_000_000 }, null);
             self.running.killEnded();
@@ -1885,6 +1889,30 @@ pub const Console = struct {
         self.primary.appendSlice(self.allocator, text) catch {};
     }
 
+    /// Something was copied here: for this console, and for the user's others.
+    fn copyText(self: *Console, text: []const u8) void {
+        self.setPrimary(text);
+        self.syncClipboard();
+        self.shared.put(text);
+    }
+
+    /// Only a logged-in user's consoles share, and only while the setting says so.
+    fn syncClipboard(self: *Console) void {
+        self.shared.join(if (self.settings.shared_clipboard) self.session_uid else null);
+    }
+
+    fn pasteClipboard(self: *Console) void {
+        self.syncClipboard();
+        if (self.shared.get(self.allocator)) |text| {
+            defer {
+                std.crypto.secureZero(u8, text);
+                self.allocator.free(text);
+            }
+            return self.pasteText(text);
+        }
+        self.pasteText(self.primary.items);
+    }
+
     fn fromHandler(handler: *vt.TerminalStream.Handler) *Console {
         const stream: *vt.TerminalStream = @fieldParentPtr("handler", handler);
         return @fieldParentPtr("stream", stream);
@@ -1978,7 +2006,7 @@ pub const Console = struct {
         if (!self.settings.osc52) return;
         for (write.contents) |c| {
             if (!std.mem.eql(u8, c.mime, "text/plain") or c.data.len > max_osc52_bytes) continue;
-            self.setPrimary(c.data);
+            self.copyText(c.data);
             return;
         }
     }
@@ -2125,6 +2153,7 @@ pub const Console = struct {
         if (self.session_uid != null) {
             self.session_uid = null;
             self.unwatchUser();
+            self.syncClipboard();
             var changed = false;
             self.reloadConfig(&changed);
         }
@@ -2402,6 +2431,7 @@ pub const Console = struct {
         defer a.free(old_display);
         log.info("{s} changed; reading it again", .{configtool.etcPath()});
         self.loadSettings();
+        self.syncClipboard();
         // Fonts and colours change on the next frame; `fallback` is read at start-up.
         const font_changed = !std.mem.eql(u8, old_font, self.settings.font) or
             !std.mem.eql(u8, old_fallbacks, self.settings.fallback_fonts) or
@@ -2889,7 +2919,7 @@ pub const Console = struct {
             const press = ev.action == .press;
             switch (action) {
                 .copy => if (press) self.copySelection(),
-                .paste => if (press) self.pasteText(self.primary.items),
+                .paste => if (press) self.pasteClipboard(),
                 .copy_mode => if (press) self.copyModeStart(dirty),
                 .help => if (press) self.setHelp(true, dirty),
                 .scroll_up, .scroll_down, .scroll_top, .scroll_bottom => if (ev.action != .release) {
@@ -3700,7 +3730,7 @@ pub const Console = struct {
             return;
         }
         if (button == .middle) {
-            if (pressed) self.pasteText(self.primary.items);
+            if (pressed) self.pasteClipboard();
             return;
         }
         // Right click copies what is selected: drag with the left button, then click the right.
@@ -3722,7 +3752,7 @@ pub const Console = struct {
     fn copySelection(self: *Console) void {
         const text = select.text(self.allocator, &self.term) orelse return;
         defer self.allocator.free(text);
-        self.setPrimary(text);
+        self.copyText(text);
     }
 };
 
@@ -5414,6 +5444,44 @@ test "background-image on a disk that does not answer holds nothing up, and come
     c.takeWallpaper();
     c.paintScene(&buf);
     try std.testing.expectEqual(@as(u32, 0x0000FF), buf.row(c.origin_y + 8)[c.origin_x + 4]);
+}
+
+test "what is copied reaches the user's other consoles, and nobody at a login prompt" {
+    const a = std.testing.allocator;
+    var db: [96]u8 = undefined;
+    clipboard.test_dir = sys.testPath(&db, "console-clipboard");
+    defer {
+        var pb: [128]u8 = undefined;
+        for ([_][]const u8{ "clipboard-1000.lock", "clipboard-1000" }) |name| {
+            const file = std.fmt.bufPrintSentinel(&pb, "{s}/{s}", .{ clipboard.test_dir, name }, 0) catch continue;
+            _ = std.c.unlink(file.ptr);
+        }
+        const dir = std.fmt.bufPrintSentinel(&pb, "{s}", .{clipboard.test_dir}, 0) catch unreachable;
+        _ = std.os.linux.rmdir(dir.ptr);
+        clipboard.test_dir = "";
+    }
+    const one = try testConsole(a);
+    defer destroyTestConsole(one);
+    const two = try testConsole(a);
+    defer destroyTestConsole(two);
+    defer one.shared.leave();
+    defer two.shared.leave();
+
+    // Nobody logged in: the text stays here.
+    one.copyText("at the prompt");
+    try std.testing.expect(!one.shared.held());
+
+    one.session_uid = 1000;
+    two.session_uid = 1000;
+    two.syncClipboard();
+    one.copyText("hello");
+    const got = two.shared.get(a) orelse return error.NothingShared;
+    defer a.free(got);
+    try std.testing.expectEqualStrings("hello", got);
+
+    two.settings.shared_clipboard = false;
+    two.syncClipboard();
+    try std.testing.expect(two.shared.get(a) == null);
 }
 
 test "blank-power-off sleeps the monitors with a blank screen, and only then" {

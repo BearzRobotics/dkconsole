@@ -230,6 +230,10 @@ bind-scroll-bottom = "shift+end"
 # Move the keyboard to the next monitor, with monitors = "separate".
 bind-next-screen = "super+tab"
 
+# Text copied on one of your consoles can be pasted on the others you are logged
+# in on. false: each console keeps its own.
+shared-clipboard = true
+
 # ---- Power and bell ----------------------------------------------------------
 # Seconds without input before the screen goes black, 0 to 86400 (0: never). Any key or
 # click wakes it and is not passed on; Shift+F2 blanks at once.
