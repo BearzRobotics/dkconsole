@@ -232,9 +232,11 @@ bind-next-screen = "super+tab"
 
 # ---- Power and bell ----------------------------------------------------------
 # Seconds without input before the screen goes black, 0 to 86400 (0: never). Any key or
-# click wakes it and is not passed on; Shift+F2 blanks at once. The screen is
-# drawn black; the display itself is not switched off.
+# click wakes it and is not passed on; Shift+F2 blanks at once.
 blank-timeout = 0
+# Whether a blanked screen also puts the monitor to sleep. Off, it is only drawn
+# black and the monitor stays on.
+blank-power-off = false
 # Flash a frame around the screen when a program rings the bell (BEL).
 visual-bell = false
 
@@ -243,7 +245,7 @@ visual-bell = false
 # keys, a [console] table and [vt.N] tables); they apply while that user is logged
 # in on a console and are taken off at logout. This file stays the default. A user
 # may set only how the console looks and feels (the status bar and clock, colors,
-# cursor, scrollbar, padding, font-size, scale, visual-bell, blank-timeout, key
+# cursor, scrollbar, padding, font-size, scale, visual-bell, blank-timeout, blank-power-off, key
 # repeat, mouse, scrollback-lines, font, fallback-fonts, mode, display, osc52,
 # screenshot-dir, record-dir, record-max-minutes, record-audio, background-image, background-opacity,
 # bind-* except bind-next-screen, clock-overlay*, and [commands]); a user's commands run with that user's rights only.

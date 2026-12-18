@@ -699,21 +699,35 @@ pub const Device = struct {
         _ = call(self.fd, IOCTL_DESTROY_DUMB, &DestroyDumb{ .handle = b.handle });
     }
 
-    /// Has a panel scale a smaller mode over the whole of itself; drivers otherwise tend to keep
-    /// its shape and leave bars. Not every driver offers the choice.
-    fn fillPanel(self: *Device, connector_id: u32) void {
+    /// The id of the connector's property of this name, if the driver offers it.
+    fn connectorProperty(self: *Device, connector_id: u32, name: []const u8) ?u32 {
         var ids: [64]u32 = undefined;
         var values: [64]u64 = undefined;
         var list: ObjProperties = .{ .props_ptr = @intFromPtr(&ids), .values_ptr = @intFromPtr(&values), .count = ids.len, .obj_id = connector_id, .obj_type = DRM_MODE_OBJECT_CONNECTOR };
-        if (!call(self.fd, IOCTL_OBJ_GETPROPERTIES, &list) or list.count > ids.len) return;
+        if (!call(self.fd, IOCTL_OBJ_GETPROPERTIES, &list) or list.count > ids.len) return null;
         for (ids[0..list.count]) |id| {
             var property: Property = .{ .prop_id = id };
             if (!call(self.fd, IOCTL_GETPROPERTY, &property)) continue;
-            if (!std.mem.eql(u8, std.mem.sliceTo(&property.name, 0), "scaling mode")) continue;
-            var set: SetConnectorProperty = .{ .value = DRM_MODE_SCALE_FULLSCREEN, .prop_id = id, .connector_id = connector_id };
-            if (!call(self.fd, IOCTL_SETPROPERTY, &set)) log.info("the panel keeps its shape when scaling (errno {d})", .{sys.errno()});
-            return;
+            if (std.mem.eql(u8, std.mem.sliceTo(&property.name, 0), name)) return id;
         }
+        return null;
+    }
+
+    /// Has a panel scale a smaller mode over the whole of itself; drivers otherwise tend to keep
+    /// its shape and leave bars. Not every driver offers the choice.
+    fn fillPanel(self: *Device, connector_id: u32) void {
+        const id = self.connectorProperty(connector_id, "scaling mode") orelse return;
+        var set: SetConnectorProperty = .{ .value = DRM_MODE_SCALE_FULLSCREEN, .prop_id = id, .connector_id = connector_id };
+        if (!call(self.fd, IOCTL_SETPROPERTY, &set)) log.info("the panel keeps its shape when scaling (errno {d})", .{sys.errno()});
+    }
+
+    /// Switches the monitor on a connector off (it sleeps) or back on.
+    pub fn setPower(self: *Device, connector_id: u32, on: bool) bool {
+        const id = self.connectorProperty(connector_id, "DPMS") orelse return false;
+        var set: SetConnectorProperty = .{ .value = if (on) 0 else 3, .prop_id = id, .connector_id = connector_id };
+        if (call(self.fd, IOCTL_SETPROPERTY, &set)) return true;
+        self.last_errno = sys.errno();
+        return false;
     }
 
     /// Show `fb` on the screen with a full mode set.

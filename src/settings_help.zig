@@ -78,6 +78,7 @@ pub const table = [_]Info{
     .{ .name = "key-repeat-delay", .group = "Input", .help = "Milliseconds before a held key repeats; 0 keeps the keyboard's own." },
     .{ .name = "key-repeat-rate", .group = "Input", .help = "Repeats per second of a held key; 0 keeps the keyboard's own." },
     .{ .name = "mouse", .group = "Input", .help = "Use the mouse or touchpad: pointer, selecting, scrolling. Off ignores them." },
+    .{ .name = "blank-power-off", .group = "Power and bell", .help = "A blanked screen also puts the monitor to sleep. Takes a few seconds to wake." },
     .{ .name = "blank-timeout", .group = "Power and bell", .help = "Seconds without input before the screen goes black; 0 never. Any key or click wakes it (Shift+F2 blanks at once)." },
     .{ .name = "visual-bell", .group = "Power and bell", .help = "Flash a frame around the screen when a program rings the bell." },
     .{ .name = "locked", .group = "Users", .help = "Settings users may not change in their own ~/.config/dkconsole/config.toml, separated by commas." },

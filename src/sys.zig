@@ -230,6 +230,16 @@ fn sendFile(out: i32, uid: u32, gid: u32, z: [:0]const u8) noreturn {
     }
 }
 
+/// Leaves this process able to open only what `uid` may, for a child that reads a file they
+/// named. False if it could not be done, and then nothing is to be read.
+pub fn readOnlyAs(uid: u32, gid: u32) bool {
+    dropGroups();
+    _ = setfsgid(gid);
+    _ = setfsuid(uid);
+    // setfsuid reports no failure: ask which id is in force.
+    return setfsuid(std.math.maxInt(c_uint)) == @as(c_int, @bitCast(uid));
+}
+
 /// The real user id of process `pid`, from /proc; null when it is gone or unreadable.
 pub fn processUid(allocator: std.mem.Allocator, pid: c_int) ?u32 {
     var pb: [48]u8 = undefined;

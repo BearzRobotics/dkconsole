@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `blank-power-off` (off by default): a blanked screen also puts the monitor to sleep.
+- A `background-image` on a slow disk (one mounted on first use, say) no longer holds up the login prompt and
+  the keyboard: it is read in a process of its own and appears when ready.
 - Letter shortcuts work on layouts that put letters on punctuation keys: on Dvorak, Ctrl+Shift+V did not paste.
 - A keyboard that went away while another device appeared no longer leaves Shift, Ctrl, Alt or a mouse button
   held, nor does one unplugged with keys that were already down when the console came to the front.

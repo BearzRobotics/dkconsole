@@ -22,6 +22,7 @@ const ttf = @import("ttf.zig");
 const render = @import("render.zig");
 const sys = @import("sys.zig");
 const imgdecode = @import("imgdecode.zig");
+const wallpaper = @import("wallpaper.zig");
 const png_mod = @import("png.zig");
 const terminfo = @import("terminfo.zig");
 const keycompat = @import("keycompat.zig");
@@ -163,8 +164,9 @@ const screenshot_gap_ms = 1000;
 
 /// A user's settings file is read up to this size.
 const user_config_max = 64 * 1024;
-/// The largest `background-image` file read.
-const background_file_max = 32 << 20;
+/// How long a frame waits for `background-image`. One that is ready by then is there from the
+/// start; a slower one (a disk still being mounted) comes when it comes.
+const wallpaper_wait_ms = 200;
 /// How long after the login prints something to look at who it belongs to.
 const session_check_ms = 300;
 /// How long the next key is read for the settings menu before it counts as usual again.
@@ -469,6 +471,14 @@ pub const Console = struct {
     last_shot_len: usize = 0,
     /// The screen is black for want of input (blank-timeout, or Shift+F2).
     blanked: bool = false,
+    /// The monitors have been told to sleep (blank-power-off).
+    powered_off: bool = false,
+    /// A monitor came or went while they slept: looked at on waking.
+    hotplug_missed: bool = false,
+    /// Makes `background-image` ready, out of the loop's way.
+    wallpaper: wallpaper.Loader = .{},
+    wallpaper_began: i64 = 0,
+    wallpaper_wait: i64 = wallpaper_wait_ms,
     /// Scroll Lock: the program's output is left unread, so it waits, until pressed again.
     output_held: bool = false,
     /// What the reboot key does; tests put their own here.
@@ -668,6 +678,7 @@ pub const Console = struct {
         self.stopRecording("recording saved");
         self.stopWebcam("webcam off");
         self.endCommands();
+        self.wallpaper.cancel();
         if (self.running.leaving()) {
             _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 500_000_000 }, null);
             self.running.killEnded();
@@ -1282,6 +1293,7 @@ pub const Console = struct {
             return self.takeDisplay();
         }
         if (shown == 0) return self.displayFailed();
+        self.setMonitorPower(true);
         self.back = 1;
         self.flip_pending = false;
         self.have_display = true;
@@ -1314,6 +1326,8 @@ pub const Console = struct {
     }
 
     fn freeBuffers(self: *Console) void {
+        // Never left asleep for whoever has the monitor next.
+        self.setMonitorPower(true);
         self.have_display = false;
         self.flip_pending = false;
         if (self.dev) |*d| {
@@ -1345,6 +1359,7 @@ pub const Console = struct {
         if (self.focused) self.reportFocus(false);
         self.takeBackAll();
         self.lent = false;
+        self.setMonitorPower(true); // while still the master
         if (self.dev) |*d| {
             d.dropMaster();
         }
@@ -2154,6 +2169,9 @@ pub const Console = struct {
             const hotplug_i = n;
             fds[n] = .{ .fd = self.hotplug_fd, .events = evdev.POLLIN, .revents = 0 };
             n += 1;
+            const wall_i = n;
+            fds[n] = .{ .fd = self.wallpaper.fd, .events = evdev.POLLIN, .revents = 0 };
+            n += 1;
             const follower_i = n;
             for (&self.followers) |*f| {
                 fds[n] = .{ .fd = f.sock, .events = evdev.POLLIN, .revents = 0 };
@@ -2201,8 +2219,19 @@ pub const Console = struct {
             if (fds[link_i].revents != 0) self.fromConsole(&dirty);
             for (0..self.followers.len) |i| if (fds[follower_i + i].revents != 0 and self.followers[i].alive()) self.fromScreen(i, &dirty);
             if (fds[hotplug_i].revents != 0 and screens.hotplugged(self.hotplug_fd)) self.hotplug_at = nowMs() + 700;
+            // Not if it was called off while the other events were handled.
+            if (fds[wall_i].revents != 0 and self.wallpaper.fd == fds[wall_i].fd) {
+                self.takeWallpaper();
+                self.markAll();
+                dirty = true;
+            }
             if (self.hotplug_at) |at| if (nowMs() >= at) {
                 self.hotplug_at = null;
+                // A monitor going to sleep may report itself gone: setting the mode would wake it.
+                if (self.powered_off) {
+                    self.hotplug_missed = true;
+                    continue;
+                }
                 if ((self.have_display or self.lent) and self.anyMonitor()) {
                     log.info("a monitor was plugged in or out", .{});
                     self.takeBackAll();
@@ -2254,6 +2283,7 @@ pub const Console = struct {
             self.recordTick(nowMs());
             self.cameraTick(nowMs());
             if (dirty) self.draw(now);
+            self.syncPower();
         }
     }
 
@@ -2463,6 +2493,11 @@ pub const Console = struct {
     fn draw(self: *Console, now: i64) void {
         _ = now;
         if (!self.have_display or self.hold_until != null) return;
+        // Asleep, there is nothing to draw to; woken, the monitors come first.
+        if (self.powered_off) {
+            if (self.blanked and self.settings.blank_power_off) return;
+            self.setMonitorPower(true);
+        }
         self.state.update(self.allocator, &self.term) catch return;
         // A picture shown, moved or taken away changes no cell, so say so here.
         const gen = self.state.imagePlacementsGeneration();
@@ -3018,43 +3053,68 @@ pub const Console = struct {
         self.dropBackdrop();
         self.backdrop_made = made;
         if (made == 0) return;
-        const began = nowMs();
-        self.makeBackdrop(path, w, h, color) catch |e| {
+        self.startWallpaper(path, w, h, color) catch |e| {
             log.warn("background-image {s}: not used ({s})", .{ path, @errorName(e) });
             return;
         };
-        log.info("background-image {s}: ready after {d} ms", .{ path, nowMs() - began });
+        if (self.wallpaper.wait(self.wallpaper_wait)) self.takeWallpaper();
     }
 
-    fn makeBackdrop(self: *Console, path: []const u8, w: u32, h: u32, color: u32) !void {
-        const a = self.allocator;
-        var uid: u32 = 0;
-        var gid: u32 = 0;
-        var home: []const u8 = "";
-        // A picture the user named is read with their rights, not root's.
+    fn startWallpaper(self: *Console, path: []const u8, w: u32, h: u32, color: u32) !void {
+        var job: wallpaper.Job = .{ .path = path, .width = w, .height = h, .color = color, .opacity = self.settings.background_opacity };
         if (self.settings.background_from_user) if (self.session_uid) |u| {
             const pw = std.c.getpwuid(u) orelse return error.UnknownUser;
-            uid = u;
-            gid = pw.gid;
-            if (pw.dir) |dir| home = std.mem.span(dir);
+            job.uid = u;
+            job.gid = pw.gid;
+            if (pw.dir) |dir| job.home = std.mem.span(dir);
         };
-        var pb: [std.fs.max_path_bytes]u8 = undefined;
-        const full = if (home.len > 0 and std.mem.startsWith(u8, path, "~/")) try std.fmt.bufPrint(&pb, "{s}/{s}", .{ home, path[2..] }) else path;
-        // A name written into the file with the shell's backslashes is understood as well.
-        var plain: [std.fs.max_path_bytes]u8 = undefined;
-        const bytes = sys.readFileAs(a, uid, gid, full, background_file_max) catch |e| switch (e) {
-            error.NotFound => try sys.readFileAs(a, uid, gid, config.unshell(&plain, full), background_file_max),
-            else => return e,
+        self.wallpaper_began = nowMs();
+        try self.wallpaper.start(self.allocator, job);
+    }
+
+    /// The child making the picture has finished.
+    fn takeWallpaper(self: *Console) void {
+        const path = self.settings.background_image;
+        const color = self.wallpaper.color;
+        var why: [64]u8 = @splat(0);
+        const pixels = self.wallpaper.take(self.allocator, &why) catch |e| {
+            log.warn("background-image {s}: not used ({s})", .{ path, if (e == error.NotUsed) std.mem.sliceTo(&why, 0) else @errorName(e) });
+            return;
         };
-        defer a.free(bytes);
-        const img = try imgdecode.decodeConfigured(a, bytes);
-        defer img.deinit(a);
-        try self.backdrop.make(a, w, h, img.rgba, img.width, img.height, color, self.settings.background_opacity);
+        self.backdrop.drop(self.allocator);
+        self.backdrop = .{ .pixels = pixels, .color = color };
+        log.info("background-image {s}: ready after {d} ms", .{ path, nowMs() - self.wallpaper_began });
     }
 
     fn dropBackdrop(self: *Console) void {
+        self.wallpaper.cancel();
         self.backdrop.drop(self.allocator);
         self.renderer.backdrop = null;
+    }
+
+    // ---- monitor power ---------------------------------------------------------
+
+    /// Sleeps the monitors once the black frame is up, and wakes them when it is over.
+    fn syncPower(self: *Console) void {
+        const off = self.have_display and self.blanked and self.settings.blank_power_off;
+        if (off == self.powered_off) return;
+        if (off and self.flip_pending) return; // the flip event brings us back
+        self.setMonitorPower(!off);
+    }
+
+    fn setMonitorPower(self: *Console, on: bool) void {
+        if (on != self.powered_off) return;
+        self.powered_off = !on;
+        log.debug("monitors: {s}", .{if (on) "on" else "off"});
+        if (self.dev) |*d| for (self.out.slice()) |*screen| {
+            if (screen.live and !d.setPower(screen.out.connector_id, on)) log.info("the monitor cannot be switched {s} (errno {d})", .{ if (on) "on" else "off", d.last_errno });
+        };
+        if (!on) return;
+        self.markAll();
+        if (self.hotplug_missed) {
+            self.hotplug_missed = false;
+            self.hotplug_at = nowMs();
+        }
     }
 
     /// Puts the picture behind this frame, if it is to have it.
@@ -3681,6 +3741,8 @@ fn testConsole(a: std.mem.Allocator) !*Console {
     // The tests' arithmetic is for 8x16 cells and no bar, whatever the shipped defaults are.
     c.settings.status_bar = "off";
     c.settings.font_size = 16;
+    // A picture is waited for, however slow the machine running the tests.
+    c.wallpaper_wait = 30_000;
     c.scheme = termcore.schemes.scheme("campbell");
     c.renderer.cell_w = 8;
     c.renderer.cell_h = 16;
@@ -5311,6 +5373,69 @@ test "background-image shows behind the text and not behind coloured cells" {
     try c.state.update(a, &c.term);
     c.paintScene(&buf);
     try std.testing.expectEqual(render.pack(c.state.colors.background), row[at]);
+}
+
+test "background-image on a disk that does not answer holds nothing up, and comes when it is read" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    c.out = .arrange(&.{.{ .connector_id = 0, .crtc_id = 0, .mm_width = 0, .mm_height = 0, .mode = std.mem.zeroInit(drm.ModeInfo, .{ .hdisplay = 640, .vdisplay = 400 }) }});
+    try c.buildLayout();
+    c.resizeTerminal();
+    const png = try @import("png.zig").encodeRgb(a, 1, 1, &.{ 0, 0, 255 });
+    defer a.free(png);
+    var path_name: [96]u8 = undefined;
+    const path = sys.testPath(&path_name, "test-slow-background.png");
+    try sys.writeFileAtomic(path, png);
+    defer _ = std.c.unlink(path);
+    const bytes = try a.alignedAlloc(u8, .fromByteUnits(4096), 640 * 400 * 4);
+    defer a.free(bytes);
+    const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = 640 * 4, .size = bytes.len, .width = 640, .height = 400, .pixels = bytes };
+    c.settings.background_image = path;
+    c.settings.background_opacity = 100;
+    c.stream.nextSlice("\x1b[?25l");
+    c.wallpaper_wait = 0;
+
+    wallpaper.stall_for_test = true;
+    defer wallpaper.stall_for_test = false;
+    try c.state.update(a, &c.term);
+    c.paintScene(&buf);
+    try std.testing.expect(c.wallpaper.busy());
+    try std.testing.expectEqual(render.pack(c.state.colors.background), buf.row(c.origin_y + 8)[c.origin_x + 4]);
+    // Taking the setting away calls the reader off.
+    c.settings.background_image = "";
+    c.paintScene(&buf);
+    try std.testing.expect(!c.wallpaper.busy());
+
+    wallpaper.stall_for_test = false;
+    c.settings.background_image = path;
+    c.paintScene(&buf);
+    try std.testing.expect(c.wallpaper.wait(30_000));
+    c.takeWallpaper();
+    c.paintScene(&buf);
+    try std.testing.expectEqual(@as(u32, 0x0000FF), buf.row(c.origin_y + 8)[c.origin_x + 4]);
+}
+
+test "blank-power-off sleeps the monitors with a blank screen, and only then" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    c.have_display = true;
+    c.blanked = true;
+    c.syncPower();
+    try std.testing.expect(!c.powered_off);
+    c.settings.blank_power_off = true;
+    c.flip_pending = true; // the black frame is not up yet
+    c.syncPower();
+    try std.testing.expect(!c.powered_off);
+    c.flip_pending = false;
+    c.syncPower();
+    try std.testing.expect(c.powered_off);
+    c.hotplug_missed = true;
+    c.blanked = false;
+    c.syncPower();
+    try std.testing.expect(!c.powered_off and c.hotplug_at != null);
+    c.have_display = false;
 }
 
 test "kitty graphics: a picture sized in cells has that size in a new terminal and after logout" {

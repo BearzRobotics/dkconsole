@@ -77,6 +77,7 @@ test {
     _ = @import("terminfo.zig");
     _ = @import("status.zig");
     _ = @import("symbols.zig");
+    _ = @import("wallpaper.zig");
     _ = @import("sensors.zig");
     _ = @import("webcam.zig");
     _ = @import("app.zig");

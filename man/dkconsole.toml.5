@@ -37,7 +37,7 @@ from the layer below applies. A file that cannot be read at all (not TOML) leave
 read from it in effect.
 .PP
 Users may set only how the console looks and feels (status bar and clock, colours, cursor, scrollbar,
-padding, font\-size, scale, visual\-bell, blank\-timeout, key repeat, mouse, scrollback\-lines, font,
+padding, font\-size, scale, visual\-bell, blank\-timeout, blank\-power\-off, key repeat, mouse, scrollback\-lines, font,
 fallback\-fonts, mode, display, osc52, screenshot\-dir, record\-dir, record\-max\-minutes, record\-audio, background\-image, background\-opacity, bind\-* except bind\-next\-screen, clock\-overlay*, and [commands]). A user's commands run with that user's rights. Files a user
 names (fonts, a background picture) are read with that user's rights. Settings that choose a program run
 or a file read with the console's rights
@@ -380,7 +380,12 @@ Move the keyboard to the next monitor, with monitors = separate. With one screen
 .B blank\-timeout
 (default 0)
 .br
-Seconds without input before the screen goes black, 0 to 86400 (0: never). Any key or click wakes it and is not passed on; Shift+F2 blanks at once. The screen is drawn black; the display itself is not switched off.
+Seconds without input before the screen goes black, 0 to 86400 (0: never). Any key or click wakes it and is not passed on; Shift+F2 blanks at once. The screen is drawn black; see blank\-power\-off to put the monitor to sleep as well.
+.TP
+.B blank\-power\-off
+(default false)
+.br
+A blanked screen also puts the monitor to sleep, after blank\-timeout or on bind\-blank. Off, the screen is only drawn black and the monitor stays on. A sleeping monitor takes a few seconds to wake.
 .TP
 .B visual\-bell
 (default false)
@@ -390,7 +395,7 @@ Flash a frame around the screen when a program rings the bell (BEL).
 .B locked
 (default (empty))
 .br
-Every user may keep their own settings in ~/.config/dkconsole/config.toml (same keys, a [console] table and [vt.N] tables); they apply while that user is logged in on a console and are taken off at logout. This file stays the default. A user may set only how the console looks and feels (the status bar and clock, colors, cursor, scrollbar, padding, max\-columns, max\-rows, font\-size, scale, visual\-bell, blank\-timeout, key repeat, mouse, scrollback\-lines, font, fallback\-fonts, mode, display, osc52, screenshot\-dir, record\-dir, record\-max\-minutes, record\-audio, webcam\-autostart, background\-image, background\-opacity, bind\-* except bind\-next\-screen, clock\-overlay*, and [commands]); a user's commands run with that user's rights only. `locked` takes settings away from users as well: locked = "status\-bar, blank\-timeout" `dkconsole config tui` run without sudo edits the user's own file; root edits its own with \-\-user.
+Every user may keep their own settings in ~/.config/dkconsole/config.toml (same keys, a [console] table and [vt.N] tables); they apply while that user is logged in on a console and are taken off at logout. This file stays the default. A user may set only how the console looks and feels (the status bar and clock, colors, cursor, scrollbar, padding, max\-columns, max\-rows, font\-size, scale, visual\-bell, blank\-timeout, blank\-power\-off, key repeat, mouse, scrollback\-lines, font, fallback\-fonts, mode, display, osc52, screenshot\-dir, record\-dir, record\-max\-minutes, record\-audio, webcam\-autostart, background\-image, background\-opacity, bind\-* except bind\-next\-screen, clock\-overlay*, and [commands]); a user's commands run with that user's rights only. `locked` takes settings away from users as well: locked = "status\-bar, blank\-timeout" `dkconsole config tui` run without sudo edits the user's own file; root edits its own with \-\-user.
 .SH FILES
 .TP
 .I /etc/dkconsole/config.toml

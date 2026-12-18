@@ -352,6 +352,21 @@ tests() {
     check "and the console still draws"           $TOOLS differ "$CACHE/m2_before.ppm" "$CACHE/m2_after.ppm"
     $TOOLS type 'dkconsole config set display ""; sleep 2\n'; settle 4
 
+    echo "== monitor sleep, and a background picture"
+    $TOOLS type 'dkconsole config set log-level debug; dkconsole config set blank-power-off true; sleep 1; echo POWER-SET > /dev/ttyS0\n'
+    wait_serial "POWER-SET" 60
+    $TOOLS mon "sendkey shift-f2"
+    check "a blanked screen switches the monitor off" wait_serial "tty1.*monitors: off" 30
+    $TOOLS mon "sendkey spc"
+    check "a key switches it back on"             wait_serial "tty1.*monitors: on" 30
+    check "the driver took both"                  bash -c "! grep -q 'monitor cannot be switched' serial.log"
+    settle 3; shot p1_woken
+    check "and the screen is drawn again"         wait_lit p1_woken 200 30
+    $TOOLS type 'clear; dkconsole config set background-image "$(ls /root/*.png | head -1)"\n'
+    check "a background picture is made ready"    wait_serial "tty1.*background-image .*: ready after" 60
+    $TOOLS type 'dkconsole config set background-image ""; dkconsole config set blank-power-off false; dkconsole config set log-level info; clear\n'
+    settle 3
+
     echo "== logout and a new login, with TERM=linux"
     $TOOLS type "f=/etc/dkconsole/config.toml; echo '[vt.1]' >> \$f; echo 'term = \"linux\"' >> \$f; echo 'colorterm = \"\"' >> \$f\n"
     settle 2
