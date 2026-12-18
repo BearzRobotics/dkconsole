@@ -41,11 +41,23 @@ pub fn userPath(buf: []u8) ?[]const u8 {
     return std.fmt.bufPrint(buf, "{s}/.config/dkconsole/config.toml", .{home}) catch null;
 }
 
+extern fn umask(mask: c_uint) c_uint;
+
+/// Whether `HOME` is a directory of someone other than root.
+fn othersHome() bool {
+    var b: [std.fs.max_path_bytes]u8 = undefined;
+    const z = sys.pathZ(&b, sys.env("HOME") orelse return false) orelse return false;
+    const linux = std.os.linux;
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(linux.AT.FDCWD, z.ptr, 0, .{ .UID = true }, &st)) != .SUCCESS) return false;
+    return st.uid != 0;
+}
+
 /// Why a user may not set `name` in their own file, or null when they may.
-pub fn userRefusal(etc: *const ini.Document, given: []const u8) ?[]const u8 {
+pub fn userRefusal(etc: *const ini.Document, vt: u32, given: []const u8) ?[]const u8 {
     const name = if (config.find(given)) |k| k.name else given;
     if (!config.userMay(name)) return "users may not set this one; it is for the administrator";
-    if (config.isLocked(etc, name)) return "the administrator has locked this setting";
+    if (config.isLockedFor(etc, vt, name)) return "the administrator has locked this setting";
     return null;
 }
 
@@ -149,6 +161,15 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) u8 {
         } else break;
     }
 
+    // Under `sudo -E` the home is still the caller's: root would leave files there that they
+    // cannot manage, wherever their links point.
+    if (user and sys.geteuid() == 0 and othersHome()) {
+        sys.print(err_fd, "dkconsole: --user is for your own settings; run it without sudo\n", .{});
+        return 1;
+    }
+    // The system's settings are for everyone to read, whatever root's umask says.
+    if (!user) _ = umask(0o022);
+
     if (std.mem.eql(u8, cmd, "tui") and rest.len == 0) return tui.run(allocator, vt, user);
     var upbuf: [std.fs.max_path_bytes]u8 = undefined;
     const scope_path: []const u8 = if (user) (userPath(&upbuf) orelse {
@@ -188,7 +209,7 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) u8 {
     const target: *ini.Document = if (user) &mine else &etc;
 
     if (user and changes and rest.len >= 1) {
-        if (config.find(rest[0])) |_| if (userRefusal(&etc, rest[0])) |why| {
+        if (config.find(rest[0])) |_| if (userRefusal(&etc, vt, rest[0])) |why| {
             sys.print(err_fd, "dkconsole: {s}: {s}\n", .{ rest[0], why });
             return 1;
         };
@@ -200,7 +221,7 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) u8 {
             sys.print(err_fd, "dkconsole: commands are for every console; leave --vt out\n", .{});
             return 2;
         }
-        if (user and changes) if (userRefusal(&etc, commands.group)) |why| {
+        if (user and changes) if (userRefusal(&etc, vt, commands.group)) |why| {
             sys.print(err_fd, "dkconsole: {s}: {s}\n", .{ rest[0], why });
             return 1;
         };
@@ -407,7 +428,7 @@ pub fn audit(allocator: std.mem.Allocator, path: []const u8, user: bool, w: *std
             n += 1;
         }
     }
-    if (user and keys.len > 0) if (userRefusal(&etc_doc, commands.group)) |why| {
+    if (user and keys.len > 0) if (userRefusal(&etc_doc, 0, commands.group)) |why| {
         w.print("[commands]: ignored, {s}\n", .{why}) catch {};
         n += 1;
     };
@@ -449,7 +470,7 @@ pub fn audit(allocator: std.mem.Allocator, path: []const u8, user: bool, w: *std
                 w.print("[{s}] {s} = {s}: {s}\n", .{ g, written, text, why }) catch {};
                 n += 1;
             }
-            if (user) if (userRefusal(&etc_doc, k.name)) |why| {
+            if (user) if (userRefusal(&etc_doc, vt, k.name)) |why| {
                 w.print("[{s}] {s}: ignored, {s}\n", .{ g, written, why }) catch {};
                 n += 1;
             };
@@ -560,7 +581,7 @@ pub fn change(allocator: std.mem.Allocator, path: []const u8, user: bool, vt: u3
         problem.set("'{s}' refused: {s}", .{ v, why });
         return false;
     };
-    if (user and !userAllowed(allocator, name, problem)) return false;
+    if (user and !userAllowed(allocator, vt, name, problem)) return false;
     const lock = lockForChange(path, user);
     defer if (lock) |fd| {
         _ = sys.close(fd);
@@ -580,7 +601,7 @@ pub fn change(allocator: std.mem.Allocator, path: []const u8, user: bool, vt: u3
 }
 
 /// Whether a user may change `name` in their own file just now.
-fn userAllowed(allocator: std.mem.Allocator, name: []const u8, problem: *Problem) bool {
+fn userAllowed(allocator: std.mem.Allocator, vt: u32, name: []const u8, problem: *Problem) bool {
     var etc_doc = loadDoc(allocator, etcPath(), problem) catch {
         var keep: [200]u8 = undefined;
         const why = std.fmt.bufPrint(&keep, "{s}", .{problem.text()}) catch "";
@@ -588,7 +609,7 @@ fn userAllowed(allocator: std.mem.Allocator, name: []const u8, problem: *Problem
         return false;
     };
     defer etc_doc.deinit();
-    if (userRefusal(&etc_doc, name)) |why| {
+    if (userRefusal(&etc_doc, vt, name)) |why| {
         problem.set("{s}", .{why});
         return false;
     }
@@ -635,7 +656,7 @@ pub fn changeCommand(allocator: std.mem.Allocator, path: []const u8, user: bool,
         problem.set("{s}", .{commands.explainRefusal(e)});
         return false;
     };
-    if (user and !userAllowed(allocator, commands.group, problem)) return false;
+    if (user and !userAllowed(allocator, 0, commands.group, problem)) return false;
     const lock = lockForChange(path, user);
     defer if (lock) |fd| {
         _ = sys.close(fd);
@@ -835,5 +856,5 @@ test "a file broken in these ways is not passed, and an older name is a user's t
     _ = sys.unlink(path);
     var etc = ini.Document.init(a);
     defer etc.deinit();
-    try std.testing.expect(userRefusal(&etc, "colors") == null);
+    try std.testing.expect(userRefusal(&etc, 0, "colors") == null);
 }

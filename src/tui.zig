@@ -360,7 +360,7 @@ pub const App = struct {
     }
 
     fn commandsRefused(self: *App) bool {
-        if (!self.user or !config.isLocked(&self.etc, commands.group)) return false;
+        if (!self.user or !config.isLockedFor(&self.etc, self.vt, commands.group)) return false;
         self.say(true, "the administrator has locked commands", .{});
         return true;
     }
@@ -1255,7 +1255,7 @@ pub const App = struct {
         self.say(false, "Saving {s} ...", .{key.name});
         if (self.redraw) |f| f(self);
         var problem: configtool.Problem = .{};
-        if (self.user and config.isLocked(&self.etc, key.name)) {
+        if (self.user and config.isLockedFor(&self.etc, self.vt, key.name)) {
             self.say(true, "{s}: the administrator has locked this setting", .{key.name});
             return;
         }
@@ -1277,7 +1277,7 @@ pub const App = struct {
     }
 
     fn locked(self: *const App) bool {
-        return self.user and config.isLocked(&self.etc, self.selected().name);
+        return self.user and config.isLockedFor(&self.etc, self.vt, self.selected().name);
     }
 
     /// Says why the selected setting cannot be changed from here, if it cannot.
@@ -1693,7 +1693,7 @@ pub const App = struct {
                 const shown_value = if (v.text.len == 0) emptyMeans(info.name) else v.text;
                 // Looking at one tty, the mark is for what is set for it alone.
                 const mine = if (self.vt != 0) self.ownForTty(self.vt, info.name) != null else if (self.user) v.source == .user else (v.source == .etc or v.source == .vt);
-                const is_locked = self.user and config.isLocked(&self.etc, info.name);
+                const is_locked = self.user and config.isLockedFor(&self.etc, self.vt, info.name);
                 const lock_note = "  (locked by the administrator)";
                 var others_buf: [64]u8 = undefined;
                 const others = if (self.vt == 0) self.ttysWithOwn(&others_buf, info.name) else "";

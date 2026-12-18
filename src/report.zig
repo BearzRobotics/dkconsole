@@ -50,6 +50,8 @@ fn showInput(allocator: std.mem.Allocator) void {
         return;
     };
     defer allocator.free(text);
+    // A device names itself: no control codes from it reach the terminal or the pasted report.
+    sys.scrub(text, true);
     var it = std.mem.splitScalar(u8, text, '\n');
     while (it.next()) |l| {
         if (std.mem.startsWith(u8, l, "N: ") or std.mem.startsWith(u8, l, "H: ")) sys.print(out, "{s}\n", .{l});

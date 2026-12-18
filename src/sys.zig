@@ -377,6 +377,7 @@ extern fn fsync(fd: c_int) c_int;
 extern fn flock(fd: c_int, operation: c_int) c_int;
 const O_EXCL = 0o200;
 const LOCK_EX = 2;
+const LOCK_NB = 4;
 
 /// The file `path` names, following symbolic links, so that writing replaces
 /// the file a link points at and leaves the link.
@@ -417,12 +418,14 @@ fn openDirectory(path: []const u8) c_int {
 pub fn lockDirectoryOf(path: []const u8) ?c_int {
     const fd = openDirectory(path);
     if (fd < 0) return null;
-    while (flock(fd, LOCK_EX) != 0) {
-        if (errno() == EINTR) continue;
-        _ = close(fd);
-        return null;
+    // Anyone who can read the directory can hold this lock: waited for, but not without end.
+    for (0..500) |_| {
+        if (flock(fd, LOCK_EX | LOCK_NB) == 0) return fd;
+        if (errno() != EINTR and errno() != EAGAIN) break;
+        _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 10_000_000 }, null);
     }
-    return fd;
+    _ = close(fd);
+    return null;
 }
 
 fn writeError() WriteError {

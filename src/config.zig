@@ -299,10 +299,18 @@ pub fn isLocked(etc: ?*const ini.Document, name: []const u8) bool {
     return isLockedIn(etc, group, name);
 }
 
+/// The same for one console: its `[vt.N]` list counts too.
+pub fn isLockedFor(etc: ?*const ini.Document, vt: u32, name: []const u8) bool {
+    var gbuf: [24]u8 = undefined;
+    const vt_group = std.fmt.bufPrint(&gbuf, "vt:{d}", .{vt}) catch "";
+    return isLocked(etc, name) or (vt != 0 and isLockedIn(etc, vt_group, name));
+}
+
 /// A `locked` list may use a setting's older name.
 fn isLockedIn(etc: ?*const ini.Document, table: []const u8, name: []const u8) bool {
     const d = etc orelse return false;
-    const list = d.get(table, "locked") orelse return false;
+    // A list that cannot be read, an array say, must not leave everything open.
+    const list = d.get(table, "locked") orelse return d.has(table, "locked");
     const wanted = if (find(name)) |k| k.name else name;
     var it = std.mem.tokenizeAny(u8, list, ", ");
     while (it.next()) |l| {
@@ -770,4 +778,15 @@ test "the shipped defaults name every setting, with the built-in value or one it
             return error.BadDefault;
         }
     }
+}
+
+test "a lock written as an array, or for one console, holds" {
+    const a = std.testing.allocator;
+    var arr = try ini.Document.parse(a, "[console]\nlocked = [\"font\"]\n");
+    defer arr.deinit();
+    try std.testing.expect(isLocked(&arr, "font") and isLocked(&arr, "status-bar"));
+    var one = try ini.Document.parse(a, "[vt.2]\nlocked = \"status-bar\"\n");
+    defer one.deinit();
+    try std.testing.expect(isLockedFor(&one, 2, "status-bar"));
+    try std.testing.expect(!isLockedFor(&one, 3, "status-bar") and !isLockedFor(&one, 0, "status-bar"));
 }

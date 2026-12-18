@@ -64,7 +64,13 @@ pub fn scan(allocator: std.mem.Allocator) ![][]u8 {
         for (out.items) |p| allocator.free(p);
         out.deinit(allocator);
     }
-    for (psf_dirs) |dir| try walk(allocator, dir, 0, false, &out);
+    // /lib is often a link to /usr/lib: a directory is listed once.
+    var seen: [psf_dirs.len]u64 = undefined;
+    for (psf_dirs, 0..) |dir, i| {
+        seen[i] = inode(dir);
+        if (seen[i] != 0 and std.mem.indexOfScalar(u64, seen[0..i], seen[i]) != null) continue;
+        try walk(allocator, dir, 0, false, &out);
+    }
     for (ttf_dirs) |dir| try walk(allocator, dir, 0, true, &out);
     std.mem.sort([]u8, out.items, {}, struct {
         fn lt(_: void, a: []u8, b: []u8) bool {
@@ -72,6 +78,14 @@ pub fn scan(allocator: std.mem.Allocator) ![][]u8 {
         }
     }.lt);
     return out.toOwnedSlice(allocator);
+}
+
+/// The directory's inode number, 0 when there is none.
+fn inode(dir: [:0]const u8) u64 {
+    const linux = std.os.linux;
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(linux.AT.FDCWD, dir.ptr, 0, .{ .INO = true }, &st)) != .SUCCESS) return 0;
+    return st.ino;
 }
 
 fn walk(allocator: std.mem.Allocator, dir: [:0]const u8, depth: u32, want_ttf: bool, out: *std.ArrayList([]u8)) !void {

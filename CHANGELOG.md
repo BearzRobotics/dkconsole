@@ -15,6 +15,13 @@
 - `~/Pictures` and `~/Videos` are found in a home that root cannot look into (NFS with root squashed).
 - The console no longer watches a home directory that has just failed to answer, live settings reload keeps
   working after `/etc/dkconsole` is replaced, and pasted text is wiped from memory.
+- A `locked` list that cannot be read (an array) locks every setting instead of none, and `config` and the
+  menu honour a `[vt.N] locked`.
+- A one-pixel-high font with the underline cursor no longer crashes the console.
+- `config --user` is refused under `sudo` with your own home, system settings are readable by everyone
+  whatever root's umask is, and a held lock on the settings directory delays a save by 5 seconds instead of
+  for ever.
+- `report` strips control codes from device names, and console fonts are listed once.
 - The status bar names what is running: the new `{title}` field is the title the program in front has set
   (OSC 0 or 2), else its name; it is empty at the login prompt. The default `status-left` is now
   `{host}  tty{vt}  {title}  {help}`. A config that sets `status-left` needs `{title}` added.

@@ -418,7 +418,7 @@ pub const Renderer = struct {
                 switch (cursor.?.style) {
                     .block => {},
                     .bar => fill(buf, cx, py, 2 * s, self.cell_h, cc),
-                    .underline => fill(buf, cx, py + self.cell_h - 2 * s, self.cell_w, 2 * s, cc),
+                    .underline => fill(buf, cx, py + (self.cell_h -| 2 * s), self.cell_w, 2 * s, cc),
                     .hollow => {
                         fill(buf, cx, py, self.cell_w, s, cc);
                         fill(buf, cx, py + self.cell_h - s, self.cell_w, s, cc);
