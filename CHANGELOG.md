@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0-rc12
 
 - `/etc/issue` colours: `\e{lightcyan}`, `\e{yellow}`, `\e{reset}` and the other names agetty knows now draw
   in colour (bold, underline and the rest too). They were shown as text (`lightcyan}`, `reset}`).
