@@ -120,6 +120,9 @@ max-columns = 0
 max-rows = 0
 # The banner shown before each login. \n \l \s \r \m \v \o \d \t \u \U \S \S{VAR}
 # and \e are expanded; a missing file shows nothing. Empty turns the banner off.
+# \e{name} sets a colour or attribute as in agetty (\e{lightcyan}text\e{reset}): reset, bold,
+# halfbright, underline, blink, reverse, black, red, green, brown, blue, magenta, cyan, gray,
+# lightgray, darkgray, lightred, lightgreen, yellow, lightblue, lightmagenta, lightcyan, white.
 issue-file = "/etc/issue"
 # linux (the Linux kernel console's own colours), campbell, one-half-dark,
 # solarized-dark or solarized-light. The older name `colors` still works.

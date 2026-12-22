@@ -215,7 +215,7 @@ The most rows of text to use, 0 to 1000 (0: as many as fit; a smaller number tha
 .B issue\-file
 (default /etc/issue)
 .br
-The banner shown before each login. \en \el \es \er \em \ev \eo \ed \et \eu \eU \eS \eS{VAR} and \ee are expanded; a missing file shows nothing. Empty turns the banner off.
+The banner shown before each login. \en \el \es \er \em \ev \eo \ed \et \eu \eU \eS \eS{VAR} and \ee are expanded; a missing file shows nothing. \ee alone is the ESC byte, so \ee[1m works. \ee{name} sets a colour or attribute as in agetty: reset, bold, halfbright, underline, blink, reverse, black, red, green, brown, blue, magenta, cyan, gray, lightgray, darkgray, lightred, lightgreen, yellow, lightblue, lightmagenta, lightcyan, white (for example \ee{lightcyan}sudo\ee{reset}). Put \ee{reset} after each colour. A name that is not listed is not a colour: it is dropped with the ESC byte and the rest is shown as text. Empty turns the banner off.
 .TP
 .B color\-scheme
 (default linux)

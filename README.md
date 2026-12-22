@@ -377,6 +377,10 @@ falling back because something did not work. Stopping or restarting the service 
 After the third failure within 60 s every start on that VT goes to the fallback getty until
 reboot or `recovery reset`.
 `/etc/issue` escapes: `\n \l \s \r \m \v \o \O \d \t \u \U \S \S{VAR} \4 \4{if} \6 \6{if} \e`.
+`\e` alone is the ESC byte (`\e[1m`). `\e{name}` is agetty's named colour or attribute: `reset`, `bold`, `halfbright`,
+`underline`, `blink`, `reverse`, and the colours `black red green brown blue magenta cyan gray lightgray darkgray
+lightred lightgreen yellow lightblue lightmagenta lightcyan white`. A name not in that list is not a colour: it is
+dropped with the ESC byte and the rest shows as text. Put `\e{reset}` after every colour.
 See `docs/HARDWARE-TESTING.md` before trying it on real hardware.
 
 ## Testing in QEMU
