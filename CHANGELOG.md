@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `/etc/issue` colours: `\e{lightcyan}`, `\e{yellow}`, `\e{reset}` and the other names agetty knows now draw
+  in colour (bold, underline and the rest too). They were shown as text (`lightcyan}`, `reset}`).
+
 ## 0.7.0-rc11
 
 - A drop-down terminal: F12 (`bind-drop-down`) shows or hides a second terminal over the top of the screen,
