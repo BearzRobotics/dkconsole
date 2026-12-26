@@ -11,6 +11,7 @@ const drm = @import("drm.zig");
 const terminfo = @import("terminfo.zig");
 const binds = @import("binds.zig");
 const commands = @import("commands.zig");
+const userscheme = @import("userscheme.zig");
 
 pub const group = "console";
 
@@ -27,6 +28,9 @@ pub const Key = struct {
     max: i64 = 0,
     /// Allowed values for a `.string` that is a choice; empty means any.
     choices: []const []const u8 = &.{},
+    /// `choices` are only the ones to offer: any other valid name is accepted too (colour schemes
+    /// can be files).
+    open_choices: bool = false,
 };
 
 pub const color_schemes = termcore.schemes.names;
@@ -60,7 +64,7 @@ pub const keys = [_]Key{
     .{ .name = "status-background", .kind = .string, .default = "" },
     // `color-scheme`, `cursor-style`, `scrollback-lines` and `osc52` are the
     // terminal settings DKTerm shares; see `Settings.resolve`.
-    .{ .name = "color-scheme", .alias = "colors", .kind = .string, .default = "campbell", .choices = &color_schemes },
+    .{ .name = "color-scheme", .alias = "colors", .kind = .string, .default = "campbell", .choices = &color_schemes, .open_choices = true },
     // Colours override the scheme's: "#rrggbb", or empty for the scheme's own.
     .{ .name = "foreground", .kind = .string, .default = "" },
     .{ .name = "background", .kind = .string, .default = "" },
@@ -111,6 +115,8 @@ pub const keys = [_]Key{
     .{ .name = "clock-overlay-text", .kind = .string, .default = "{date}  {time}" },
     // Settings a user may not change in their own file, separated by commas (see `user_keys`).
     .{ .name = "locked", .kind = .list, .default = "" },
+    // Whether a logged-in user's own files are read at all (settings, colour schemes, and what they name).
+    .{ .name = "user-settings", .kind = .boolean, .default = "true" },
     .{ .name = "image-memory", .kind = .int, .default = "256", .min = 0, .max = 4096 },
     .{ .name = "image-max-megapixels", .kind = .int, .default = "50", .min = 1, .max = 1000 },
 };
@@ -146,6 +152,7 @@ pub fn check(key: *const Key, value: []const u8) ?[]const u8 {
         .string, .list => {
             if (key.choices.len > 0) {
                 for (key.choices) |c| if (std.mem.eql(u8, c, value)) return null;
+                if (key.open_choices) return if (userscheme.validName(value)) null else "expected a scheme name: letters, digits, - and _";
                 return "not one of the known choices";
             }
             if (std.mem.eql(u8, key.name, "mode") and drm.ModeRequest.parse(value) == null) return "expected WIDTHxHEIGHT or WIDTHxHEIGHT@HZ";
@@ -377,12 +384,19 @@ pub const Settings = struct {
     blank_timeout: u32,
     visual_bell: bool,
     log_level: []const u8,
+    /// False: nothing of a user's is read (see `resolve`).
+    user_settings: bool,
     binds: binds.Table,
     commands: commands.Table,
     clock_overlay: []const u8,
     clock_overlay_text: []const u8,
 
-    pub fn resolve(layers: Layers, vt: u32) Settings {
+    pub fn resolve(all: Layers, vt: u32) Settings {
+        // `user-settings = false` is the administrator's alone: it is read without the user's layer, and
+        // when it is off the user's layer is not used for anything.
+        const users_on = ini.parseBool(lookup(.{ .etc = all.etc, .defaults = all.defaults }, vt, find("user-settings").?).text) orelse true;
+        var layers = all;
+        if (!users_on) layers.user = null;
         const L = struct {
             fn get(l: Layers, v: u32, name: []const u8) []const u8 {
                 return lookup(l, v, find(name).?).text;
@@ -413,6 +427,7 @@ pub const Settings = struct {
             .display = L.get(layers, vt, "display"),
             .login_program = L.get(layers, vt, "login-program"),
             .login_preserve_env = ini.parseBool(L.get(layers, vt, "login-preserve-env")) orelse true,
+            .user_settings = users_on,
             .term = L.get(layers, vt, "term"),
             .colorterm = L.get(layers, vt, "colorterm"),
             .issue_file = L.get(layers, vt, "issue-file"),
@@ -497,7 +512,7 @@ test "vt section beats console section beats defaults file" {
 }
 
 test "invalid values fall back instead of failing" {
-    var etc = try ini.Document.parse(testing.allocator, "[console]\nscale = 7\ncolors = \"neon\"\ncursor-blink = \"maybe\"\nscrollback-lines = -3\n");
+    var etc = try ini.Document.parse(testing.allocator, "[console]\nscale = 7\ncolors = \"ne on\"\ncursor-blink = \"maybe\"\nscrollback-lines = -3\n");
     defer etc.deinit();
     const s = Settings.resolve(.{ .etc = &etc }, 1);
     try testing.expectEqual(@as(u32, 1), s.scale);
@@ -522,7 +537,7 @@ test "check explains refusals" {
     try testing.expect(check(find("fallback").?, "agetty tty%N") != null);
     try testing.expect(check(find("fallback").?, "") != null);
     try testing.expect(check(find("colors").?, "campbell") == null);
-    try testing.expect(check(find("colors").?, "x") != null);
+    try testing.expect(check(find("colors").?, "x y") != null);
     try testing.expect(check(find("cursor-blink").?, "true") == null);
 }
 
@@ -538,6 +553,25 @@ test "term and colorterm: defaults, a bad name, and unsetting colorterm" {
     // A name that is not a terminfo name is skipped, not passed to the login.
     try testing.expectEqualStrings("linux", Settings.resolve(.{ .etc = &etc }, 2).term);
     try testing.expect(check(find("colorterm").?, "yes") != null);
+}
+
+test "user-settings = false keeps every file of a user's out, and only /etc can say so" {
+    var etc = try ini.Document.parse(testing.allocator, "[console]\nstatus-bar = \"top\"\nuser-settings = false\n");
+    defer etc.deinit();
+    var user = try ini.Document.parse(testing.allocator, "[console]\nstatus-bar = \"bottom\"\nuser-settings = true\nfont-size = 32\n");
+    defer user.deinit();
+    const off = Settings.resolve(.{ .user = &user, .etc = &etc }, 1);
+    try testing.expect(!off.user_settings);
+    try testing.expectEqualStrings("top", off.status_bar);
+    try testing.expectEqual(@as(u32, 0), off.font_size);
+    var on_etc = try ini.Document.parse(testing.allocator, "[console]\nstatus-bar = \"top\"\n");
+    defer on_etc.deinit();
+    const on = Settings.resolve(.{ .user = &user, .etc = &on_etc }, 1);
+    try testing.expect(on.user_settings);
+    try testing.expectEqualStrings("bottom", on.status_bar);
+    try testing.expectEqual(@as(u32, 32), on.font_size);
+    // A user's own `user-settings` is not theirs to set.
+    try testing.expect(!userMay("user-settings"));
 }
 
 test "login-preserve-env defaults on and can be turned off for one VT" {

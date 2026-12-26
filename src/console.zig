@@ -27,6 +27,7 @@ const terminfo = @import("terminfo.zig");
 const keycompat = @import("keycompat.zig");
 const binds = @import("binds.zig");
 const commands = @import("commands.zig");
+const userscheme = @import("userscheme.zig");
 const record = @import("record.zig");
 const status = @import("status.zig");
 const vtmod = @import("vt.zig");
@@ -460,7 +461,7 @@ pub const Console = struct {
     conf_wd: c_int = -1,
     /// Watches for the session's user, removed when they leave: their directory (or the nearest
     /// one there is), and where a linked `config.toml` really is.
-    user_wds: [2]c_int = @splat(-1),
+    user_wds: [3]c_int = @splat(-1),
     user_link_name: [256]u8 = undefined,
     user_link_len: usize = 0,
 
@@ -713,9 +714,15 @@ pub const Console = struct {
         var dbuf: [std.fs.max_path_bytes]u8 = undefined;
         self.reloadDoc(&self.defs_doc, configtool.defaultsPath(&dbuf));
         self.docs_loaded = true;
-        self.reloadUserDoc();
-        self.settings = config.Settings.resolve(.{ .user = if (self.session_uid != null) &self.user_doc else null, .etc = &self.etc_doc, .defaults = &self.defs_doc }, self.vt_num);
-        self.scheme = termcore.schemes.scheme(self.settings.color_scheme);
+        // `user-settings = false` (the administrator's, so read without the user's file) keeps every
+        // file of a user's unread: their settings, their colour schemes, and what those name.
+        const users_on = config.Settings.resolve(.{ .etc = &self.etc_doc, .defaults = &self.defs_doc }, self.vt_num).user_settings;
+        if (users_on) self.reloadUserDoc();
+        self.settings = config.Settings.resolve(.{ .user = if (users_on and self.session_uid != null) &self.user_doc else null, .etc = &self.etc_doc, .defaults = &self.defs_doc }, self.vt_num);
+        var home_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const owner = if (users_on) self.schemeOwner(&home_buf) else null;
+        self.scheme = userscheme.resolve(self.allocator, self.settings.color_scheme, owner, &termcore.schemefiles.system_dirs);
+        self.watchSchemes(owner);
         config.applyColors(&self.scheme, self.settings);
         sys.log_level = sys.parseLevel(self.settings.log_level);
         self.warnInvalidSettings();
@@ -725,6 +732,36 @@ pub const Console = struct {
             self.settings.mode_text,     self.settings.display,          self.settings.issue_file,
             self.settings.login_program,
         });
+    }
+
+    /// Watches the directories colour schemes are read from, so that a changed file applies at once.
+    /// A directory that is not there is not watched: a scheme made after that is seen at the next
+    /// settings change. The user's directory is dropped with the rest of the user's watches.
+    fn watchSchemes(self: *Console, owner: ?userscheme.Owner) void {
+        if (self.conf_watch < 0) return;
+        for (termcore.schemefiles.system_dirs) |d| _ = self.watchDir(d);
+        const o = owner orelse return;
+        var b: [std.fs.max_path_bytes]u8 = undefined;
+        const dir = termcore.schemefiles.userDir(&b, o.home, null) orelse return;
+        const wd = self.watchDir(dir);
+        if (wd >= 0) self.user_wds[2] = wd;
+    }
+
+    fn watchDir(self: *Console, path: []const u8) c_int {
+        var b: [std.fs.max_path_bytes]u8 = undefined;
+        const z = sys.pathZ(&b, path) orelse return -1;
+        return inotify_add_watch(self.conf_watch, z.ptr, in_file_changes | in_mask_add);
+    }
+
+    /// The logged-in user, whose scheme files come first; null before a login and for root, whose
+    /// own files are the system's. `home` holds the path the owner points at.
+    fn schemeOwner(self: *Console, home: *[std.fs.max_path_bytes]u8) ?userscheme.Owner {
+        const uid = self.session_uid orelse return null;
+        const pw = std.c.getpwuid(uid) orelse return null;
+        const dir = std.mem.span(pw.dir orelse return null);
+        if (dir.len > home.len) return null;
+        @memcpy(home[0..dir.len], dir);
+        return .{ .uid = uid, .gid = pw.gid, .home = home[0..dir.len] };
     }
 
     /// Reads the logged-in user's own settings, if there is a user: `~/.config/dkconsole/config.toml`,
@@ -813,6 +850,9 @@ pub const Console = struct {
         var changed = false;
         const etc = configtool.etcPath();
         const names = [_][]const u8{ std.fs.path.basename(etc), std.fs.path.basename(parentDir(etc)), "config.toml", "dkconsole", ".config" };
+        // The file of the colour scheme in use, in whichever scheme directory it changes.
+        var scheme_buf: [64]u8 = undefined;
+        const scheme_file = std.fmt.bufPrint(&scheme_buf, "{s}.toml", .{self.settings.color_scheme}) catch "";
         while (true) {
             const n = sys.read(self.conf_watch, &buf, buf.len);
             if (n <= 0) return changed;
@@ -827,6 +867,7 @@ pub const Console = struct {
                     changed = true;
                 };
                 if (self.user_link_len > 0 and std.mem.eql(u8, name, self.user_link_name[0..self.user_link_len])) changed = true;
+                if (scheme_file.len > 0 and std.mem.eql(u8, name, scheme_file)) changed = true;
             }
         }
     }

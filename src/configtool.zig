@@ -16,6 +16,7 @@ const terminfo = @import("terminfo.zig");
 const ttf = @import("ttf.zig");
 const sys = @import("sys.zig");
 const tui = @import("tui.zig");
+const userscheme = @import("userscheme.zig");
 
 const out_fd = 1;
 const err_fd = 2;
@@ -45,6 +46,8 @@ pub fn userRefusal(etc: *const ini.Document, given: []const u8) ?[]const u8 {
     const name = if (config.find(given)) |k| k.name else given;
     if (!config.userMay(name)) return "users may not set this one; it is for the administrator";
     if (config.isLocked(etc, name)) return "the administrator has locked this setting";
+    if (etc.get(config.group, "user-settings")) |v| if (ini.parseBool(v) == false)
+        return "the administrator has turned off users' own settings (user-settings = false); this would have no effect";
     return null;
 }
 
@@ -346,6 +349,12 @@ fn deepCheck(allocator: std.mem.Allocator, key: *const config.Key, value: []cons
     if (config.check(key, value)) |why| return why;
     if (std.mem.eql(u8, key.name, "term")) {
         if (!terminfo.exists(value)) return "no terminfo entry with that name on this system";
+    } else if (std.mem.eql(u8, key.name, "color-scheme")) {
+        // The caller's own files count too: a user sets their scheme, and root a system one.
+        const home = sys.env("HOME") orelse "";
+        const owner: userscheme.Owner = .{ .uid = std.c.geteuid(), .gid = std.c.getegid(), .home = home };
+        if (!userscheme.known(allocator, value, owner, &termcore.schemefiles.system_dirs))
+            return "no such scheme: not built in, and no NAME.toml in ~/.config/dkterm/schemes, /etc/dkterm/schemes or /usr/share/dkterm/schemes";
     } else if (std.mem.eql(u8, key.name, "background-image")) {
         if (value.len > 0 and !fileThere(value)) return "no such file";
     } else if (std.mem.eql(u8, key.name, "font")) {
@@ -729,7 +738,7 @@ test "the audit finds a bad value and a file that is not TOML, and passes a good
         var pb: [std.fs.max_path_bytes]u8 = undefined;
         if (sys.pathZ(&pb, path)) |z| _ = sys.unlink(z.ptr);
     }
-    try sys.writePrivateFile(path, "[console]\nscale = 9\nstatus-bar = \"top\"\n[vt.3]\ncolor-scheme = \"nope\"\n");
+    try sys.writePrivateFile(path, "[console]\nscale = 9\nstatus-bar = \"top\"\n[vt.3]\ncolor-scheme = \"no such\"\n");
     var w: std.Io.Writer = .fixed(&buf);
     try std.testing.expectEqual(@as(usize, 2), audit(a, path, false, &w));
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "[console] scale = 9") != null);
@@ -788,7 +797,7 @@ test "a file broken in these ways is not passed, and an older name is a user's t
     var path_name: [96]u8 = undefined;
     const path = sys.testPath(&path_name, "test-audit-more.toml");
     var buf: [1024]u8 = undefined;
-    for ([_][]const u8{ "console = 5\n", "[console]\ncolors = \"neon\"\n", "[vt.02]\nfont-size = 16\n" }) |text| {
+    for ([_][]const u8{ "console = 5\n", "[console]\ncolors = \"ne on\"\n", "[vt.02]\nfont-size = 16\n" }) |text| {
         _ = sys.unlink(path);
         try sys.writePrivateFile(path, text);
         var w: std.Io.Writer = .fixed(&buf);
