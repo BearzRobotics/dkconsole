@@ -117,6 +117,8 @@ pub const keys = [_]Key{
     .{ .name = "locked", .kind = .list, .default = "" },
     // Whether a logged-in user's own files are read at all (settings, colour schemes, and what they name).
     .{ .name = "user-settings", .kind = .boolean, .default = "true" },
+    // Before anyone has logged in, read none of the files the administrator named: font, picture, schemes.
+    .{ .name = "minimal", .kind = .boolean, .default = "false" },
     .{ .name = "image-memory", .kind = .int, .default = "256", .min = 0, .max = 4096 },
     .{ .name = "image-max-megapixels", .kind = .int, .default = "50", .min = 1, .max = 1000 },
 };
@@ -386,6 +388,7 @@ pub const Settings = struct {
     log_level: []const u8,
     /// False: nothing of a user's is read (see `resolve`).
     user_settings: bool,
+    minimal: bool,
     binds: binds.Table,
     commands: commands.Table,
     clock_overlay: []const u8,
@@ -428,6 +431,7 @@ pub const Settings = struct {
             .login_program = L.get(layers, vt, "login-program"),
             .login_preserve_env = ini.parseBool(L.get(layers, vt, "login-preserve-env")) orelse true,
             .user_settings = users_on,
+            .minimal = ini.parseBool(L.get(layers, vt, "minimal")) orelse false,
             .term = L.get(layers, vt, "term"),
             .colorterm = L.get(layers, vt, "colorterm"),
             .issue_file = L.get(layers, vt, "issue-file"),
@@ -665,7 +669,7 @@ test "a user's file overrides the system's for the settings a user may set, unle
     try testing.expect(check(find("locked").?, "not-a-setting") != null);
     // Everything a user may set is a real setting, and nothing dangerous is on the list.
     for (user_keys) |k| try testing.expect(find(k) != null);
-    for ([_][]const u8{ "login-program", "issue-file", "term", "colorterm", "fallback", "locked", "image-memory", "image-max-megapixels", "log-level", "login-preserve-env" }) |k| try testing.expect(!userMay(k));
+    for ([_][]const u8{ "login-program", "issue-file", "term", "colorterm", "fallback", "locked", "image-memory", "image-max-megapixels", "log-level", "login-preserve-env", "user-settings", "minimal" }) |k| try testing.expect(!userMay(k));
 }
 
 test "layout and date settings" {
