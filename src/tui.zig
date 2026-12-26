@@ -11,7 +11,9 @@
 const std = @import("std");
 
 extern fn access(path: [*:0]const u8, mode: c_int) c_int;
+const termcore = @import("termcore");
 const config = @import("config.zig");
+const userscheme = @import("userscheme.zig");
 const commands = @import("commands.zig");
 const binds = @import("binds.zig");
 const configtool = @import("configtool.zig");
@@ -1337,6 +1339,28 @@ pub const App = struct {
 
     /// Enter on a setting: a switch flips, a choice moves to the next one, and
     /// anything else is typed.
+    /// The next colour scheme: the built-in ones, then the scheme files there are (the system's, and
+    /// the caller's own).
+    fn cycleSchemes(self: *App, now: []const u8) void {
+        var files: std.ArrayList([]u8) = .empty;
+        defer {
+            for (files.items) |n| self.allocator.free(n);
+            files.deinit(self.allocator);
+        }
+        userscheme.fileNames(self.allocator, sys.env("HOME"), &termcore.schemefiles.system_dirs, &files);
+        const builtin_count = config.color_schemes.len;
+        const total = builtin_count + files.items.len;
+        var next: usize = 0;
+        for (0..total) |i| {
+            if (std.mem.eql(u8, self.schemeAt(i, files.items), now)) next = (i + 1) % total;
+        }
+        self.apply(self.schemeAt(next, files.items));
+    }
+
+    fn schemeAt(_: *App, i: usize, files: []const []u8) []const u8 {
+        return if (i < config.color_schemes.len) config.color_schemes[i] else files[i - config.color_schemes.len];
+    }
+
     fn activate(self: *App) void {
         const key = self.selected();
         if (self.refused()) return;
@@ -1347,6 +1371,8 @@ pub const App = struct {
         const now = self.current(key).text;
         if (key.kind == .boolean) {
             self.apply(if (std.mem.eql(u8, now, "true")) "false" else "true");
+        } else if (key.open_choices and std.mem.eql(u8, key.name, "color-scheme")) {
+            self.cycleSchemes(now);
         } else if (key.choices.len > 0) {
             const choices = key.choices;
             var next: usize = 0;
@@ -1441,7 +1467,7 @@ pub const App = struct {
                 'h' => self.handle(.left),
                 'l' => self.handle(.right),
                 ' ' => self.activate(),
-                'e' => if (self.selected().kind != .boolean and self.selected().choices.len == 0) self.startEditing() else self.activate(),
+                'e' => if (self.selected().kind != .boolean and (self.selected().choices.len == 0 or self.selected().open_choices)) self.startEditing() else self.activate(),
                 'r', 'd' => self.apply(null),
                 'f' => self.openBrowser(),
                 't', 'T' => self.tty_row = self.vt,

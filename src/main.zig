@@ -74,6 +74,7 @@ test {
     _ = @import("commands.zig");
     _ = @import("screens.zig");
     _ = @import("config.zig");
+    _ = @import("userscheme.zig");
     _ = @import("terminfo.zig");
     _ = @import("status.zig");
     _ = @import("symbols.zig");

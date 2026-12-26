@@ -124,8 +124,15 @@ max-rows = 0
 # halfbright, underline, blink, reverse, black, red, green, brown, blue, magenta, cyan, gray,
 # lightgray, darkgray, lightred, lightgreen, yellow, lightblue, lightmagenta, lightcyan, white.
 issue-file = "/etc/issue"
-# linux (the Linux kernel console's own colours), campbell, one-half-dark,
-# solarized-dark or solarized-light. The older name `colors` still works.
+# The colours the text uses: a built-in scheme (linux, the kernel console's own colours and the default; campbell, one-half-dark,
+# one-half-light, solarized-dark, solarized-light, tango-dark, tango-light,
+# breeze, xterm, dracula, gruvbox-dark, nord, monokai, tomorrow-night,
+# catppuccin-mocha), or the name of a scheme file, NAME.toml, in
+# ~/.config/dkterm/schemes (the user's own), /etc/dkterm/schemes or
+# /usr/share/dkterm/schemes; the first one found wins, and a file named like a
+# built-in scheme replaces it. A file has background, foreground and ansi (16
+# colours as "#rrggbb"); see termcore-schemes(7). A user's file is read with the
+# user's rights, when that user is logged in. The older name `colors` still works.
 color-scheme = "linux"
 # The cursor's shape unless a program chooses one: block, bar or underline.
 cursor-style = "block"
@@ -266,6 +273,10 @@ visual-bell = false
 # `dkconsole config tui` run without sudo edits the user's own file; root edits its
 # own with --user.
 locked = ""
+# false stops the console reading anything of a user's: their settings file,
+# their colour schemes, and the fonts, pictures and commands those name. Only
+# this file may set it. A user's `config set --user` then says it has no effect.
+user-settings = true
 
 # ---- Commands ----------------------------------------------------------------
 # Keys of your own, as many as you like, in a table of their own: "KEY" = "shell COMMAND" or

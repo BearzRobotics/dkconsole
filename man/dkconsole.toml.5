@@ -42,7 +42,7 @@ fallback\-fonts, mode, display, osc52, screenshot\-dir, record\-dir, record\-max
 names (fonts, a background picture) are read with that user's rights. Settings that choose a program run
 or a file read with the console's rights
 (login\-program, issue\-file, term, colorterm, fallback, locked, image\-memory, image\-max\-megapixels, image\-shared\-memory, log\-level,
-login\-preserve\-env) are the administrator's. The key
+login\-preserve\-env, user\-settings) are the administrator's. The key
 .B locked
 takes further settings away from users, for example
 .BR "locked = ""status\-bar, blank\-timeout""" .
@@ -220,7 +220,7 @@ The banner shown before each login. \en \el \es \er \em \ev \eo \ed \et \eu \eU 
 .B color\-scheme
 (default linux)
 .br
-linux, campbell, one\-half\-dark, solarized\-dark or solarized\-light. The older name `colors` still works. linux is the Linux kernel console's own VGA palette (black 000000, red AA0000, white AAAAAA, bright white FFFFFF; background 000000, foreground AAAAAA); campbell is the softer Windows Terminal palette, which was the default up to 0.7.0\-rc6. A name that is not listed gives linux. foreground, background, cursor\-color and palette replace single colours of the scheme.
+The colours the text uses: a built\-in scheme (linux, campbell, one\-half\-dark, one\-half\-light, solarized\-dark, solarized\-light, tango\-dark, tango\-light, breeze, xterm, dracula, gruvbox\-dark, nord, monokai, tomorrow\-night, catppuccin\-mocha), or the name of a scheme file, NAME.toml, in ~/.config/dkterm/schemes (the logged\-in user's own, read with that user's rights), /etc/dkterm/schemes or /usr/share/dkterm/schemes. The first found wins, in that order, and a file named like a built\-in scheme replaces it. A file has background, foreground and ansi (16 colours, each "#rrggbb"); a file that is too large or wrong is passed over and logged. A name that is neither gives linux. A changed scheme file applies at once. linux is the Linux kernel console's own VGA palette (black 000000, red AA0000, white AAAAAA, bright white FFFFFF; background 000000, foreground AAAAAA); campbell is the softer Windows Terminal palette, which was the default up to 0.7.0\-rc6. foreground, background, cursor\-color and palette replace single colours of the scheme. The older name `colors` still works.
 .TP
 .B cursor\-style
 (default block)
@@ -396,6 +396,11 @@ A blanked screen also puts the monitor to sleep, after blank\-timeout or on bind
 (default false)
 .br
 Flash a frame around the screen when a program rings the bell (BEL).
+.TP
+.B user\-settings
+(default true)
+.br
+false: the console reads nothing of a user's: not ~/.config/dkconsole/config.toml, not ~/.config/dkterm/schemes, and so not the fonts, pictures and commands those name. Only the administrator's file may set it. The system's own files are still read.
 .TP
 .B locked
 (default (empty))
