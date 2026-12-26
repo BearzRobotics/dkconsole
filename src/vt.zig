@@ -158,8 +158,15 @@ pub const Vt = struct {
     }
 
     pub fn activate(self: *const Vt, n: u32) void {
-        log.debug("switching to tty{d}", .{n});
-        if (sys.ioctl(self.fd, VT_ACTIVATE, @as(c_ulong, n)) != 0) log.warn("VT_ACTIVATE {d} failed, errno {d}", .{ n, sys.errno() });
+        // The active VT is logged too: a switch that "does nothing" is then visible as a request the
+        // kernel accepted (it may still be waiting for another VT's process to let go) or refused.
+        var st: VtState = undefined;
+        const active: u32 = if (sys.ioctl(self.fd, VT_GETSTATE, &st) == 0) st.v_active else 0;
+        if (sys.ioctl(self.fd, VT_ACTIVATE, @as(c_ulong, n)) != 0) {
+            log.warn("tty{d}: switch to tty{d} refused by the kernel (VT_ACTIVATE errno {d}; active tty{d})", .{ self.num, n, sys.errno(), active });
+        } else {
+            log.info("tty{d}: switch to tty{d} requested (active tty{d})", .{ self.num, n, active });
+        }
     }
 };
 

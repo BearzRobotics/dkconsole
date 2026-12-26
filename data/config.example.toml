@@ -149,8 +149,8 @@ osc52 = false
 fallback = "/sbin/agetty --noclear tty%N linux"
 # How much the console writes to standard error, where the init system collects
 # it: error, warn, info or debug. info says what was set up (display, font,
-# input devices, login) and every problem; debug adds each VT switch and each
-# step behind it. Applies at once.
+# input devices, login), every problem and each VT switch (asked for, and
+# whether this console let go of its VT); debug adds each step behind them. Applies at once.
 log-level = "info"
 # The most image data (kitty graphics) the terminal stores, in megabytes, 0 to 4096; 0
 # turns the protocol off. A picture is stored decoded (4 bytes a pixel), so a

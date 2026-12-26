@@ -1398,7 +1398,7 @@ pub const Console = struct {
     /// The kernel asks to switch away: let go of everything, then say yes. The
     /// acknowledgement is sent no matter what, or the user cannot leave.
     fn release(self: *Console) void {
-        log.debug("release: another VT is being shown", .{});
+        log.info("tty{d}: release requested (SIGUSR1): another VT is being shown", .{self.vt_num});
         if (self.focused) self.reportFocus(false);
         self.takeBackAll();
         self.lent = false;
@@ -1408,6 +1408,7 @@ pub const Console = struct {
         }
         self.releaseDisplayResources();
         self.vtdev.ackRelease();
+        log.info("tty{d}: release acknowledged", .{self.vt_num});
     }
 
     fn onAcquire(self: *Console) void {
