@@ -6,8 +6,8 @@
     .dependencies = .{
         // DKTermCore: terminal state, key encoding, colour schemes, PTY.
         .dkterm = .{
-            .url = "https://github.com/BearzRobotics/dkterm/releases/download/v0.2.1/dkterm-0.2.1.tar.gz",
-            .hash = "dkterm-0.2.1-yV77apfjAQB5mXtM-D9ySsF3sx0ZQLWZmY0uWVgPd2K_",
+            .url = "https://github.com/BearzRobotics/dkterm/releases/download/v0.5.0/dkterm-0.5.0.tar.gz",
+            .hash = "dkterm-0.5.0-yV77aji6AgAlnN41LUyE14bfMe9XWzrwz5w-0TevKYxq",
         },
         .toml = .{
             .url = "https://github.com/BearzRobotics/toml-zig/releases/download/v0.3.0/toml-0.3.0.tar.gz",
