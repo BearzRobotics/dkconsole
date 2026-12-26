@@ -42,7 +42,7 @@ fallback\-fonts, mode, display, osc52, screenshot\-dir, record\-dir, record\-max
 names (fonts, a background picture) are read with that user's rights. Settings that choose a program run
 or a file read with the console's rights
 (login\-program, issue\-file, term, colorterm, fallback, locked, image\-memory, image\-max\-megapixels, image\-shared\-memory, log\-level,
-login\-preserve\-env, user\-settings) are the administrator's. The key
+login\-preserve\-env, user\-settings, minimal) are the administrator's. The key
 .B locked
 takes further settings away from users, for example
 .BR "locked = ""status\-bar, blank\-timeout""" .
@@ -396,6 +396,11 @@ A blanked screen also puts the monitor to sleep, after blank\-timeout or on bind
 (default false)
 .br
 Flash a frame around the screen when a program rings the bell (BEL).
+.TP
+.B minimal
+(default false)
+.br
+true: until someone has logged in, the console uses only its built\-in font and colour schemes and shows no background picture, so no font, picture or scheme file is read by the console (which runs as root) before the login. The issue file is still shown. When a login succeeds the settings apply as usual, and they go again at logout.
 .TP
 .B user\-settings
 (default true)

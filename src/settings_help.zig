@@ -84,6 +84,7 @@ pub const table = [_]Info{
     .{ .name = "blank-power-off", .group = "Power and bell", .help = "A blanked screen also puts the monitor to sleep. Takes a few seconds to wake." },
     .{ .name = "blank-timeout", .group = "Power and bell", .help = "Seconds without input before the screen goes black; 0 never. Any key or click wakes it (Shift+F2 blanks at once)." },
     .{ .name = "visual-bell", .group = "Power and bell", .help = "Flash a frame around the screen when a program rings the bell." },
+    .{ .name = "minimal", .group = "Login", .help = "true: until someone has logged in, use only the built-in font and colour schemes and show no picture (no file is parsed before login). The issue file is still shown." },
     .{ .name = "user-settings", .group = "Users", .help = "false: nothing of a user's is read (their settings file, colour schemes, fonts, pictures, commands). Only the administrator may set it." },
     .{ .name = "locked", .group = "Users", .help = "Settings users may not change in their own ~/.config/dkconsole/config.toml, separated by commas." },
     .{ .name = "login-program", .group = "Login", .help = "Program that asks for the name and password. Empty: the first login found." },

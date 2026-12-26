@@ -752,7 +752,15 @@ pub const Console = struct {
         self.keepSeatSettings();
         var home_buf: [std.fs.max_path_bytes]u8 = undefined;
         const owner = if (users_on) self.schemeOwner(&home_buf) else null;
-        self.scheme = userscheme.resolve(self.allocator, self.settings.color_scheme, owner, &termcore.schemefiles.system_dirs);
+        // `minimal`: until someone has logged in, no file the administrator named is parsed by this
+        // root process (the issue file stays: it is text). Logging in reads them as usual.
+        const bare = self.settings.minimal and !self.session_known;
+        if (bare) {
+            withoutFiles(&self.settings);
+            log.info("minimal: until a login, only the built-in font and schemes are used and no picture is shown", .{});
+        }
+        const scheme_dirs: []const []const u8 = if (bare) &.{} else &termcore.schemefiles.system_dirs;
+        self.scheme = userscheme.resolve(self.allocator, self.settings.color_scheme, owner, scheme_dirs);
         self.watchSchemes(owner);
         config.applyColors(&self.scheme, self.settings);
         sys.log_level = sys.parseLevel(self.settings.log_level);
@@ -775,6 +783,13 @@ pub const Console = struct {
         self.settings.mode = admin.mode;
         self.settings.mode_text = admin.mode_text;
         self.settings.mouse = admin.mouse;
+    }
+
+    /// `minimal` before a login: the settings that would make the console parse a file, undone.
+    fn withoutFiles(s: *config.Settings) void {
+        s.font = "";
+        s.fallback_fonts = "";
+        s.background_image = "";
     }
 
     /// Watches the directories colour schemes are read from, so that a changed file applies at once.
@@ -2251,15 +2266,20 @@ pub const Console = struct {
             return;
         };
         // Back at the prompt: the user's settings go with the user.
-        if (self.session_uid != null) {
-            self.session_uid = null;
+        const had_user = self.session_uid != null;
+        const was_known = self.session_known;
+        self.session_uid = null;
+        self.session_known = false;
+        if (had_user) {
             self.unwatchUser();
             self.syncClipboard();
+        }
+        // The user's settings go; so does the end of `minimal`.
+        if (had_user or (was_known and self.settings.minimal)) {
             var changed = false;
             self.reloadConfig(&changed);
         }
         self.session_check_at = null;
-        self.session_known = false;
         if (quick) return self.loginFailed();
         self.login_failures = 0;
         self.startLogin();
@@ -6414,3 +6434,19 @@ const TestPty = struct {
         return if (n > 0) buf[0..@intCast(n)] else "";
     }
 };
+
+test "minimal takes away the font, the fallback fonts and the picture, and leaves the rest" {
+    var etc = try @import("tomlcfg.zig").Document.parse(std.testing.allocator, "[console]\nminimal = true\nfont = \"/x.ttf\"\nfallback-fonts = \"/y.ttf\"\nbackground-image = \"/z.png\"\nissue-file = \"/etc/issue\"\ncolor-scheme = \"nord\"\n");
+    defer etc.deinit();
+    var s = config.Settings.resolve(.{ .etc = &etc }, 1);
+    try std.testing.expect(s.minimal);
+    try std.testing.expectEqualStrings("/x.ttf", s.font);
+    Console.withoutFiles(&s);
+    try std.testing.expectEqualStrings("", s.font);
+    try std.testing.expectEqualStrings("", s.fallback_fonts);
+    try std.testing.expectEqualStrings("", s.background_image);
+    try std.testing.expectEqualStrings("/etc/issue", s.issue_file);
+    try std.testing.expectEqualStrings("nord", s.color_scheme);
+    // Off unless the administrator says so.
+    try std.testing.expect(!config.Settings.resolve(.{}, 1).minimal);
+}

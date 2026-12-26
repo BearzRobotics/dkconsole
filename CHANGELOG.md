@@ -6,6 +6,7 @@
 
 - **More colour schemes, and your own:** `color-scheme` offers 16 built-in schemes (dkterm 0.5.0: tango, breeze, xterm, dracula, gruvbox, nord, monokai and more), and takes the name of a scheme file, `NAME.toml`, in `~/.config/dkterm/schemes` (the user's, read with their rights), `/etc/dkterm/schemes` or `/usr/share/dkterm/schemes`. `config set` and `config check` say when no such scheme exists.
   A changed scheme file applies at once. In `config tui`, Enter on `color-scheme` cycles through the built-in schemes and the scheme files there are.
+- **`minimal = true`** (the administrator's): until someone has logged in, the console uses only its built-in font and colour schemes and shows no background picture, so it parses no font, picture or scheme file before the login. The issue file is still shown. Logging in applies the settings as usual; logging out goes back.
 - **`user-settings = false`** (the administrator's, in `/etc/dkconsole/config.toml`) stops the console reading anything of a user's: their settings file, their colour schemes, and the fonts, pictures and commands those name. `config set --user` then says it would have no effect.
 
 ## 0.7.0-rc12
