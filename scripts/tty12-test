@@ -169,6 +169,12 @@ case $cmd in
                 case $tty in *agetty*tty12* | *"getty"*tty12*) die "a getty is running on tty12 (pid ${p#/proc/}); stop it first" ;; esac
             done
         fi
+        # Debug builds are huge (about 80 MB, an optimized one 4 MB) and draw a full screen very slowly.
+        size=$(stat -c %s "$bin" 2>/dev/null || echo 0)
+        if [ "$size" -gt 30000000 ] 2>/dev/null; then
+            printf 'tty12-test: WARNING: %s is %s MB, which looks like a Debug build. It will be very slow\n' "$bin" "$((size / 1000000))" >&2
+            printf '            on a real screen. Build the optimized one:  zig build -Doptimize=ReleaseSafe --prefix zig-out-safe\n' >&2
+        fi
         write_files
         run env DKCONSOLE_CONFIG="$cfg" "$bin" recovery reset --vt $vt >/dev/null 2>&1
         if [ -n "$dry" ]; then
