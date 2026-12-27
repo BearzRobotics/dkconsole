@@ -41,6 +41,10 @@ Press Ctrl+Alt+F5. You should see the banner (`/etc/issue`) and a `login:` promp
 logs to standard error, so the terminal you started it from shows what it is doing. Stop it with
 Ctrl+C (SIGINT); it restores the VT's text mode when it exits.
 
+For a throwaway console with a test configuration of its own, `sudo scripts/tty12-test start` sets one
+up on tty12 (a scratch config, test colour schemes, the log in `/run/dkconsole-test/`) and `stop` takes it
+away again; `scripts/tty12-test --help` lists what to try.
+
 Once that works, run it under your init system on a spare VT: the `dktty1` to `dktty9` dinit services (`data/dinit.d/dktty.in`),
 `data/systemd/dktty.service.in` or `data/sysvinit/inittab-dkconsole`. Try
 `systemctl start dktty5` before you `enable` anything, and leave tty1 on its old getty until
