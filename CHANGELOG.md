@@ -11,6 +11,13 @@
 - The screenshot messages for a failed render and for lack of memory no longer say "the directory path is too long".
 - The menu's key form, when a key is typed before the console answers, tells the console to stop waiting for a
   key, so the next real key press is not swallowed.
+- `webcam-load-module`: modprobe now runs in the background. The console goes on answering the keyboard and
+  VT switches while it loads, and the camera starts when it has finished (it is given up on after 5 seconds).
+- Taking monitors back from the other screens, on the way to a VT switch, waits at most 300 ms for each
+  (it was 1 second); a screen that is slower has its monitor taken from under it.
+- A screen process of `monitors = "separate"` follows its log to the new file when the console rotates it,
+  and no longer goes silent for good when the log is full.
+- The settings menu's picture preview shows a file name with control characters made harmless.
 - The README describes all 16 built-in colour schemes, scheme files, `user-settings` and `minimal`.
 
 ## 0.7.0

@@ -2135,7 +2135,12 @@ fn showPicture(path: []const u8) void {
             if (sys.errno() != sys.EINTR) break;
         }
     }
-    const name = if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| path[i + 1 ..] else path;
+    const full_name = if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| path[i + 1 ..] else path;
+    // A file name may hold anything, escape sequences included: shown with those made harmless.
+    var name_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const name = name_buf[0..@min(full_name.len, name_buf.len)];
+    @memcpy(name, full_name[0..name.len]);
+    sys.scrub(name, false);
     sys.print(1, "\r\x1b[7m {s}{s}   any key: back \x1b[0m", .{ name, if (status == 0) "" else ": cannot be shown" });
     var key: [64]u8 = undefined;
     _ = sys.read(0, &key, key.len);

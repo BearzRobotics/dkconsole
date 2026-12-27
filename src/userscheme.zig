@@ -139,9 +139,16 @@ fn with_background(comptime color: []const u8) []const u8 {
     return "background = \"" ++ color ++ "\"\n" ++ rest;
 }
 
+/// A directory made for this run, named with the process id: one that was there already (a name another
+/// user planted in /tmp, a link) fails the test and is not written into.
 fn scratchDir(comptime tag: []const u8) ![]const u8 {
-    const path = "/tmp/dkconsole-userscheme-" ++ tag;
-    _ = std.c.mkdir(path, 0o700);
+    // One buffer for each tag: naming the tag in the struct makes the type differ with it.
+    const Dir = struct {
+        const name = tag;
+        var buf: [96]u8 = undefined;
+    };
+    const path = try std.fmt.bufPrintSentinel(&Dir.buf, "/tmp/dkconsole-userscheme-{d}-" ++ tag, .{std.os.linux.getpid()}, 0);
+    if (std.c.mkdir(path.ptr, 0o700) != 0) return error.TestUnexpectedResult;
     return path;
 }
 
@@ -181,7 +188,9 @@ test "a file in a system directory beats a built-in scheme, /etc beats /usr/shar
     // A broken file is passed over, not used half.
     try testing.expectEqual(@as(u24, 0xAA0000), resolve(a, "broken", null, &dirs).ansi[1]);
     // A name that is a path never leaves the directory.
-    try testing.expectEqual(@as(u24, 0xAA0000), resolve(a, "../dkconsole-userscheme-share/nord", null, &dirs).ansi[1]);
+    var escape: [160]u8 = undefined;
+    const via = try std.fmt.bufPrint(&escape, "../{s}/nord", .{std.fs.path.basename(share)});
+    try testing.expectEqual(@as(u24, 0xAA0000), resolve(a, via, null, &dirs).ansi[1]);
 }
 
 test "known says whether a scheme is built in or a good file" {

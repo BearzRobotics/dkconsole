@@ -98,18 +98,19 @@ fn openDevice(name: []const u8, from: u32) Error!Opened {
 /// kernel splits that at spaces.
 const module_args = [4][*:0]const u8{ "v4l2loopback", "devices=4", "exclusive_caps=1,1,1,1", "card_label=dkconsole-1,dkconsole-2,dkconsole-3,dkconsole-4" };
 
-/// Runs `modprobe v4l2loopback devices=4 exclusive_caps=1,1,1,1 card_label=dkconsole-1,...` (one camera per tty), with nothing but those
-/// arguments, and waits a few seconds for it. True: it said it succeeded.
-pub fn loadModule() bool {
+/// Starts `modprobe v4l2loopback devices=4 exclusive_caps=1,1,1,1 card_label=dkconsole-1,...` (one camera per tty), with nothing but those
+/// arguments, and does not wait for it: the console goes on answering the keyboard and the VT switch while it
+/// runs. The process id, or null when it could not be started. `modprobeDone` says how it ended.
+pub fn startModprobe() ?i32 {
     const paths = [_][*:0]const u8{ "/usr/sbin/modprobe", "/sbin/modprobe", "/usr/bin/modprobe", "/bin/modprobe" };
     const path = for (paths) |p| {
         if (sys.exists(std.mem.span(p))) break p;
-    } else return false;
+    } else return null;
     const argv = [_:null]?[*:0]const u8{ path, module_args[0], module_args[1], module_args[2], module_args[3] };
     const envp = [_:null]?[*:0]const u8{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"};
     // libc's fork, as elsewhere: see sys.readInChild.
     const forked = std.c.fork();
-    if (forked < 0) return false;
+    if (forked < 0) return null;
     if (forked == 0) {
         @import("vt.zig").forgetTaken();
         const null_fd = sys.open("/dev/null", sys.O_RDWR);
@@ -119,12 +120,16 @@ pub fn loadModule() bool {
         _ = linux.execve(path, &argv, &envp);
         linux.exit_group(127);
     }
-    const pid: i32 = @intCast(forked);
+    return @intCast(forked);
+}
+
+/// How the modprobe `pid` ended: null while it runs; true: it said it succeeded. With `give_up` a
+/// modprobe that is still running is killed and counts as failed.
+pub fn modprobeDone(pid: i32, give_up: bool) ?bool {
     var status: i32 = 0;
-    for (0..500) |_| {
-        if (linux.waitpid(pid, &status, linux.W.NOHANG) == pid) return linux.W.IFEXITED(@bitCast(status)) and linux.W.EXITSTATUS(@bitCast(status)) == 0;
-        _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 10_000_000 }, null);
-    }
+    if (linux.waitpid(pid, &status, linux.W.NOHANG) == pid)
+        return linux.W.IFEXITED(@bitCast(status)) and linux.W.EXITSTATUS(@bitCast(status)) == 0;
+    if (!give_up) return null;
     _ = linux.kill(pid, .KILL);
     _ = linux.waitpid(pid, &status, 0);
     return false;

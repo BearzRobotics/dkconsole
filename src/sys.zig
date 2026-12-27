@@ -556,6 +556,10 @@ var log_bytes: usize = 0;
 const log_cap = 1 << 20;
 var log_path_buf: [96]u8 = undefined;
 var log_path_len: usize = 0;
+/// The log a screen process joined (`joinLogFile`): the console that owns it rotates it, so this is
+/// opened again when this screen has written a log's worth, to follow it to the new file.
+var join_path_buf: [96]u8 = undefined;
+var join_path_len: usize = 0;
 
 /// Start `<dir>/tty<vt>.log`, keeping the previous one as `.log.1`.
 pub fn openLogFile(dir: []const u8, vt: u32) void {
@@ -572,8 +576,29 @@ pub fn joinLogFile(dir: []const u8, vt: u32) void {
     var pb: [std.fs.max_path_bytes]u8 = undefined;
     const pz = pathZ(&pb, path) orelse return;
     log_path_len = 0;
+    @memcpy(join_path_buf[0..path.len], path);
+    join_path_len = path.len;
     log_fd = open(pz.ptr, O_WRONLY | O_APPEND | O_CLOEXEC);
     log_bytes = 0;
+}
+
+/// A joined log whose owner has rotated it (the path now names another file than the one open): open
+/// the path again, for the new file. False: it is still the same file.
+fn rejoinLogFile() bool {
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const pz = pathZ(&pb, join_path_buf[0..join_path_len]) orelse return false;
+    const linux = std.os.linux;
+    var open_st: linux.Statx = undefined;
+    var path_st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(log_fd, "", linux.AT.EMPTY_PATH, .{ .INO = true }, &open_st)) != .SUCCESS) return false;
+    if (linux.errno(linux.statx(linux.AT.FDCWD, pz.ptr, 0, .{ .INO = true }, &path_st)) != .SUCCESS) return false;
+    if (open_st.ino == path_st.ino and open_st.dev_major == path_st.dev_major and open_st.dev_minor == path_st.dev_minor) return false;
+    const fresh = open(pz.ptr, O_WRONLY | O_APPEND | O_CLOEXEC);
+    if (fresh < 0) return false; // keep writing to the one there is
+    _ = close(log_fd);
+    log_fd = fresh;
+    log_bytes = 0;
+    return true;
 }
 
 /// A new, empty log; the one in use, or left by the last run, becomes `.log.1`.
@@ -594,9 +619,10 @@ fn startLogFile() void {
 /// A full log starts over, so the newest lines, the ones that explain a
 /// failure, are always kept.
 fn appendToLog(line: []const u8) void {
+    // A joined log is not ours to rotate: its owner does, and this follows it to the new file.
+    if (log_fd >= 0 and log_path_len == 0 and join_path_len > 0) _ = rejoinLogFile();
     if (log_fd >= 0 and log_bytes + line.len > log_cap) {
-        // A joined log is not ours to rotate, nor to fill.
-        if (log_path_len == 0) return;
+        if (log_path_len == 0) return; // a joined log that is still full: not ours to fill
         // A line logged while acting as a user must not rotate the log with that user's rights:
         // it is in root's directory, and the log would be lost.
         const saved = enterFsUser(getuid(), getgid());
@@ -732,6 +758,45 @@ test "a full log starts over and keeps the newest lines" {
     try testing.expect(std.mem.endsWith(u8, now, "the newest line\n"));
     const before = try readFile(testing.allocator, try std.fmt.bufPrint(&pb, "{s}/tty1.log.1", .{dir}), log_cap);
     testing.allocator.free(before);
+}
+
+test "a screen that joined a log follows the owner's rotation, and does not fill a full one" {
+    var dirbuf: [64]u8 = undefined;
+    const dir = try std.fmt.bufPrintSentinel(&dirbuf, "/tmp/dkconsole-join-test-{d}", .{std.os.linux.getpid()}, 0);
+    makePrivateDir(dir);
+    // The owner starts the log; this process then joins it, as a screen does.
+    openLogFile(dir, 1);
+    _ = close(log_fd);
+    log_fd = -1;
+    joinLogFile(dir, 1);
+    defer {
+        _ = close(log_fd);
+        log_fd = -1;
+        join_path_len = 0;
+        var pb: [96]u8 = undefined;
+        for ([_][]const u8{ "tty1.log", "tty1.log.1" }) |name| {
+            const p = std.fmt.bufPrintSentinel(&pb, "{s}/{s}", .{ dir, name }, 0) catch unreachable;
+            _ = unlink(p.ptr);
+        }
+        _ = std.os.linux.rmdir(dir.ptr);
+    }
+    const filler: [4096]u8 = @splat('x');
+    for (0..log_cap / filler.len + 1) |_| appendToLog(&filler);
+    // The owner rotates: the old file is renamed and a new one made.
+    var b1: [96]u8 = undefined;
+    var b2: [96]u8 = undefined;
+    const cur = try std.fmt.bufPrintSentinel(&b1, "{s}/tty1.log", .{dir}, 0);
+    const old = try std.fmt.bufPrintSentinel(&b2, "{s}/tty1.log.1", .{dir}, 0);
+    _ = rename(cur.ptr, old.ptr);
+    const made = open(cur.ptr, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, @as(c_uint, 0o600));
+    try testing.expect(made >= 0);
+    _ = close(made);
+    // The next lines (a line that would go over the cap makes it look again) land in the new file.
+    for (0..4) |_| appendToLog(&filler);
+    appendToLog("after the rotation\n");
+    const now = try readFile(testing.allocator, cur[0..cur.len], log_cap);
+    defer testing.allocator.free(now);
+    try testing.expect(std.mem.endsWith(u8, now, "after the rotation\n"));
 }
 
 test "a gzip-compressed font file is unpacked, and a limit is kept" {

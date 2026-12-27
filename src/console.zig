@@ -169,6 +169,11 @@ const user_config_max = 64 * 1024;
 /// How long a frame waits for `background-image`. One that is ready by then is there from the
 /// start; a slower one (a disk still being mounted) comes when it comes.
 const wallpaper_wait_ms = 200;
+/// How long the console waits for a screen to say it has stopped drawing on a monitor it is taking back,
+/// on the way to a VT switch. A screen that is slower has the lease revoked under it.
+const hide_wait_ms = 300;
+/// How long a modprobe of the webcam module may run before it is given up on.
+const modprobe_limit_ms = 5000;
 /// How long after the login prints something to look at who it belongs to.
 const session_check_ms = 300;
 /// How long the next key is read for the settings menu before it counts as usual again.
@@ -416,6 +421,10 @@ pub const Console = struct {
     hotplug_at: ?i64 = null,
     /// When to start again a screen that died.
     screens_at: ?i64 = null,
+    /// `modprobe v4l2loopback` that `openCamera` started, and when it is given up on.
+    modprobe_pid: i32 = 0,
+    modprobe_until: i64 = 0,
+    modprobe_check_at: ?i64 = null,
     /// The administrator's keys, which are the ones that move the keyboard.
     seat_binds: @import("binds.zig").Table = .{ .lists = @splat(.{}) },
     /// The screen being typed at ended: nothing is typed anywhere until the user says where.
@@ -1592,7 +1601,7 @@ pub const Console = struct {
         const f = &self.followers[i];
         if (f.lessee == 0) return;
         if (screens.send(f.sock, .hide, null)) {
-            const until = nowMs() + 1000;
+            const until = nowMs() + hide_wait_ms;
             waiting: while (screens.wait(f.sock, @intCast(@max(0, until - nowMs())))) {
                 switch (screens.receive(f.sock)) {
                     .closed => break,
@@ -2440,6 +2449,7 @@ pub const Console = struct {
                     dirty = true;
                 }
             };
+            self.modprobeStep();
             if (self.screens_at) |at| if (nowMs() >= at) {
                 self.screens_at = null;
                 if (self.have_display) self.placeScreens();
@@ -2527,7 +2537,7 @@ pub const Console = struct {
         // A frame stuck on its way must not put off the time limit.
         if (self.recorder.pending() and self.settings.record_max_minutes > 0) frame_due = self.record_began + @as(i64, self.settings.record_max_minutes) * 60_000;
         const camera_due: ?i64 = if (self.camera.active()) self.camera_frame_at + @as(i64, if (self.camera_changed) record.frame_ms else record.idle_frame_ms) else null;
-        for ([_]?i64{ camera_due, self.session_check_at, self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at, self.flip_retry_at, self.notice_until, self.hotplug_at, self.screens_at, self.title_check_at, self.commands_kill_at, frame_due, if (self.popup) |p| p.until else null }) |deadline| {
+        for ([_]?i64{ camera_due, self.session_check_at, self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at, self.flip_retry_at, self.notice_until, self.hotplug_at, self.screens_at, self.modprobe_check_at, self.title_check_at, self.commands_kill_at, frame_due, if (self.popup) |p| p.until else null }) |deadline| {
             const left = @max(0, (deadline orelse continue) - nowMs());
             ms = if (ms < 0) left else @min(ms, left);
         }
@@ -3781,17 +3791,24 @@ pub const Console = struct {
         // Only inside a login, as a recording is.
         if (!self.session_known) return self.say("log in to use the webcam");
         if (self.out.width() == 0 or self.out.height() == 0) return;
-        self.camera.start(self.allocator, self.settings.webcam_device, self.out.width(), self.out.height()) catch |first| {
-            var e = first;
-            if (first == error.NoModule and self.settings.webcam_load_module) {
+        if (self.modprobe_pid > 0) return self.say("webcam: the module is still loading");
+        self.openCamera(true);
+    }
+
+    /// Opens the loopback device. With `may_load` and `webcam-load-module`, a missing module starts
+    /// modprobe, and the camera is opened again when it has finished (`modprobeStep`): the console
+    /// does not wait for it.
+    fn openCamera(self: *Console, may_load: bool) void {
+        self.camera.start(self.allocator, self.settings.webcam_device, self.out.width(), self.out.height()) catch |e| {
+            if (e == error.NoModule and may_load and self.settings.webcam_load_module) {
                 log.info("webcam: v4l2loopback is not loaded; running modprobe (webcam-load-module)", .{});
-                if (webcam.loadModule()) {
-                    if (self.camera.start(self.allocator, self.settings.webcam_device, self.out.width(), self.out.height())) {
-                        self.camera_frame_at = 0;
-                        self.camera_changed = true;
-                        return self.say("webcam on (module loaded)");
-                    } else |again| e = again;
-                } else log.warn("webcam: modprobe v4l2loopback failed", .{});
+                if (webcam.startModprobe()) |pid| {
+                    self.modprobe_pid = pid;
+                    self.modprobe_until = nowMs() + modprobe_limit_ms;
+                    self.modprobe_check_at = nowMs() + 50;
+                    return self.say("webcam: loading the module...");
+                }
+                log.warn("webcam: modprobe v4l2loopback could not be started", .{});
             }
             log.warn("webcam: not started: {s}", .{@errorName(e)});
             return self.say(switch (e) {
@@ -3807,6 +3824,26 @@ pub const Console = struct {
         self.camera_frame_at = 0;
         self.camera_changed = true;
         self.say("webcam on");
+    }
+
+    /// The modprobe started by `openCamera`: when it has ended, try the camera again.
+    fn modprobeStep(self: *Console) void {
+        const at = self.modprobe_check_at orelse return;
+        const now = nowMs();
+        if (now < at) return;
+        const done = webcam.modprobeDone(self.modprobe_pid, now >= self.modprobe_until) orelse {
+            self.modprobe_check_at = now + 50;
+            return;
+        };
+        self.modprobe_pid = 0;
+        self.modprobe_check_at = null;
+        if (!done) {
+            log.warn("webcam: modprobe v4l2loopback failed", .{});
+            return self.say("webcam: modprobe v4l2loopback failed");
+        }
+        // The user may have moved on while it ran.
+        if (self.camera.active() or self.link >= 0 or !self.session_known) return;
+        self.openCamera(false);
     }
 
     fn stopWebcam(self: *Console, why: []const u8) void {
