@@ -23,9 +23,10 @@ getty on another VT, or SSH.
 
 What `start` sets up
   - /run/dkconsole-test/config.toml: the test console's settings, which are the administrator's.
-    `minimal = true` (on by default anyway), `log-level = "debug"`, and `color-scheme = "dkconsole-test-system"`, a scheme
-    file it installs as /etc/dkterm/schemes/dkconsole-test-system.toml (purple). With FONT and IMAGE
-    set (below), `font` and `background-image` too.
+    `minimal = true` (on by default anyway) and `log-level = "debug"`. No `color-scheme`: the console
+    uses its default, linux. With FONT and a picture (below), `font` and `background-image` too.
+    It also installs a purple scheme file, /etc/dkterm/schemes/dkconsole-test-system.toml, to try:
+    `sudo scripts/tty12-test set color-scheme dkconsole-test-system`.
   - ~SUDO_USER/.config/dkterm/schemes/dkconsole-test-user.toml: a green scheme of the user's own.
   - dkconsole --vt 12, started as a background process; its pid is in /run/dkconsole-test/pid and
     its output in /run/dkconsole-test/console.log (the console's own log is also in
@@ -49,10 +50,10 @@ or in the session:  DKCONSOLE_CONFIG=/run/dkconsole-test/config.toml dkconsole c
 (`config tui` and `config list` likewise).
 
 What to try, on tty12 (Ctrl+Alt+F12)
-  1. At the login prompt: the built-in font, no picture, and a built-in colour scheme, not purple.
+  1. At the login prompt: the built-in font, no picture, and the default linux colours.
      `minimal` is on, so no font, picture or scheme file has been read. The banner (issue file) shows.
      The log says "minimal: until a login ...".
-  2. Log in as yourself, and as root. The font, the picture and the purple scheme appear for both
+  2. Log in as yourself, and as root. The font and the picture appear for both, the colours stay linux
      (your own file may name another picture, which wins for you).
   3. Log out. Everything goes back to the plain look.
   4. Your own scheme: in your session run
@@ -62,7 +63,8 @@ What to try, on tty12 (Ctrl+Alt+F12)
      background) and save: it applies at once. A name with no file is refused by
      `dkconsole config set --user color-scheme nowhere`, not applied.
   5. From another VT or SSH: `sudo scripts/tty12-test set minimal false`. Now the login prompt
-     itself uses the purple scheme and the font. `set user-settings false`: your own green goes,
+     itself uses the font and the picture. To see a scheme file: `set color-scheme
+     dkconsole-test-system` (purple; with minimal on it shows only after a login). `set user-settings false`: your own green goes,
      and the log says nothing of yours is read.
   6. Ctrl+Alt+F1 and back, several times; Alt+F12 as well. Each switch shows in the log
      ("switch to ttyN requested", "release requested", "release acknowledged").
@@ -129,7 +131,7 @@ write_files() {
     fi
     {
         printf '# The test console on tty12; written by scripts/tty12-test.\n[console]\n'
-        printf 'minimal = true\nlog-level = "debug"\ncolor-scheme = "dkconsole-test-system"\n'
+        printf 'minimal = true\nlog-level = "debug"\n'
         printf 'fallback = "/sbin/agetty --noclear tty%%N linux"\n'
         if [ -n "$font" ]; then printf 'font = "%s"\n' "$font"; fi
         if [ -n "$image" ]; then printf 'background-image = "%s"\n' "$image"; fi
