@@ -59,7 +59,8 @@ pub fn userRefusal(etc: *const ini.Document, vt: u32, given: []const u8) ?[]cons
     const name = if (config.find(given)) |k| k.name else given;
     if (!config.userMay(name)) return "users may not set this one; it is for the administrator";
     if (config.isLockedFor(etc, vt, name)) return "the administrator has locked this setting";
-    if (etc.get(config.group, "user-settings")) |v| if (ini.parseBool(v) == false)
+    // Looked up as the console does: `[vt.N]` first, then `[console]`.
+    if (!config.Settings.resolve(.{ .etc = etc }, vt).user_settings)
         return "the administrator has turned off users' own settings (user-settings = false); this would have no effect";
     return null;
 }
@@ -866,4 +867,13 @@ test "a file broken in these ways is not passed, and an older name is a user's t
     var etc = ini.Document.init(a);
     defer etc.deinit();
     try std.testing.expect(userRefusal(&etc, 0, "colors") == null);
+}
+
+test "user-settings off for one VT refuses a user's write there and only there" {
+    const a = std.testing.allocator;
+    var etc = ini.Document.init(a);
+    defer etc.deinit();
+    _ = try etc.set("vt:3", "user-settings", "false");
+    try std.testing.expect(userRefusal(&etc, 3, "color-scheme") != null);
+    try std.testing.expect(userRefusal(&etc, 2, "color-scheme") == null);
 }

@@ -1337,8 +1337,6 @@ pub const App = struct {
         self.message_len = 0;
     }
 
-    /// Enter on a setting: a switch flips, a choice moves to the next one, and
-    /// anything else is typed.
     /// The next colour scheme: the built-in ones, then the scheme files there are (the system's, and
     /// the caller's own).
     fn cycleSchemes(self: *App, now: []const u8) void {
@@ -1361,6 +1359,8 @@ pub const App = struct {
         return if (i < config.color_schemes.len) config.color_schemes[i] else files[i - config.color_schemes.len];
     }
 
+    /// Enter on a setting: a switch flips, a choice moves to the next one, and
+    /// anything else is typed.
     fn activate(self: *App) void {
         const key = self.selected();
         if (self.refused()) return;

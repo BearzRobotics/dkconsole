@@ -115,8 +115,10 @@ ansi = [
 EOF
 }
 
+toml_esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+
 write_files() {
-    mkdir -p "$dir" || die "cannot make $dir"
+    [ -n "$dry" ] || mkdir -p "$dir" || die "cannot make $dir"
     font=${FONT:-}
     if [ -z "$font" ]; then
         for f in /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf /usr/share/fonts/TTF/DejaVuSansMono.ttf /usr/share/fonts/dejavu/DejaVuSansMono.ttf; do
@@ -129,14 +131,16 @@ write_files() {
         h=$(user_home "$tester")
         image=$(find "$h/Pictures" -maxdepth 2 -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' \) -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 1 | cut -d' ' -f2-)
     fi
+    out="$dir/config.toml.new"
+    [ -z "$dry" ] || out=/dev/stdout   # a dry run shows the config and writes nothing
     {
         printf '# The test console on tty12; written by scripts/tty12-test.\n[console]\n'
         printf 'minimal = true\nlog-level = "debug"\n'
         printf 'fallback = "/sbin/agetty --noclear tty%%N linux"\n'
-        if [ -n "$font" ]; then printf 'font = "%s"\n' "$font"; fi
-        if [ -n "$image" ]; then printf 'background-image = "%s"\n' "$image"; fi
-    } > "$dir/config.toml.new" || die "cannot write $cfg"
-    mv "$dir/config.toml.new" "$cfg" && chmod 644 "$cfg"
+        if [ -n "$font" ]; then printf 'font = "%s"\n' "$(toml_esc "$font")"; fi
+        if [ -n "$image" ]; then printf 'background-image = "%s"\n' "$(toml_esc "$image")"; fi
+    } > "$out" || die "cannot write $cfg"
+    [ -n "$dry" ] || { mv "$dir/config.toml.new" "$cfg" && chmod 644 "$cfg"; }
     if [ -n "$dry" ]; then
         say "[dry run] would also write $sys_scheme and the user's scheme"
     else
@@ -176,7 +180,7 @@ case $cmd in
         if [ -z "$dry" ]; then
             # A getty already on tty12 would fight for the VT.
             for p in /proc/[0-9]*; do
-                tty=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)
+                tty=$(tr '\0' ' ' 2>/dev/null < "$p/cmdline")
                 case $tty in *agetty*tty12* | *"getty"*tty12*) die "a getty is running on tty12 (pid ${p#/proc/}); stop it first" ;; esac
             done
         fi
@@ -223,7 +227,7 @@ case $cmd in
         ;;
     status)
         if running; then say "running, pid $(cat "$pidfile")"; else say "not running"; fi
-        [ -r "$logfile" ] && { say "--- last lines of $logfile"; tail -n 15 "$logfile"; }
+        if [ -r "$logfile" ]; then say "--- last lines of $logfile"; tail -n 15 "$logfile"; fi
         ;;
     log)
         [ -r "$logfile" ] || die "no log yet ($logfile)"

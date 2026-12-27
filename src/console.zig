@@ -757,10 +757,12 @@ pub const Console = struct {
         const bare = self.settings.minimal and !self.session_known;
         if (bare) {
             withoutFiles(&self.settings);
-            log.info("minimal: until a login, only the built-in font and schemes are used and no picture is shown", .{});
+            log.debug("minimal: until a login, only the built-in font and schemes are used and no picture is shown", .{});
         }
         const scheme_dirs: []const []const u8 = if (bare) &.{} else &termcore.schemefiles.system_dirs;
         self.scheme = userscheme.resolve(self.allocator, self.settings.color_scheme, owner, scheme_dirs);
+        if (!bare and !userscheme.known(self.allocator, self.settings.color_scheme, owner, scheme_dirs))
+            log.warn("color-scheme {s}: not built in and no such file; using {s}", .{ self.settings.color_scheme, termcore.schemes.default_scheme });
         self.watchSchemes(owner);
         config.applyColors(&self.scheme, self.settings);
         sys.log_level = sys.parseLevel(self.settings.log_level);
@@ -801,6 +803,13 @@ pub const Console = struct {
         const o = owner orelse return;
         var b: [std.fs.max_path_bytes]u8 = undefined;
         const dir = termcore.schemefiles.userDir(&b, o.home, null) orelse return;
+        // Watching walks the path as root, and the user chose it: ask first, with their rights and a
+        // deadline, so that a directory that never answers (a hung mount) is not walked here.
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        const probe = std.fmt.bufPrint(&pb, "{s}/.watch-probe", .{dir}) catch return;
+        if (sys.readFileAs(self.allocator, o.uid, o.gid, probe, 1)) |bytes| {
+            self.allocator.free(bytes);
+        } else |e| if (e != error.NotFound) return;
         const wd = self.watchDir(dir);
         if (wd >= 0) self.user_wds[2] = wd;
     }
@@ -815,6 +824,7 @@ pub const Console = struct {
     /// own files are the system's. `home` holds the path the owner points at.
     fn schemeOwner(self: *Console, home: *[std.fs.max_path_bytes]u8) ?userscheme.Owner {
         const uid = self.session_uid orelse return null;
+        if (uid == 0) return null; // root's own files are the system's: nothing in /root shadows them
         const pw = std.c.getpwuid(uid) orelse return null;
         const dir = std.mem.span(pw.dir orelse return null);
         if (dir.len > home.len) return null;
