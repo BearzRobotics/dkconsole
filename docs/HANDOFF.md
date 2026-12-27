@@ -4,11 +4,17 @@ Where dkconsole stands, what is not finished, and how to work on it. Written for
 this up. Read `ai/AGENTS.md` (engineering standards) and `ai/DOCUMENTATION.md` first: the docs are changed with
 the code, and a significant design is explained and agreed before it is built.
 
-## Start here (v0.7.0 released 2026-12-26)
+## Start here (v0.7.1 released 2026-12-26)
 
-**0.7.0** is out: https://github.com/BearzRobotics/dkconsole/releases/tag/v0.7.0. `master` holds it, tagged
-`v0.7.0` on `3b299a2`, plus one commit after the tag (the PKGBUILD for 0.7.0). The release has the source
-tarball, the vendored tarball (`zig build --system zig-pkg`), a static x86_64 musl binary and `SHA256SUMS`.
+**0.7.1** is out: https://github.com/BearzRobotics/dkconsole/releases/tag/v0.7.1, a release of fixes after 0.7.0
+(https://github.com/BearzRobotics/dkconsole/releases/tag/v0.7.0, tag on `3b299a2`). `master` holds it, tagged
+`v0.7.1`, plus the PKGBUILD commit for it. Each release has the source tarball, the vendored tarball
+(`zig build --system zig-pkg`), a static x86_64 musl binary and `SHA256SUMS`.
+
+0.7.1 came from a release audit of `v0.6.0..HEAD` (a code review, the build and test matrix, and a check that
+every setting is in the manual page, the example config and the menu help). The review's findings were all
+fixed except one: `Camera.write` in `src/webcam.zig` counts a short write of a frame as success. Nobody has
+checked whether v4l2loopback ever accepts part of a frame, so it was left alone.
 
 The 0.7.0 work was done on the `separate-screens` branch (the rc tags `v0.7.0-rc7` to `rc12` are on it). It is
 merged into `master`; the branch is only history now. A change that is not yet released goes in `CHANGELOG.md`
@@ -37,7 +43,9 @@ What 0.7.0 added to what 0.6.0 had, besides the multi-monitor work (see `CHANGEL
 - **dkde-term was told** about dkterm 0.5.0 and `termcore.schemefiles` by message on 2026-12-26. It still had its
   own list of extra schemes in `src/term/schemes.zig` and can drop it; whether it has is for the dkde session
   to say.
-- **Not tested on a screen:** several monitors with the 0.7.0 scheme and `minimal` changes; a user's scheme
+- **Not tested on a screen:** several monitors with the 0.7.x scheme and `minimal` changes, and the 0.7.1 fixes
+  to the separate-screens code (the lend failure, the 300 ms wait, the log following a rotation) and to
+  `webcam-load-module` (modprobe in the background); a user's scheme
   directory that hangs (the probe in `watchSchemes` was written from the code and tested only for the ordinary
   cases); the static musl binary as an installed `/usr/bin/dkconsole`.
 - **The PKGBUILD** is for the vendored tarball and is not published to the AUR. For a release: set `pkgver`,
@@ -45,15 +53,15 @@ What 0.7.0 added to what 0.6.0 had, besides the multi-monitor work (see `CHANGEL
   directory name in `zig-pkg/`; check that name when dependencies change.
 - **A tty12 session shows the real default**, `linux`. The test config sets no scheme; a purple one is installed
   to try with `scripts/tty12-test set color-scheme dkconsole-test-system`.
-- Tests that write files use fixed names under `/tmp` (`/tmp/dkconsole-userscheme-*`); on a shared build machine
-  another user could pre-create them. Harmless on a single-user machine.
+- The scheme tests leave their directories (`/tmp/dkconsole-userscheme-<pid>-*`) behind; they are named with the
+  process id and the test fails if one is already there.
 
 ## Building and testing
 
 - `zig build` is a **Debug** build, 84 MB and far too slow for a real screen (a first draw of 1.4 s at 1920x1080).
   Anything shown on a display should be `zig build -Doptimize=ReleaseSafe --prefix zig-out-safe`.
 - `zig build test`. Zig prints "failed command ... --listen=-" even when no test fails; run the test binary it
-  names (`.zig-cache/o/<hash>/test`) to read the real count. At the 0.7.0 release: 291 passed, 8 skipped, 0 failed.
+  names (`.zig-cache/o/<hash>/test`) to read the real count. At the 0.7.1 release: 293 passed, 8 skipped, 0 failed.
 - The release build is static musl: `zig build -Dtarget=x86_64-linux-musl -Dcpu=baseline -Doptimize=ReleaseSafe`.
 - On the author's machine the system Zig cannot compile code that links C (a `StaticElfFile` bug); a patched Zig
   is built in `/home/dakota/git/zig/build-r20/stage3/bin/zig`. Use it until the system one is fixed.
