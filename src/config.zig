@@ -134,7 +134,7 @@ pub const keys = [_]Key{
     // Whether a logged-in user's own files are read at all (settings, colour schemes, and what they name).
     .{ .name = "user-settings", .kind = .boolean, .default = "true" },
     // Before anyone has logged in, read none of the files the administrator named: font, picture, schemes.
-    .{ .name = "minimal", .kind = .boolean, .default = "false" },
+    .{ .name = "minimal", .kind = .boolean, .default = "true" },
     .{ .name = "image-memory", .kind = .int, .default = "256", .min = 0, .max = 4096 },
     .{ .name = "image-max-megapixels", .kind = .int, .default = "50", .min = 1, .max = 1000 },
     // Pictures sent by shared memory (kitty graphics t=s), as the graphical programs of dkde-run do.
@@ -488,7 +488,7 @@ pub const Settings = struct {
             .login_program = L.get(layers, vt, "login-program"),
             .login_preserve_env = ini.parseBool(L.get(layers, vt, "login-preserve-env")) orelse true,
             .user_settings = users_on,
-            .minimal = ini.parseBool(L.get(layers, vt, "minimal")) orelse false,
+            .minimal = ini.parseBool(L.get(layers, vt, "minimal")) orelse true,
             .term = L.get(layers, vt, "term"),
             .colorterm = L.get(layers, vt, "colorterm"),
             .issue_file = L.get(layers, vt, "issue-file"),

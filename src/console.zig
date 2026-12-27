@@ -6447,6 +6447,9 @@ test "minimal takes away the font, the fallback fonts and the picture, and leave
     try std.testing.expectEqualStrings("", s.background_image);
     try std.testing.expectEqualStrings("/etc/issue", s.issue_file);
     try std.testing.expectEqualStrings("nord", s.color_scheme);
-    // Off unless the administrator says so.
-    try std.testing.expect(!config.Settings.resolve(.{}, 1).minimal);
+    // On unless the administrator says otherwise.
+    try std.testing.expect(config.Settings.resolve(.{}, 1).minimal);
+    var off = try @import("tomlcfg.zig").Document.parse(std.testing.allocator, "[console]\nminimal = false\n");
+    defer off.deinit();
+    try std.testing.expect(!config.Settings.resolve(.{ .etc = &off }, 1).minimal);
 }

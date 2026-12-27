@@ -273,11 +273,12 @@ visual-bell = false
 # `dkconsole config tui` run without sudo edits the user's own file; root edits its
 # own with --user.
 locked = ""
-# true: until someone has logged in, the console parses none of the files named
+# On by default. true: until someone has logged in, the console parses none of the files named
 # here: the font (and fallback-fonts), the background picture and colour scheme
 # files are not used; only the built-in font and schemes are. The issue file is
 # still shown. Logging in applies the settings as usual, logging out goes back.
-minimal = false
+# false: the font, picture and scheme files are used at the login prompt too.
+minimal = true
 # false stops the console reading anything of a user's: their settings file,
 # their colour schemes, and the fonts, pictures and commands those name. Only
 # this file may set it. A user's `config set --user` then says it has no effect.

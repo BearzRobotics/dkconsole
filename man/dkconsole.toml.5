@@ -398,9 +398,9 @@ A blanked screen also puts the monitor to sleep, after blank\-timeout or on bind
 Flash a frame around the screen when a program rings the bell (BEL).
 .TP
 .B minimal
-(default false)
+(default true)
 .br
-true: until someone has logged in, the console uses only its built\-in font and colour schemes and shows no background picture, so no font, picture or scheme file is read by the console (which runs as root) before the login. The issue file is still shown. When a login succeeds the settings apply as usual, and they go again at logout.
+true: until someone has logged in, the console uses only its built\-in font and colour schemes and shows no background picture, so no font, picture or scheme file is read by the console (which runs as root) before the login. The issue file is still shown. When a login succeeds the settings apply as usual, and they go again at logout. false: the font, picture and scheme files are used at the login prompt too.
 .TP
 .B user\-settings
 (default true)
