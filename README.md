@@ -101,10 +101,17 @@ DKTerm. `colors`, the earlier name of `color-scheme`, still works.
 `color-scheme` is `linux` unless you set it: the Linux kernel console's own VGA colours (background
 `000000`, text `AAAAAA`, red `AA0000`, bright white `FFFFFF`), so text looks as it did on the plain console.
 `campbell` (the default up to 0.7.0-rc6, softer: its black is `0C0C0C`, red `C50F1F`, white `CCCCCC`),
-`one-half-dark`, `solarized-dark` and `solarized-light` are also built in; a name that is none of these
-gives `linux`. `foreground`, `background`, `cursor-color` and `palette` replace single colours of the scheme.
-To keep the old look after updating: `sudo dkconsole config set color-scheme campbell`. `osc52` is `false` unless you `osc52` is `false` unless you
-set it, so only what you select with the mouse can be pasted.
+`one-half-dark`, `one-half-light`, `solarized-dark`, `solarized-light`, `tango-dark`, `tango-light`, `breeze`,
+`xterm`, `dracula`, `gruvbox-dark`, `nord`, `monokai`, `tomorrow-night` and `catppuccin-mocha` are also built in.
+`foreground`, `background`, `cursor-color` and `palette` replace single colours of the scheme.
+To keep the old look after updating: `sudo dkconsole config set color-scheme campbell`.
+
+Your own scheme is a file `NAME.toml` (`background`, `foreground`, and `ansi`, 16 colours as `"#rrggbb"`; see
+`termcore-schemes(7)` in DKTermCore) in `~/.config/dkterm/schemes` (a user's own), `/etc/dkterm/schemes` or
+`/usr/share/dkterm/schemes`, and `color-scheme = "NAME"` uses it. The first one found wins, and a file named
+like a built-in scheme replaces it. A user's file is read with that user's rights, once they are logged in, and a
+changed file applies at once. A name that is neither built in nor a file gives `linux`, and the log says so.
+`osc52` is `false` unless you set it, so only what you select with the mouse can be pasted.
 
 ## TERM and COLORTERM
 
@@ -145,6 +152,15 @@ screenshot is saved with their rights. What runs a program or uses the console's
 administrator, who can also take more away with `locked = "status-bar, ..."`. In the settings menu a
 user sees every setting, the administrator's greyed out, and `S` runs the menu again under sudo for the
 system's. `dkconsole config set --user KEY VALUE` does the same from the command line.
+
+Two settings of the administrator's decide what the console reads at all:
+
+- `user-settings = false` stops it reading anything of a user's: their settings file, their colour schemes,
+  and the fonts, pictures and commands those name.
+- `minimal` (on by default): until someone has logged in, the console uses only its built-in font and colour
+  schemes and shows no background picture, because the login prompt runs as root before anyone has proved who
+  they are. The issue file is still shown. `minimal = false` brings the font, picture and scheme files to the
+  login prompt too.
 
 ## Copy and paste
 

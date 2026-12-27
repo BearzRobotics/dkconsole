@@ -252,17 +252,18 @@ pub const Layers = struct {
 /// Nothing is done with more than the user's rights: their commands run as them, and their files
 /// are read as them. Not login-program, fallback, issue-file, term, image-memory or image-shared-memory.
 pub const user_keys = [_][]const u8{
-    "status-bar",       "status-left",        "status-right",      "clock-24h",
-    "clock-seconds",    "date-format",        "status-foreground", "status-background",
-    "color-scheme",     "foreground",         "background",        "cursor-color",
-    "palette",          "bold-bright",        "cursor-style",      "cursor-blink",
-    "scrollbar",        "scrollback-lines",   "padding",           "max-columns",
-    "max-rows",         "font-size",          "scale",             "visual-bell",
-    "blank-timeout",    "blank-power-off",    "key-repeat-delay",  "key-repeat-rate",
-    "mouse",            "shared-clipboard",   "drop-down-height",   "font",              "fallback-fonts",
-    "mode",             "display",            "osc52",             "screenshot-dir",
-    "background-image", "background-opacity", "record-dir",        "record-max-minutes",
-    "clock-overlay",    "clock-overlay-text", "record-audio",      "webcam-autostart",
+    "status-bar",         "status-left",      "status-right",       "clock-24h",
+    "clock-seconds",      "date-format",      "status-foreground",  "status-background",
+    "color-scheme",       "foreground",       "background",         "cursor-color",
+    "palette",            "bold-bright",      "cursor-style",       "cursor-blink",
+    "scrollbar",          "scrollback-lines", "padding",            "max-columns",
+    "max-rows",           "font-size",        "scale",              "visual-bell",
+    "blank-timeout",      "blank-power-off",  "key-repeat-delay",   "key-repeat-rate",
+    "mouse",              "shared-clipboard", "drop-down-height",   "font",
+    "fallback-fonts",     "mode",             "display",            "osc52",
+    "screenshot-dir",     "background-image", "background-opacity", "record-dir",
+    "record-max-minutes", "clock-overlay",    "clock-overlay-text", "record-audio",
+    "webcam-autostart",
     // Not the last binding, next-screen: it moves the keyboard between people's sessions.
 } ++ binds.setting_names[0 .. binds.setting_names.len - 1].*;
 

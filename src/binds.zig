@@ -213,9 +213,9 @@ pub fn why(value: []const u8) ?[]const u8 {
 
 /// The settings' names, in the order of `Action`.
 pub const setting_names = [action_count][]const u8{
-    "bind-copy",        "bind-paste",      "bind-copy-mode",     "bind-help",
-    "bind-blank",       "bind-screenshot", "bind-record",        "bind-scroll-up",
-    "bind-scroll-down", "bind-scroll-top", "bind-scroll-bottom", "bind-webcam",
+    "bind-copy",        "bind-paste",       "bind-copy-mode",     "bind-help",
+    "bind-blank",       "bind-screenshot",  "bind-record",        "bind-scroll-up",
+    "bind-scroll-down", "bind-scroll-top",  "bind-scroll-bottom", "bind-webcam",
     "bind-drop-down",   "bind-next-screen",
 };
 

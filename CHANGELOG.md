@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- With separate screens, a screen shown on another screen's monitor (its own was unplugged) no longer leaves
+  that monitor dark if the monitor cannot be lent: the console takes its display back and logs it.
+- Stopping the separate screens collects a screen process it had to kill, instead of leaving it as a zombie
+  until the console ends.
+- The screenshot messages for a failed render and for lack of memory no longer say "the directory path is too long".
+- The menu's key form, when a key is typed before the console answers, tells the console to stop waiting for a
+  key, so the next real key press is not swallowed.
+- The README describes all 16 built-in colour schemes, scheme files, `user-settings` and `minimal`.
+
 ## 0.7.0
 
 ### New

@@ -1555,17 +1555,23 @@ pub const Console = struct {
                 if (f.deaths >= 3 or !f.reap() or !f.start(self.vt_num)) continue;
                 _ = screens.send(f.sock, .{ .focus = .{ .on = self.focus == i + 1 } }, null);
             }
-            if (f.lessee == 0) self.lendTo(i, out);
+            if (f.lessee == 0) _ = self.lendTo(i, out);
         }
         if (self.focus > 0 and self.followers[self.focus - 1].lessee == 0) self.lendOurs();
     }
 
-    fn lendTo(self: *Console, i: usize, out: *const drm.Output) void {
-        const d = &(self.dev orelse return);
+    /// Whether the screen was given the monitor.
+    fn lendTo(self: *Console, i: usize, out: *const drm.Output) bool {
+        const d = &(self.dev orelse return false);
         const f = &self.followers[i];
-        const lease = d.lease(out) orelse return;
+        const lease = d.lease(out) orelse return false;
         defer _ = sys.close(lease.fd);
-        if (screens.send(f.sock, .show, lease.fd)) f.lessee = lease.id else d.revoke(lease.id);
+        if (screens.send(f.sock, .show, lease.fd)) {
+            f.lessee = lease.id;
+            return true;
+        }
+        d.revoke(lease.id);
+        return false;
     }
 
     /// For a screen that has no monitor of its own (it was unplugged): it is shown on ours.
@@ -1574,7 +1580,11 @@ pub const Console = struct {
         const ours = self.out.list[0].out;
         self.freeBuffers();
         self.lent = true;
-        self.lendTo(self.focus - 1, &ours);
+        if (self.lendTo(self.focus - 1, &ours)) return;
+        // It did not take the monitor: ours must not stay dark.
+        log.warn("screen {d}: could not be shown on this monitor", .{self.focus});
+        self.lent = false;
+        self.takeDisplay();
     }
 
     /// Takes a monitor back from a screen, once it has stopped drawing on it.
@@ -1622,7 +1632,12 @@ pub const Console = struct {
         const until = nowMs() + 3000;
         for (&self.followers) |*f| {
             while (!f.reap() and nowMs() < until) _ = screens.wait(-1, 20);
-            if (!f.reap()) _ = std.os.linux.kill(f.pid, .KILL);
+            if (!f.reap()) {
+                _ = std.os.linux.kill(f.pid, .KILL);
+                // Collected, so that it is not left as a zombie until the console ends.
+                const killed_until = nowMs() + 500;
+                while (!f.reap() and nowMs() < killed_until) _ = screens.wait(-1, 10);
+            }
             f.deaths = 0;
             f.port = 0;
         }
@@ -3592,9 +3607,9 @@ pub const Console = struct {
         const bytes = a.alignedAlloc(u8, .fromByteUnits(4096), @as(usize, w) * h * 4) catch return self.say("screenshot: out of memory");
         defer a.free(bytes);
         const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = w * 4, .size = bytes.len, .width = w, .height = h, .pixels = bytes };
-        self.state.update(a, &self.term) catch return self.say("screenshot: the directory path is too long");
+        self.state.update(a, &self.term) catch return self.say("screenshot: cannot render the screen");
         self.paintScene(&buf);
-        const rgb = a.alloc(u8, @as(usize, w) * h * 3) catch return self.say("screenshot: the directory path is too long");
+        const rgb = a.alloc(u8, @as(usize, w) * h * 3) catch return self.say("screenshot: out of memory");
         defer a.free(rgb);
         var o: usize = 0;
         for (0..h) |y| for (buf.row(@intCast(y))) |px| {

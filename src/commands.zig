@@ -490,7 +490,7 @@ test "a command that ignores the signal at logout is killed" {
     try testing.expect(!set.leaving());
     for (0..2000) |_| {
         _ = set.slots[0].reap();
-        if (linux.errno(linux.kill(-started, @enumFromInt(0))) == .SRCH) return;
+        if (linux.errno(linux.kill(-started, @fromBackingInt(@intCast(0)))) == .SRCH) return;
         _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 5_000_000 }, null);
     }
     return error.StillRunning;

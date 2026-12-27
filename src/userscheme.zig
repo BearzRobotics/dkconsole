@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 //! Colour schemes from files: the one the `color-scheme` setting names, found as `NAME.toml` in
 //! the user's directory, then the administrator's, then the distribution's, before the built-in
 //! schemes (dkterm's `schemefiles`, see termcore-schemes(7)). Only the scheme asked for is read, so

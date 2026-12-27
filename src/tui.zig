@@ -529,8 +529,10 @@ pub const App = struct {
                     f.capture = .waiting;
                     return;
                 }
-                // An ordinary key instead of the answer: nobody here reads keys for us.
+                // An ordinary key instead of the answer: nobody here reads keys for us. Say so to the
+                // console too, or it goes on to capture the next key press.
                 f.capture = .off;
+                self.tell = capture_off;
                 self.say(true, "this terminal cannot report keys: type the name, such as ctrl+alt+b", .{});
                 if (input == .enter) return;
             },
