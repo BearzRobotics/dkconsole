@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! The `[commands]` table: a key that runs a command, or types one into the terminal. Each line is
-//! `"ctrl+alt+b" = "run ~/bin/backup.sh"` or `"ctrl+alt+t" = "type htop"`; any number of them. The
-//! user's own come before the system's, and `"none"` takes one of the system's away.
+//! The `[commands]` table: a key that runs a command in the background, or types one into the
+//! current shell, or opens a graphical one full screen (app.zig). Each line is
+//! `"ctrl+alt+b" = "background ~/bin/backup.sh"`, `"ctrl+alt+t" = "shell htop"` or
+//! `"ctrl+alt+o" = "app obs"`; any number of them. `run` and `type` are the older words for the
+//! two. The user's own come before the system's, and `"none"` takes one of the system's away.
 //!
 //! A command that is run gets the logged-in user's rights and groups, never more, and nothing of
 //! the console's. Nothing here waits for it; its error messages are read as they come, and the
@@ -17,7 +19,7 @@ const linux = std.os.linux;
 /// The table's name in a settings file, and in a `locked` list.
 pub const group = "commands";
 
-pub const Kind = enum { run, type };
+pub const Kind = enum { run, type, app };
 
 pub const Command = struct {
     combo: binds.Combo,
@@ -26,7 +28,7 @@ pub const Command = struct {
     kind: Kind,
     /// The command line, or what is typed.
     text: []const u8,
-    /// `run ...` or `type ...`, as the help box lists it.
+    /// `background ...`, `shell ...` or `app ...`, as the file writes it and the help box lists it.
     shown: []const u8,
 };
 
@@ -40,7 +42,13 @@ pub fn parseEntry(key: []const u8, value: []const u8) Error!?Command {
     if (shown.len > 400) return error.TooLong;
     for (shown) |ch| if (ch < 0x20 and ch != '\t' or ch == 0x7f) return error.Control;
     const space = std.mem.indexOfAny(u8, shown, " \t") orelse return error.Form;
-    const kind = std.meta.stringToEnum(Kind, shown[0..space]) orelse return error.Form;
+    const word = shown[0..space];
+    const kind: Kind = if (std.mem.eql(u8, word, "background"))
+        .run
+    else if (std.mem.eql(u8, word, "shell"))
+        .type
+    else
+        std.meta.stringToEnum(Kind, word) orelse return error.Form;
     return .{ .combo = combo, .key = key, .kind = kind, .text = std.mem.trim(u8, shown[space..], " \t"), .shown = shown };
 }
 
@@ -59,7 +67,7 @@ pub fn parse(line: []const u8) Error!?Command {
 
 pub fn explainRefusal(e: Error) []const u8 {
     return switch (e) {
-        error.Form => "expected KEY: run COMMAND or KEY: type TEXT, such as ctrl+alt+b: run ~/bin/backup.sh",
+        error.Form => "say where it runs: shell, background or app, such as background ~/bin/backup.sh",
         error.Key => "that key cannot be bound (such as ctrl+alt+b or shift+f5; a key that types needs ctrl, alt or super)",
         error.Control => "control characters cannot be used",
         error.TooLong => "too long (400 bytes at most)",
@@ -179,6 +187,8 @@ const cannot_start = 125;
 /// How much of what a command says on its error output is kept.
 const said_max = 512;
 
+pub const Environment = [*:null]const ?[*:0]const u8;
+
 /// A command that has been started: running, or ended with something still holding its output.
 pub const Running = struct {
     /// -1 once it has been reaped.
@@ -194,6 +204,8 @@ pub const Running = struct {
     line_len: usize = 0,
     /// Ended by the console: how it exits is of no interest.
     quiet: bool = false,
+    /// What `end` sends the group.
+    stop: linux.SIG = .HUP,
 
     pub fn idle(self: *const Running) bool {
         return self.pid <= 0 and self.fd < 0;
@@ -203,7 +215,9 @@ pub const Running = struct {
         return self.line[0..self.line_len];
     }
 
-    pub fn start(self: *Running, line: []const u8, user: *const User, term: []const u8) error{Failed}!void {
+    /// `inherited`, if given, is the environment the command gets instead of a login's: for a
+    /// program already running as the user, in their desktop session. It is not used otherwise.
+    pub fn start(self: *Running, line: []const u8, user: *const User, term: []const u8, inherited: ?Environment) error{Failed}!void {
         std.debug.assert(self.idle());
         var line_buf: [512]u8 = undefined;
         const line_z = std.fmt.bufPrintSentinel(&line_buf, "{s}", .{line}, 0) catch return error.Failed;
@@ -237,22 +251,47 @@ pub const Running = struct {
         const nonblock: u32 = @bitCast(linux.O{ .NONBLOCK = true });
         if (linux.errno(linux.fcntl(ends[0], linux.F.SETFL, nonblock)) != .SUCCESS) return error.Failed;
 
+        const own = if (user.uid == linux.getuid() and user.uid == linux.geteuid()) inherited else null;
+        const home = if (own) |list| homeIn(list) orelse user.home else user.home;
+
+        // Closed by the child once it has its own process group, so that `end` can reach it.
+        var ready: [2]i32 = undefined;
+        if (linux.errno(linux.pipe2(&ready, .{ .CLOEXEC = true })) != .SUCCESS) return error.Failed;
+        defer _ = sys.close(ready[0]);
+
         // libc's fork: see sys.zig.
         const forked = std.c.fork();
-        if (forked < 0) return error.Failed;
+        if (forked < 0) {
+            _ = sys.close(ready[1]);
+            return error.Failed;
+        }
         if (forked == 0) {
             @import("vt.zig").forgetTaken();
-            become(user, line_z, ends[1], &envp);
+            become(user, home, line_z, ends[1], ready, own orelse &envp);
         }
+        _ = sys.close(ready[1]);
+        var byte: [1]u8 = undefined;
+        while (linux.errno(linux.read(ready[0], &byte, 1)) == .INTR) {}
         self.* = .{ .pid = @intCast(forked), .group = @intCast(forked), .fd = ends[0] };
         self.line_len = @min(line.len, self.line.len);
         @memcpy(self.line[0..self.line_len], line[0..self.line_len]);
     }
 
+    fn homeIn(env: Environment) ?[:0]const u8 {
+        var i: usize = 0;
+        while (env[i]) |entry| : (i += 1) {
+            const text = std.mem.span(entry);
+            if (std.mem.startsWith(u8, text, "HOME=") and text.len > 5) return text[5..];
+        }
+        return null;
+    }
+
     /// The child's side: only system calls, nothing that allocates or locks.
-    fn become(user: *const User, line: [:0]const u8, errors: i32, envp: [*:null]const ?[*:0]const u8) noreturn {
+    fn become(user: *const User, home: [:0]const u8, line: [:0]const u8, errors: i32, ready: [2]i32, envp: [*:null]const ?[*:0]const u8) noreturn {
         @import("vt.zig").defaultSignals();
         _ = linux.setsid();
+        _ = linux.close(ready[0]);
+        _ = linux.close(ready[1]);
         const null_fd = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
         if (linux.errno(null_fd) != .SUCCESS) linux.exit_group(cannot_start);
         if (linux.errno(linux.dup2(@intCast(null_fd), 0)) != .SUCCESS) linux.exit_group(cannot_start);
@@ -266,7 +305,7 @@ pub const Running = struct {
         }
         if (linux.getuid() != user.uid or linux.geteuid() != user.uid) linux.exit_group(cannot_start);
         _ = linux.syscall1(.umask, 0o022);
-        if (linux.errno(linux.chdir(user.home.ptr)) != .SUCCESS) _ = linux.chdir("/");
+        if (linux.errno(linux.chdir(home.ptr)) != .SUCCESS) _ = linux.chdir("/");
         const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", line.ptr };
         _ = linux.execve("/bin/sh", &argv, envp);
         linux.exit_group(cannot_start);
@@ -332,10 +371,97 @@ pub const Running = struct {
     /// Logout or the console stopping: what the command started is told to go.
     pub fn end(self: *Running) void {
         if (self.idle()) return;
-        if (self.group > 0) _ = linux.kill(-self.group, .HUP);
+        if (self.group > 0) _ = linux.kill(-self.group, self.stop);
         self.quiet = true;
         self.close();
         _ = self.reap();
+    }
+};
+
+/// The commands running at once: a few, so that a key held down cannot fill the machine.
+pub const Set = struct {
+    slots: [4]Running = @splat(.{}),
+    /// Process groups told to go, which `killEnded` makes sure of.
+    ending: [8]i32 = @splat(0),
+
+    pub const Failure = struct { command: []const u8, why: []const u8, said: []const u8 };
+
+    /// Starts `line` as `uid`. Null when it started, else why not.
+    pub fn run(self: *Set, line: []const u8, uid: u32, term: []const u8, inherited: ?Environment) ?[]const u8 {
+        const slot = self.free() orelse return "four commands are still running";
+        var buf: [1024]u8 = undefined;
+        const user = User.lookup(uid, &buf) orelse return "your user has no passwd entry";
+        slot.start(line, &user, term, inherited) catch return "it could not be started";
+        return null;
+    }
+
+    /// A place for one more.
+    pub fn free(self: *Set) ?*Running {
+        for (&self.slots) |*r| r.drain();
+        for (&self.slots) |*r| if (r.idle()) return r;
+        for (&self.slots) |*r| {
+            // Ended, but something it started still holds its output.
+            if (r.pid <= 0) {
+                r.end();
+                return r;
+            }
+        }
+        return null;
+    }
+
+    /// Whether the process `pid` is one of these and has not been reaped.
+    pub fn has(self: *const Set, pid: i32) bool {
+        for (&self.slots) |*r| if (r.pid == pid) return true;
+        return false;
+    }
+
+    /// A command that has just ended and did not succeed; call until null. The strings last until
+    /// the next `run`.
+    pub fn failure(self: *Set, why: []u8) ?Failure {
+        for (&self.slots) |*r| if (r.reap()) |wait_status| {
+            return .{ .command = r.command(), .why = explain(why, wait_status), .said = r.lastLine() };
+        };
+        return null;
+    }
+
+    /// Tells every command to go, without waiting for it.
+    pub fn end(self: *Set) void {
+        for (&self.slots) |*r| {
+            if (!r.idle() and r.group > 0) {
+                for (&self.ending) |*g| if (g.* == 0) {
+                    g.* = r.group;
+                    break;
+                };
+            }
+            r.end();
+        }
+    }
+
+    /// Whether `end` told anything to go that `killEnded` has not yet seen to.
+    pub fn leaving(self: *const Set) bool {
+        for (self.ending) |g| if (g > 0) return true;
+        return false;
+    }
+
+    /// Nothing a command started outlives the session: what ignored the signal is killed. For a
+    /// little while after `end`.
+    pub fn killEnded(self: *Set) void {
+        for (&self.ending) |*g| {
+            if (g.* > 0) _ = linux.kill(-g.*, .KILL);
+            g.* = 0;
+        }
+        for (&self.slots) |*r| _ = r.reap();
+    }
+
+    /// Collects the children that have exited; false while one has yet to. A program that goes on
+    /// running after `end` calls this from a timer until true, or the last ones stay as zombies.
+    pub fn reaped(self: *Set) bool {
+        var all = true;
+        for (&self.slots) |*r| {
+            if (r.pid > 0 and r.quiet) _ = r.reap();
+            if (r.pid > 0) all = false;
+        }
+        return all;
     }
 };
 
@@ -351,6 +477,24 @@ pub fn explain(out: []u8, status: u32) []const u8 {
 }
 
 const testing = std.testing;
+
+test "a command that ignores the signal at logout is killed" {
+    var set: Set = .{};
+    defer set.killEnded();
+    try testing.expect(set.run("trap '' HUP TERM; sleep 30", linux.getuid(), "linux", null) == null);
+    const started = set.slots[0].group;
+    _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 200_000_000 }, null);
+    set.end();
+    try testing.expect(set.leaving());
+    set.killEnded();
+    try testing.expect(!set.leaving());
+    for (0..2000) |_| {
+        _ = set.slots[0].reap();
+        if (linux.errno(linux.kill(-started, @enumFromInt(0))) == .SRCH) return;
+        _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 5_000_000 }, null);
+    }
+    return error.StillRunning;
+}
 
 test "a command is a key, run or type, and the rest" {
     const c = (try parse("ctrl+alt+b: run ~/bin/backup.sh --all: now")).?;
@@ -398,7 +542,7 @@ fn finish(r: *Running, line: []const u8) !?u32 {
     var buf: [1024]u8 = undefined;
     var user = User.lookup(std.c.getuid(), &buf) orelse return error.SkipZigTest;
     user.gid = std.c.getgid();
-    try r.start(line, &user, "xterm");
+    try r.start(line, &user, "xterm", null);
     for (0..2000) |_| {
         r.drain();
         if (r.reap()) |status| return status;
@@ -445,7 +589,7 @@ test "as root, a command runs as the user with their groups" {
     var buf: [1024]u8 = undefined;
     const user = User.lookup(65534, &buf) orelse return error.SkipZigTest;
     var r: Running = .{};
-    try r.start("echo $(id -u):$(id -g):$HOME >&2; exit 1", &user, "xterm");
+    try r.start("echo $(id -u):$(id -g):$HOME >&2; exit 1", &user, "xterm", null);
     for (0..2000) |_| {
         r.drain();
         if (r.reap() != null) break;

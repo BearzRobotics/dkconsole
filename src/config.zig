@@ -7,7 +7,7 @@ const std = @import("std");
 const termcore = @import("termcore");
 const toml = @import("toml");
 const ini = @import("tomlcfg.zig");
-const drm = @import("drm.zig");
+const modes = @import("modes.zig");
 const terminfo = @import("terminfo.zig");
 const binds = @import("binds.zig");
 const commands = @import("commands.zig");
@@ -46,6 +46,7 @@ pub const keys = [_]Key{
     .{ .name = "max-rows", .kind = .int, .default = "0", .min = 0, .max = 1000 },
     .{ .name = "mode", .kind = .string, .default = "" },
     .{ .name = "display", .kind = .string, .default = "" },
+    .{ .name = "monitors", .kind = .string, .default = "mirror", .choices = &.{ "mirror", "separate" } },
     .{ .name = "login-program", .kind = .string, .default = "" },
     // Run login with -p, so that TERM and COLORTERM reach the shell; login clears the rest.
     .{ .name = "login-preserve-env", .kind = .boolean, .default = "true" },
@@ -55,8 +56,8 @@ pub const keys = [_]Key{
     .{ .name = "issue-file", .kind = .string, .default = "/etc/issue" },
     // A line of text at the top or bottom of the screen, outside the terminal's rows.
     .{ .name = "status-bar", .kind = .string, .default = "top", .choices = &.{ "off", "top", "bottom" } },
-    .{ .name = "status-left", .kind = .string, .default = "{host}  tty{vt}  {help}" },
-    .{ .name = "status-right", .kind = .string, .default = "{date}  {time}" },
+    .{ .name = "status-left", .kind = .string, .default = "{host}  tty{vt}  {title}  {help}" },
+    .{ .name = "status-right", .kind = .string, .default = "{camera}  {net}  {battery}  {date}  {time}" },
     .{ .name = "clock-24h", .kind = .boolean, .default = "false" },
     .{ .name = "clock-seconds", .kind = .boolean, .default = "false" },
     .{ .name = "date-format", .kind = .string, .default = "us", .choices = &.{ "iso", "us", "eu", "long" } },
@@ -64,7 +65,7 @@ pub const keys = [_]Key{
     .{ .name = "status-background", .kind = .string, .default = "" },
     // `color-scheme`, `cursor-style`, `scrollback-lines` and `osc52` are the
     // terminal settings DKTerm shares; see `Settings.resolve`.
-    .{ .name = "color-scheme", .alias = "colors", .kind = .string, .default = "campbell", .choices = &color_schemes, .open_choices = true },
+    .{ .name = "color-scheme", .alias = "colors", .kind = .string, .default = termcore.schemes.default_scheme, .choices = &color_schemes, .open_choices = true },
     // Colours override the scheme's: "#rrggbb", or empty for the scheme's own.
     .{ .name = "foreground", .kind = .string, .default = "" },
     .{ .name = "background", .kind = .string, .default = "" },
@@ -90,14 +91,24 @@ pub const keys = [_]Key{
     .{ .name = "key-repeat-delay", .kind = .int, .default = "0", .min = 0, .max = 2000 },
     .{ .name = "key-repeat-rate", .kind = .int, .default = "0", .min = 0, .max = 100 },
     .{ .name = "mouse", .kind = .boolean, .default = "true" },
+    // A user's consoles share what is copied.
+    .{ .name = "shared-clipboard", .kind = .boolean, .default = "true" },
     // Power and bell: blank after this many idle seconds (0: never), and flash on BEL.
     .{ .name = "blank-timeout", .kind = .int, .default = "0", .min = 0, .max = 86400 },
+    // A blanked screen also puts the monitor to sleep.
+    .{ .name = "blank-power-off", .kind = .boolean, .default = "false" },
     .{ .name = "visual-bell", .kind = .boolean, .default = "false" },
     // Where Print Screen (or Shift+F3) saves a PNG of the screen.
     .{ .name = "screenshot-dir", .kind = .string, .default = "" },
     // Where Shift+F4 saves a video, when ffmpeg is installed, and how long one may get.
     .{ .name = "record-dir", .kind = .string, .default = "" },
-    .{ .name = "record-max-minutes", .kind = .int, .default = "60", .min = 1, .max = 1440 },
+    .{ .name = "record-max-minutes", .kind = .int, .default = "60", .min = 0, .max = 1440 },
+    .{ .name = "record-audio", .kind = .string, .default = "" },
+    // The v4l2loopback device the webcam key writes to; empty: the first there is.
+    .{ .name = "webcam-device", .kind = .string, .default = "" },
+    .{ .name = "webcam-autostart", .kind = .boolean, .default = "false" },
+    // Not in `user_keys`: it makes the console, which is root, load a kernel module.
+    .{ .name = "webcam-load-module", .kind = .boolean, .default = "false" },
     // The console's own keys (binds.zig): "ctrl+shift+c", up to four separated by commas, or "none".
     .{ .name = "bind-copy", .kind = .list, .default = binds.defaults[0] },
     .{ .name = "bind-paste", .kind = .list, .default = binds.defaults[1] },
@@ -110,6 +121,11 @@ pub const keys = [_]Key{
     .{ .name = "bind-scroll-down", .kind = .list, .default = binds.defaults[8] },
     .{ .name = "bind-scroll-top", .kind = .list, .default = binds.defaults[9] },
     .{ .name = "bind-scroll-bottom", .kind = .list, .default = binds.defaults[10] },
+    .{ .name = "bind-webcam", .kind = .list, .default = binds.defaults[11] },
+    // A second terminal over the top of the screen, and how much of the screen it takes.
+    .{ .name = "bind-drop-down", .kind = .list, .default = binds.defaults[12] },
+    .{ .name = "drop-down-height", .kind = .int, .default = "50", .min = 20, .max = 90 },
+    .{ .name = "bind-next-screen", .kind = .list, .default = binds.defaults[13] },
     // A clock in a corner of the screen, with or without the status bar.
     .{ .name = "clock-overlay", .kind = .string, .default = "off", .choices = &.{ "off", "top-left", "top-right", "bottom-left", "bottom-right" } },
     .{ .name = "clock-overlay-text", .kind = .string, .default = "{date}  {time}" },
@@ -121,6 +137,8 @@ pub const keys = [_]Key{
     .{ .name = "minimal", .kind = .boolean, .default = "true" },
     .{ .name = "image-memory", .kind = .int, .default = "256", .min = 0, .max = 4096 },
     .{ .name = "image-max-megapixels", .kind = .int, .default = "50", .min = 1, .max = 1000 },
+    // Pictures sent by shared memory (kitty graphics t=s), as the graphical programs of dkde-run do.
+    .{ .name = "image-shared-memory", .kind = .boolean, .default = "true" },
 };
 
 pub fn find(name: []const u8) ?*const Key {
@@ -157,7 +175,7 @@ pub fn check(key: *const Key, value: []const u8) ?[]const u8 {
                 if (key.open_choices) return if (userscheme.validName(value)) null else "expected a scheme name: letters, digits, - and _";
                 return "not one of the known choices";
             }
-            if (std.mem.eql(u8, key.name, "mode") and drm.ModeRequest.parse(value) == null) return "expected WIDTHxHEIGHT or WIDTHxHEIGHT@HZ";
+            if (std.mem.eql(u8, key.name, "mode") and modes.ModeRequest.parse(value) == null) return "expected WIDTHxHEIGHT or WIDTHxHEIGHT@HZ";
             if (std.mem.eql(u8, key.name, "fallback") and (value.len == 0 or value[0] != '/')) return "must be a command starting with an absolute path";
             if (std.mem.eql(u8, key.name, "login-program") and value.len > 0 and value[0] != '/') return "must be an absolute path";
             if (std.mem.eql(u8, key.name, "term") and !terminfo.validName(value)) return "expected a terminal name such as xterm-256color or linux";
@@ -166,6 +184,8 @@ pub fn check(key: *const Key, value: []const u8) ?[]const u8 {
                 var it = std.mem.tokenizeAny(u8, value, ", ");
                 while (it.next()) |name| if (find(name) == null and !std.mem.eql(u8, name, commands.group)) return "expected setting names separated by commas";
             }
+            if (std.mem.eql(u8, key.name, "record-audio") and value.len > 0 and (value.len > 100 or value[0] == '-')) return "expected default, or the name of a sound source (empty: no sound)";
+            if (std.mem.eql(u8, key.name, "webcam-device") and value.len > 0 and (value.len > 100 or !std.mem.startsWith(u8, value, "/dev/"))) return "expected a device such as /dev/video2, or empty";
             if ((std.mem.eql(u8, key.name, "screenshot-dir") or std.mem.eql(u8, key.name, "record-dir")) and (value.len > 200 or (value.len > 0 and value[0] != '/' and !(value[0] == '~' and (value.len == 1 or value[1] == '/'))))) return "expected an absolute directory path, or one starting with ~/ (empty: your Pictures or Videos folder, or your home)";
             if (std.mem.startsWith(u8, key.name, "bind-")) return binds.why(value);
             if (isColorKey(key.name) and value.len > 0 and parseColor(value) == null) return "expected a colour as #rrggbb";
@@ -230,19 +250,31 @@ pub const Layers = struct {
 
 /// What a user may set in their own file: how the console looks and feels, and their own keys.
 /// Nothing is done with more than the user's rights: their commands run as them, and their files
-/// are read as them. Not login-program, fallback, issue-file, term or image-memory.
+/// are read as them. Not login-program, fallback, issue-file, term, image-memory or image-shared-memory.
 pub const user_keys = [_][]const u8{
-    "status-bar",    "status-left",        "status-right",      "clock-24h",
-    "clock-seconds", "date-format",        "status-foreground", "status-background",
-    "color-scheme",  "foreground",         "background",        "cursor-color",
-    "palette",       "bold-bright",        "cursor-style",      "cursor-blink",
-    "scrollbar",     "scrollback-lines",   "padding",           "max-columns",
-    "max-rows",      "font-size",          "scale",             "visual-bell",
-    "blank-timeout", "key-repeat-delay",   "key-repeat-rate",   "mouse",
-    "font",          "fallback-fonts",     "mode",              "display",
-    "osc52",         "screenshot-dir",     "background-image",  "background-opacity",
-    "record-dir",    "record-max-minutes", "clock-overlay",     "clock-overlay-text",
-} ++ binds.setting_names;
+    "status-bar",       "status-left",        "status-right",      "clock-24h",
+    "clock-seconds",    "date-format",        "status-foreground", "status-background",
+    "color-scheme",     "foreground",         "background",        "cursor-color",
+    "palette",          "bold-bright",        "cursor-style",      "cursor-blink",
+    "scrollbar",        "scrollback-lines",   "padding",           "max-columns",
+    "max-rows",         "font-size",          "scale",             "visual-bell",
+    "blank-timeout",    "blank-power-off",    "key-repeat-delay",  "key-repeat-rate",
+    "mouse",            "shared-clipboard",   "drop-down-height",   "font",              "fallback-fonts",
+    "mode",             "display",            "osc52",             "screenshot-dir",
+    "background-image", "background-opacity", "record-dir",        "record-max-minutes",
+    "clock-overlay",    "clock-overlay-text", "record-audio",      "webcam-autostart",
+    // Not the last binding, next-screen: it moves the keyboard between people's sessions.
+} ++ binds.setting_names[0 .. binds.setting_names.len - 1].*;
+
+/// The console's own action on a combination, as the settings have it; `skip` is not counted.
+pub fn actionOn(layers: Layers, vt: u32, combo: binds.Combo, skip: ?binds.Action) ?binds.Action {
+    for (binds.setting_names, 0..) |name, i| {
+        const action: binds.Action = @fromBackingInt(@intCast(i));
+        if (action == skip) continue;
+        if (binds.has(lookup(layers, vt, find(name).?).text, combo)) return action;
+    }
+    return null;
+}
 
 /// A path as a shell writes it (`My\ File.jpg`, or in quotes) made plain, in `buf`.
 pub fn unshell(buf: []u8, text: []const u8) []const u8 {
@@ -256,6 +288,12 @@ pub fn unshell(buf: []u8, text: []const u8) []const u8 {
         n += 1;
     }
     return buf[0..n];
+}
+
+test "moving the keyboard between screens is not a user's to bind" {
+    try std.testing.expect(!userMay("bind-next-screen"));
+    try std.testing.expect(userMay("bind-copy"));
+    try std.testing.expect(userMay("record-audio"));
 }
 
 test "a path pasted from a shell is made plain" {
@@ -277,10 +315,18 @@ pub fn isLocked(etc: ?*const ini.Document, name: []const u8) bool {
     return isLockedIn(etc, group, name);
 }
 
+/// The same for one console: its `[vt.N]` list counts too.
+pub fn isLockedFor(etc: ?*const ini.Document, vt: u32, name: []const u8) bool {
+    var gbuf: [24]u8 = undefined;
+    const vt_group = std.fmt.bufPrint(&gbuf, "vt:{d}", .{vt}) catch "";
+    return isLocked(etc, name) or (vt != 0 and isLockedIn(etc, vt_group, name));
+}
+
 /// A `locked` list may use a setting's older name.
 fn isLockedIn(etc: ?*const ini.Document, table: []const u8, name: []const u8) bool {
     const d = etc orelse return false;
-    const list = d.get(table, "locked") orelse return false;
+    // A list that cannot be read, an array say, must not leave everything open.
+    const list = d.get(table, "locked") orelse return d.has(table, "locked");
     const wanted = if (find(name)) |k| k.name else name;
     var it = std.mem.tokenizeAny(u8, list, ", ");
     while (it.next()) |l| {
@@ -316,7 +362,7 @@ pub fn lookup(layers: Layers, vt: u32, key: *const Key) Value {
 /// checked here, are handed to it as the TOML they stand for.
 fn sharedOptions(color_scheme: []const u8, cursor: []const u8, scrollback: u32, osc52: bool) termcore.options.Options {
     // This console's own defaults, for anything that cannot be passed on.
-    const base: termcore.options.Options = .{ .color_scheme = "campbell", .scrollback_lines = 2000, .osc52 = false };
+    const base: termcore.options.Options = .{ .color_scheme = termcore.schemes.default_scheme, .scrollback_lines = 2000, .osc52 = false };
     var memory: [8192]u8 = undefined;
     var fixed: std.heap.FixedBufferAllocator = .init(&memory);
     var doc = toml.Document.init(fixed.allocator()) catch return base;
@@ -340,9 +386,11 @@ pub const Settings = struct {
     fallback_fonts: []const u8,
     font_size: u32,
     scale: u32,
-    mode: drm.ModeRequest,
+    mode: modes.ModeRequest,
     mode_text: []const u8,
     display: []const u8,
+    /// A terminal and login of its own on each monitor, instead of the same on all.
+    separate_screens: bool,
     login_program: []const u8,
     login_preserve_env: bool,
     term: []const u8,
@@ -377,13 +425,21 @@ pub const Settings = struct {
     fallback: []const u8,
     image_memory_mb: u32,
     image_max_megapixels: u32,
+    image_shared_memory: bool,
     screenshot_dir: []const u8,
     record_dir: []const u8,
     record_max_minutes: u32,
+    record_audio: []const u8,
+    webcam_device: []const u8,
+    webcam_autostart: bool,
+    webcam_load_module: bool,
     key_repeat_delay: u32,
     key_repeat_rate: u32,
     mouse: bool,
+    shared_clipboard: bool,
+    drop_down_height: u32,
     blank_timeout: u32,
+    blank_power_off: bool,
     visual_bell: bool,
     log_level: []const u8,
     /// False: nothing of a user's is read (see `resolve`).
@@ -425,9 +481,10 @@ pub const Settings = struct {
             .fallback_fonts = L.get(layers, vt, "fallback-fonts"),
             .font_size = L.int(layers, vt, "font-size"),
             .scale = @max(1, L.int(layers, vt, "scale")),
-            .mode = drm.ModeRequest.parse(L.get(layers, vt, "mode")) orelse .{},
+            .mode = modes.ModeRequest.parse(L.get(layers, vt, "mode")) orelse .{},
             .mode_text = L.get(layers, vt, "mode"),
             .display = L.get(layers, vt, "display"),
+            .separate_screens = std.mem.eql(u8, L.get(layers, vt, "monitors"), "separate"),
             .login_program = L.get(layers, vt, "login-program"),
             .login_preserve_env = ini.parseBool(L.get(layers, vt, "login-preserve-env")) orelse true,
             .user_settings = users_on,
@@ -464,13 +521,21 @@ pub const Settings = struct {
             .fallback = L.get(layers, vt, "fallback"),
             .image_memory_mb = L.int(layers, vt, "image-memory"),
             .image_max_megapixels = L.int(layers, vt, "image-max-megapixels"),
+            .image_shared_memory = ini.parseBool(L.get(layers, vt, "image-shared-memory")) orelse true,
             .screenshot_dir = L.get(layers, vt, "screenshot-dir"),
             .record_dir = L.get(layers, vt, "record-dir"),
             .record_max_minutes = L.int(layers, vt, "record-max-minutes"),
+            .record_audio = L.get(layers, vt, "record-audio"),
+            .webcam_device = L.get(layers, vt, "webcam-device"),
+            .webcam_autostart = ini.parseBool(L.get(layers, vt, "webcam-autostart")) orelse false,
+            .webcam_load_module = ini.parseBool(L.get(layers, vt, "webcam-load-module")) orelse false,
             .key_repeat_delay = L.int(layers, vt, "key-repeat-delay"),
             .key_repeat_rate = L.int(layers, vt, "key-repeat-rate"),
             .mouse = ini.parseBool(L.get(layers, vt, "mouse")) orelse true,
+            .drop_down_height = L.int(layers, vt, "drop-down-height"),
+            .shared_clipboard = ini.parseBool(L.get(layers, vt, "shared-clipboard")) orelse true,
             .blank_timeout = L.int(layers, vt, "blank-timeout"),
+            .blank_power_off = ini.parseBool(L.get(layers, vt, "blank-power-off")) orelse false,
             .visual_bell = ini.parseBool(L.get(layers, vt, "visual-bell")) orelse false,
             .log_level = L.get(layers, vt, "log-level"),
         };
@@ -493,7 +558,7 @@ const testing = std.testing;
 test "defaults when there is no file" {
     const s = Settings.resolve(.{}, 1);
     try testing.expectEqual(@as(u32, 2000), s.scrollback_lines);
-    try testing.expectEqualStrings("campbell", s.color_scheme);
+    try testing.expectEqualStrings("linux", s.color_scheme);
     try testing.expect(!s.cursor_blink);
     try testing.expectEqual(@as(u32, 1), s.scale);
 }
@@ -520,7 +585,7 @@ test "invalid values fall back instead of failing" {
     defer etc.deinit();
     const s = Settings.resolve(.{ .etc = &etc }, 1);
     try testing.expectEqual(@as(u32, 1), s.scale);
-    try testing.expectEqualStrings("campbell", s.color_scheme);
+    try testing.expectEqualStrings("linux", s.color_scheme);
     try testing.expect(!s.cursor_blink);
     try testing.expectEqual(@as(u32, 2000), s.scrollback_lines);
 }
@@ -535,6 +600,8 @@ test "check explains refusals" {
     try testing.expect(check(find("issue-file").?, "issue") != null);
     try testing.expect(check(find("display").?, "HDMI-A-1") == null);
     try testing.expect(check(find("display").?, "HDMI A") != null);
+    try testing.expect(check(find("record-max-minutes").?, "0") == null); // no limit
+    try testing.expect(check(find("record-max-minutes").?, "-1") != null);
     try testing.expect(check(find("login-program").?, "/bin/login") == null);
     try testing.expect(check(find("login-program").?, "login") != null);
     try testing.expect(check(find("fallback").?, "/sbin/agetty --noclear tty%N linux") == null);
@@ -669,7 +736,7 @@ test "a user's file overrides the system's for the settings a user may set, unle
     try testing.expect(check(find("locked").?, "not-a-setting") != null);
     // Everything a user may set is a real setting, and nothing dangerous is on the list.
     for (user_keys) |k| try testing.expect(find(k) != null);
-    for ([_][]const u8{ "login-program", "issue-file", "term", "colorterm", "fallback", "locked", "image-memory", "image-max-megapixels", "log-level", "login-preserve-env", "user-settings", "minimal" }) |k| try testing.expect(!userMay(k));
+    for ([_][]const u8{ "login-program", "issue-file", "term", "colorterm", "fallback", "locked", "image-memory", "image-max-megapixels", "image-shared-memory", "log-level", "login-preserve-env", "user-settings", "minimal" }) |k| try testing.expect(!userMay(k));
 }
 
 test "layout and date settings" {
@@ -762,4 +829,19 @@ test "the shipped defaults name every setting, with the built-in value or one it
             return error.BadDefault;
         }
     }
+}
+
+test "a lock written as an array, or for one console, holds" {
+    const a = std.testing.allocator;
+    var arr = try ini.Document.parse(a, "[console]\nlocked = [\"font\"]\n");
+    defer arr.deinit();
+    try std.testing.expect(isLocked(&arr, "font") and isLocked(&arr, "status-bar"));
+    var one = try ini.Document.parse(a, "[vt.2]\nlocked = \"status-bar\"\n");
+    defer one.deinit();
+    try std.testing.expect(isLockedFor(&one, 2, "status-bar"));
+    try std.testing.expect(!isLockedFor(&one, 3, "status-bar") and !isLockedFor(&one, 0, "status-bar"));
+}
+
+test "every key setting has its own action's default" {
+    for (binds.setting_names, binds.defaults) |name, default| try testing.expectEqualStrings(default, find(name).?.default);
 }

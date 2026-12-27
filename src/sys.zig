@@ -24,6 +24,7 @@ pub const O_RDONLY = 0;
 pub const O_WRONLY = 1;
 pub const O_RDWR = 2;
 pub const O_CREAT = 0o100;
+pub const O_APPEND = 0o2000;
 pub const O_TRUNC = 0o1000;
 pub const O_NONBLOCK = 0o4000;
 /// Without it a session leader that opens a terminal takes it as its own, and its owner can then signal us.
@@ -49,7 +50,9 @@ pub fn pathZ(buf: *[std.fs.max_path_bytes]u8, path: []const u8) ?[:0]const u8 {
 pub fn exists(path: []const u8) bool {
     var b: [std.fs.max_path_bytes]u8 = undefined;
     const z = pathZ(&b, path) orelse return false;
-    return access(z.ptr, 0) == 0;
+    // With the rights in force (a user's, under `enterFsUser`), which plain access() ignores.
+    // 0x200 is AT_EACCESS.
+    return std.c.faccessat(std.c.AT.FDCWD, z.ptr, 0, 0x200) == 0;
 }
 
 pub fn env(name: [:0]const u8) ?[]const u8 {
@@ -109,6 +112,13 @@ extern fn setfsgid(gid: c_uint) c_int;
 pub fn readFileAs(allocator: std.mem.Allocator, uid: u32, gid: u32, path: []const u8, max: usize) ReadError![]u8 {
     if (uid == 0) return readFile(allocator, path, max);
     return readInChild(allocator, uid, gid, path, max, read_deadline_ms);
+}
+
+/// A file whose path is the administrator's, read by a child with this process's own rights and
+/// given up on in time. The path may lead to a drive that hangs rather than fails (a network
+/// mount, a stuck disk), and a plain read of it would hold the console, and with it every VT switch.
+pub fn readFileGuarded(allocator: std.mem.Allocator, path: []const u8, max: usize) ReadError![]u8 {
+    return readInChild(allocator, std.c.geteuid(), std.c.getegid(), path, max, read_deadline_ms);
 }
 
 /// Longest a user's file may take to read.
@@ -227,6 +237,16 @@ fn sendFile(out: i32, uid: u32, gid: u32, z: [:0]const u8) noreturn {
     }
 }
 
+/// Leaves this process able to open only what `uid` may, for a child that reads a file they
+/// named. False if it could not be done, and then nothing is to be read.
+pub fn readOnlyAs(uid: u32, gid: u32) bool {
+    dropGroups();
+    _ = setfsgid(gid);
+    _ = setfsuid(uid);
+    // setfsuid reports no failure: ask which id is in force.
+    return setfsuid(std.math.maxInt(c_uint)) == @as(c_int, @bitCast(uid));
+}
+
 /// The real user id of process `pid`, from /proc; null when it is gone or unreadable.
 pub fn processUid(allocator: std.mem.Allocator, pid: c_int) ?u32 {
     var pb: [48]u8 = undefined;
@@ -298,6 +318,11 @@ fn shellBelow(allocator: std.mem.Allocator, parent: c_int, wrappers: u32) ?u32 {
 /// console fonts) is unpacked. `max` limits what is read and what it unpacks to.
 pub fn readFontFile(allocator: std.mem.Allocator, path: []const u8, max: usize) ReadError![]u8 {
     return unpackFont(allocator, try readFile(allocator, path, max), max);
+}
+
+/// `readFontFile` for a path that may not answer: see `readFileGuarded`.
+pub fn readFontFileGuarded(allocator: std.mem.Allocator, path: []const u8, max: usize) ReadError![]u8 {
+    return unpackFont(allocator, try readFileGuarded(allocator, path, max), max);
 }
 
 /// Takes `raw` over: as it is, or what it unpacks to.
@@ -374,6 +399,7 @@ extern fn fsync(fd: c_int) c_int;
 extern fn flock(fd: c_int, operation: c_int) c_int;
 const O_EXCL = 0o200;
 const LOCK_EX = 2;
+const LOCK_NB = 4;
 
 /// The file `path` names, following symbolic links, so that writing replaces
 /// the file a link points at and leaves the link.
@@ -414,12 +440,14 @@ fn openDirectory(path: []const u8) c_int {
 pub fn lockDirectoryOf(path: []const u8) ?c_int {
     const fd = openDirectory(path);
     if (fd < 0) return null;
-    while (flock(fd, LOCK_EX) != 0) {
-        if (errno() == EINTR) continue;
-        _ = close(fd);
-        return null;
+    // Anyone who can read the directory can hold this lock: waited for, but not without end.
+    for (0..500) |_| {
+        if (flock(fd, LOCK_EX | LOCK_NB) == 0) return fd;
+        if (errno() != EINTR and errno() != EAGAIN) break;
+        _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 10_000_000 }, null);
     }
-    return fd;
+    _ = close(fd);
+    return null;
 }
 
 fn writeError() WriteError {
@@ -537,6 +565,17 @@ pub fn openLogFile(dir: []const u8, vt: u32) void {
     startLogFile();
 }
 
+/// Adds to the VT's log, which the console on the VT owns and rotates: for its other screens.
+pub fn joinLogFile(dir: []const u8, vt: u32) void {
+    var buf: [96]u8 = undefined;
+    const path = std.fmt.bufPrint(&buf, "{s}/tty{d}.log", .{ dir, vt }) catch return;
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const pz = pathZ(&pb, path) orelse return;
+    log_path_len = 0;
+    log_fd = open(pz.ptr, O_WRONLY | O_APPEND | O_CLOEXEC);
+    log_bytes = 0;
+}
+
 /// A new, empty log; the one in use, or left by the last run, becomes `.log.1`.
 fn startLogFile() void {
     const path = log_path_buf[0..log_path_len];
@@ -548,7 +587,7 @@ fn startLogFile() void {
     const oz = pathZ(&b2, old) orelse return;
     if (log_fd >= 0) _ = close(log_fd);
     _ = rename(pz.ptr, oz.ptr);
-    log_fd = open(pz.ptr, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, @as(c_uint, 0o600));
+    log_fd = open(pz.ptr, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, @as(c_uint, 0o600));
     log_bytes = 0;
 }
 
@@ -556,6 +595,8 @@ fn startLogFile() void {
 /// failure, are always kept.
 fn appendToLog(line: []const u8) void {
     if (log_fd >= 0 and log_bytes + line.len > log_cap) {
+        // A joined log is not ours to rotate, nor to fill.
+        if (log_path_len == 0) return;
         // A line logged while acting as a user must not rotate the log with that user's rights:
         // it is in root's directory, and the log would be lost.
         const saved = enterFsUser(getuid(), getgid());
@@ -766,6 +807,13 @@ test "a user's file that never answers is given up on" {
     const before = monotonicMs();
     try std.testing.expectError(error.Failed, readInChild(std.testing.allocator, getuid(), getgid(), "/etc/hostname", 64, 200));
     try std.testing.expect(monotonicMs() - before < 2000);
+}
+
+test "a file read through the guard is the same file, and a missing one is not found" {
+    const a = std.testing.allocator;
+    const v = try readFileGuarded(a, "/proc/version", 4096);
+    a.free(v);
+    try std.testing.expectError(error.NotFound, readFileGuarded(a, "/nonexistent/dkconsole-font.ttf", 4096));
 }
 
 test "as root: a file only root may read is refused to a user" {

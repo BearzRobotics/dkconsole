@@ -22,14 +22,25 @@ const ttf = @import("ttf.zig");
 const render = @import("render.zig");
 const sys = @import("sys.zig");
 const imgdecode = @import("imgdecode.zig");
+const wallpaper = @import("wallpaper.zig");
+const clipboard = @import("clipboard.zig");
 const png_mod = @import("png.zig");
 const terminfo = @import("terminfo.zig");
 const keycompat = @import("keycompat.zig");
 const binds = @import("binds.zig");
 const commands = @import("commands.zig");
+const screens = @import("screens.zig");
 const userscheme = @import("userscheme.zig");
 const record = @import("record.zig");
 const status = @import("status.zig");
+const sensors = @import("sensors.zig");
+const app = @import("app.zig");
+const webcam = @import("webcam.zig");
+const view = @import("view.zig");
+const boxes = @import("boxes.zig");
+const select = @import("select.zig");
+const Popup = boxes.Popup;
+const isModifierKey = boxes.isModifierKey;
 const vtmod = @import("vt.zig");
 
 const log = std.log.scoped(.console);
@@ -96,8 +107,8 @@ const render_hold_ms = 1000;
 const hangup_wait_ms = 100;
 
 /// A main font must leave at least this many cells on the screen.
-const min_cols = 20;
-const min_rows = 5;
+const min_cols = view.min_cols;
+const min_rows = view.min_rows;
 
 /// The terminal's PNG hook: programs such as icat send the file as it is. The picture is decoded in a
 /// child process (see imgdecode.zig), so a damaged one cannot end the console.
@@ -146,29 +157,22 @@ fn saveDir(buf: []u8, configured: []const u8, home: ?[]const u8, usual: []const 
 /// How long a few words about recording stay on the screen.
 const notice_ms = 3000;
 
-/// How long the box about a failed command stays, from when it is first seen.
-const popup_ms = 15000;
-
-/// The box about a command that did not work.
-const Popup = struct {
-    title: [64]u8 = undefined,
-    title_len: usize = 0,
-    /// The command, what went wrong, and the last thing it said.
-    lines: [3][160]u8 = undefined,
-    lens: [3]usize = @splat(0),
-    /// Set when it is first drawn.
-    until: ?i64 = null,
-};
-
+/// How long a command has to go at logout before it is killed.
+const command_grace_ms = 3000;
+/// How long after output what is running is looked up, for the status bar.
+const title_check_ms = 250;
 /// The shortest time between two screenshots.
 const screenshot_gap_ms = 1000;
 
 /// A user's settings file is read up to this size.
 const user_config_max = 64 * 1024;
-/// The largest `background-image` file read.
-const background_file_max = 32 << 20;
+/// How long a frame waits for `background-image`. One that is ready by then is there from the
+/// start; a slower one (a disk still being mounted) comes when it comes.
+const wallpaper_wait_ms = 200;
 /// How long after the login prints something to look at who it belongs to.
 const session_check_ms = 300;
+/// How long the next key is read for the settings menu before it counts as usual again.
+const capture_ms = 15_000;
 
 /// The most pictures drawn in one frame.
 const max_images = 64;
@@ -178,142 +182,25 @@ const max_fallback_fonts = 8;
 /// The largest font file read, packed or unpacked.
 const font_file_max = 32 << 20;
 
-const HelpLine = struct { keys: []const u8, text: []const u8 };
-
-/// Columns taken by the keys, and the space after them.
-const help_key_cols = 27;
-const help_gap = 3;
-/// The console's own lines, and room for commands: past that, or past the screen, the rest are counted.
-const max_help_lines = 17 + 40;
-
-const Help = struct {
-    lines: [max_help_lines]HelpLine = undefined,
-    len: usize = 0,
-    /// Where the bound keys are written; `lines` point into it.
-    text: [max_help_lines][help_key_cols]u8 = undefined,
-
-    fn add(self: *Help, keys: []const u8, text: []const u8) void {
-        self.lines[self.len] = .{ .keys = keys, .text = text };
-        self.len += 1;
-    }
-
-    /// A line for the keys bound to `actions`; none when nothing is bound to them.
-    fn bound(self: *Help, table: *const binds.Table, actions: []const binds.Action, text: []const u8) bool {
-        const keys = table.describe(&self.text[self.len], actions);
-        if (keys.len == 0) return false;
-        self.add(keys, text);
-        return true;
-    }
-
-    /// The user's commands, as many as `room` lines in all allow, and then how many more.
-    fn addCommands(self: *Help, table: *const commands.Table, room: usize) void {
-        const limit = @min(room, max_help_lines);
-        var count: usize = 0;
-        var counting = table.iterator();
-        while (counting.next()) |_| count += 1;
-        var it = table.iterator();
-        var shown: usize = 0;
-        while (it.next()) |c| : (shown += 1) {
-            // The last line that fits says how many are left, if any would be.
-            if (self.len + 1 >= limit and count - shown > 1) break;
-            if (self.len >= limit) break;
-            self.add(binds.show(&self.text[self.len], c.combo), c.shown);
-        }
-        if (shown < count and self.len < limit) {
-            const more = std.fmt.bufPrint(&self.text[self.len], "and {d} more commands", .{count - shown}) catch return;
-            self.add("", more);
-        }
-    }
-
-    /// The key help: keys on the left, what they do on the right, with room between them.
-    fn fill(self: *Help, table: *const binds.Table, can_record: bool) void {
-        self.len = 0;
-        _ = self.bound(table, &.{ .scroll_up, .scroll_down }, "scroll back and forward");
-        _ = self.bound(table, &.{ .scroll_top, .scroll_bottom }, "oldest line / newest line");
-        self.add("Drag, left button", "select (copies on release)");
-        const click = "Right click / ";
-        const copy = table.describe(self.text[self.len][click.len..], &.{.copy});
-        @memcpy(self.text[self.len][0..click.len], click);
-        self.add(self.text[self.len][0..if (copy.len == 0) click.len - 3 else click.len + copy.len], "copy the selection");
-        if (!self.bound(table, &.{.paste}, "paste (middle click too)")) self.add("Middle click", "paste");
-        if (self.bound(table, &.{.copy_mode}, "copy mode, without a mouse:")) {
-            self.add("", "  arrows move, v or V selects");
-            self.add("", "  y copies, Esc leaves");
-        }
-        self.add("Alt+F1 to F12", "switch tty (Ctrl+Alt+F too)");
-        self.add("Alt+Left / Right", "previous / next tty");
-        self.add("Scroll Lock / Ctrl+Alt+Del", "hold output / reboot");
-        _ = self.bound(table, &.{.help}, "this help (any key closes)");
-        _ = self.bound(table, &.{.blank}, "blank the screen (any key wakes)");
-        _ = self.bound(table, &.{.screenshot}, "save a screenshot (PNG)");
-        if (can_record) _ = self.bound(table, &.{.record}, "start or stop recording");
-        self.add("Settings", "dkconsole config tui");
-    }
-};
-
-/// Which of the four colors a key combination gets.
-fn helpTint(piece: []const u8) usize {
-    if (std.mem.startsWith(u8, piece, "Ctrl+Alt")) return 0;
-    if (std.mem.startsWith(u8, piece, "Ctrl+Shift")) return 1;
-    if (std.mem.startsWith(u8, piece, "Shift")) return 2;
-    return 3;
-}
-
-fn luminance(c: u32) f32 {
-    const ch = struct {
-        fn f(v: u32) f32 {
-            const x = @as(f32, @floatFromInt(v)) / 255.0;
-            return if (x <= 0.03928) x / 12.92 else std.math.pow(f32, (x + 0.055) / 1.055, 2.4);
-        }
-    }.f;
-    return 0.2126 * ch((c >> 16) & 255) + 0.7152 * ch((c >> 8) & 255) + 0.0722 * ch(c & 255);
-}
-
-/// WCAG contrast ratio of two colors.
-fn contrastRatio(a: u32, b: u32) f32 {
-    const la = luminance(a);
-    const lb = luminance(b);
-    return (@max(la, lb) + 0.05) / (@min(la, lb) + 0.05);
-}
-
-/// `tint` when it reads on `bg` (contrast 4.5), otherwise the plain text color.
-fn pickContrast(tint: u32, plain: u32, bg: u32) u32 {
-    return if (contrastRatio(tint, bg) >= 4.5) tint else plain;
-}
-
-/// What the status bar's `{help}` says: how to open the key help, if any key does.
-fn helpHint(out: []u8, table: *const binds.Table) []const u8 {
-    var w: std.Io.Writer = .fixed(out);
-    for (table.combos(.help), 0..) |_, i| {
-        var one = table.*;
-        one.lists[@backingInt(binds.Action.help)].combos[0] = table.combos(.help)[i];
-        one.lists[@backingInt(binds.Action.help)].len = 1;
-        var piece: [32]u8 = undefined;
-        w.print("{s}{s}", .{ if (i == 0) "" else " or ", one.describe(&piece, &.{.help}) }) catch break;
-    }
-    if (w.end > 0) w.writeAll(": help") catch {};
-    return w.buffered();
-}
-
-/// Shift, Ctrl, Alt, AltGr and Meta, which do not close the help box on their own.
-fn isModifierKey(code: u16) bool {
-    return switch (code) {
-        29, 42, 54, 56, 97, 100, 125, 126 => true,
-        else => false,
-    };
-}
+const helpHint = view.helpHint;
 
 /// The most a program may put in the paste buffer.
 const max_osc52_bytes = 1 << 20;
 
 const login_paths = [_][:0]const u8{ "/bin/login", "/usr/bin/login", "/sbin/login", "/usr/sbin/login" };
 
-pub const Options = struct { vt: u32 };
+pub const Options = struct {
+    vt: u32,
+    /// Started by the console on the VT for another monitor (screens.zig).
+    screen: bool = false,
+};
 
 pub fn run(allocator: std.mem.Allocator, opts: Options) u8 {
     sys.dropGroups();
     var c: Console = .{ .allocator = allocator, .vt_num = opts.vt };
-    return c.main();
+    if (!opts.screen) return c.main();
+    c.link = screens.link();
+    return c.screenMain();
 }
 
 const Damage = struct {
@@ -382,7 +269,8 @@ const FontSet = struct {
 
     /// A PSF or TrueType font file. TrueType gets `cell_h` pixels of height.
     fn addFile(self: *FontSet, a: std.mem.Allocator, path: []const u8, cell_h: u32) bool {
-        const bytes = sys.readFontFile(a, path, font_file_max) catch |e| {
+        // The path is the administrator's, and may be on a drive that hangs: read it in a child.
+        const bytes = sys.readFontFileGuarded(a, path, font_file_max) catch |e| {
             log.warn("font {s}: cannot read ({s}); using another", .{ path, @errorName(e) });
             return false;
         };
@@ -411,13 +299,34 @@ const FontSet = struct {
     }
 };
 
-/// Where a selection started: a pin the terminal keeps pointing at the same
-/// text while output, scrolling and resizing move it.
-const Anchor = struct {
-    key: @FieldType(vt.Terminal, "screens").Key,
-    /// Changes if the screen is destroyed, taking its pins with it.
-    generation: usize,
-    pin: *vt.Pin,
+/// The drop-down terminal: a second terminal and login. It holds these fields of `Console`, and
+/// `swapDrop` exchanges them with the console's own, so that everything that types at, scrolls,
+/// selects in or paints "the terminal" does the same for this one. While it is swapped in,
+/// `in_drop` says so; the console's own terminal is here meanwhile.
+const Pane = struct {
+    term: vt.Terminal = undefined,
+    stream: vt.TerminalStream = undefined,
+    state: vt.RenderState = .empty,
+    pty: Pty = .{ .master = -1, .pid = 0 },
+    pty_resume_at: ?i64 = null,
+    outbox: termcore.pty.Outbox = .{},
+    login_running: bool = false,
+    rows: u16 = 1,
+    cols: u16 = 2,
+    sel: select.Selector = .{},
+    selecting: bool = false,
+    sb_dragging: bool = false,
+    held_button: vt.input.MouseButton = .left,
+    mouse_cell: MouseCell = null,
+    output_held: bool = false,
+    last_cursor: ?render.Cursor = null,
+    image_gen: u64 = 0,
+    images_shown: bool = false,
+    hold_until: ?i64 = null,
+    title_check_at: ?i64 = null,
+    title_pgrp: c_int = 0,
+    session_known: bool = true,
+    session_check_at: ?i64 = null,
 };
 
 pub const Console = struct {
@@ -436,15 +345,21 @@ pub const Console = struct {
     /// Whose settings `user_doc` holds; a reload keeps them when the file cannot be read or parsed.
     user_doc_uid: ?u32 = null,
     session_uid: ?u32 = null,
+    session_gid: u32 = 65534,
     recorder: record.Recorder = .{},
+    camera: webcam.Camera = .{},
+    camera_frame_at: i64 = 0,
+    camera_changed: bool = false,
     /// Earlier recordings whose ffmpeg is still finishing.
     endings: [4]record.Ending = @splat(.{}),
+    /// When commands told to go at logout are killed if still there.
+    commands_kill_at: ?i64 = null,
     record_began: i64 = 0,
     record_frame_at: i64 = 0,
     /// The screen changed since the last frame recorded.
     record_changed: bool = false,
     ffmpeg: ?[:0]const u8 = null,
-    running: [4]commands.Running = @splat(.{}),
+    running: commands.Set = .{},
     popup: ?Popup = null,
     /// A few words about recording at the top right, until `notice_until`.
     notice: []const u8 = "",
@@ -469,7 +384,7 @@ pub const Console = struct {
     vtdev: vtmod.Vt = undefined,
     sig_fd: c_int = -1,
     dev: ?drm.Device = null,
-    out: drm.Output = undefined,
+    out: drm.Screens = undefined,
     bufs: [2]?drm.Buffer = .{ null, null },
     /// The buffer to draw into next; the other one is on screen.
     back: u1 = 1,
@@ -477,6 +392,42 @@ pub const Console = struct {
     frames_drawn: u32 = 0,
     frames_since_ms: i64 = 0,
     flip_pending: bool = false,
+    /// The screens yet to report the flip.
+    flips_waiting: u32 = 0,
+    /// For a screen of another monitor, its socket to the console on the VT; -1 for that console.
+    link: i32 = -1,
+    /// The screens started for the other monitors, and those monitors.
+    followers: [drm.max_screens - 1]screens.Follower = @splat(.{}),
+    extra: [drm.max_screens - 1]drm.Output = undefined,
+    extra_len: usize = 0,
+    /// Where the keyboard is: 0 here, else the follower before that number.
+    focus: usize = 0,
+    /// Our monitor is lent to a screen that has none of its own.
+    lent: bool = false,
+    /// This screen has the keyboard.
+    focused: bool = true,
+    /// The key that moved the keyboard, until it is let go.
+    switch_code: ?u16 = null,
+    /// A screen's: the modifiers held, as of the last mouse event.
+    sent_mods: struct { shift: bool = false, ctrl: bool = false, alt: bool = false } = .{},
+    /// How far the mouse has been pushed past the side of the screen.
+    push: i32 = 0,
+    hotplug_fd: i32 = -1,
+    hotplug_at: ?i64 = null,
+    /// When to start again a screen that died.
+    screens_at: ?i64 = null,
+    /// The administrator's keys, which are the ones that move the keyboard.
+    seat_binds: @import("binds.zig").Table = .{ .lists = @splat(.{}) },
+    /// The screen being typed at ended: nothing is typed anywhere until the user says where.
+    parked: bool = false,
+    /// This console's own monitor, so that unplugging another does not move anyone.
+    home_port: u32 = 0,
+    /// Mouse buttons down, as bits: a drag does not cross to another screen.
+    buttons_down: u8 = 0,
+    activity_sent_ms: i64 = 0,
+    /// Until when the next key is named to the program, and the key that was, until it is let go.
+    capture_until: ?i64 = null,
+    captured_code: ?u16 = null,
     /// The number of the last flip queued, and when to try again after one was refused.
     flip_number: u64 = 0,
     flip_retry_at: ?i64 = null,
@@ -506,6 +457,11 @@ pub const Console = struct {
     bar_y: ?u32 = null,
     /// The wall-clock minute (or second, with clock-seconds) the bar was last redrawn for.
     bar_minute: i64 = -1,
+    /// The lowest battery level already warned of.
+    battery_warned: u8 = 0,
+    /// The graphical program on a VT of its own: its `su`, and the VT.
+    app_pid: i32 = -1,
+    app_vt: u32 = 0,
     /// The scroll bar was drawn the last time; when this changes the rows under it are redrawn.
     sb_visible: bool = false,
     /// The left button is held on the scroll bar: the pointer drags the viewport.
@@ -518,6 +474,12 @@ pub const Console = struct {
     tiny_io: vt.TinyIo = .init,
     term: vt.Terminal = undefined,
     stream: vt.TerminalStream = undefined,
+    /// What `{title}` shows.
+    title_buf: [192]u8 = undefined,
+    title_len: usize = 0,
+    /// The process group that was in front when the terminal's title was set: the title is its own.
+    title_pgrp: c_int = 0,
+    title_check_at: ?i64 = null,
     state: vt.RenderState = .empty,
     /// While set, the program has asked for the screen to stay as it is.
     hold_until: ?i64 = null,
@@ -526,24 +488,41 @@ pub const Console = struct {
     /// Input the program has not taken yet.
     outbox: termcore.pty.Outbox = .{},
     login_running: bool = false,
+    /// The drop-down terminal, from its first showing until it or the session ends.
+    drop: ?Pane = null,
+    drop_shown: bool = false,
+    in_drop: bool = false,
+    /// Asked for while a key was being handled, done once that is over.
+    drop_toggle: bool = false,
+    drop_ended: bool = false,
     /// The key-help box (Shift+F1) is on screen.
     help_open: bool = false,
     /// Pictures were drawn last time, so the rows under them must be drawn again when they go.
     images_shown: bool = false,
     /// The picture behind the text, and what it was made from (see `updateBackdrop`).
-    backdrop: []u32 = &.{},
+    backdrop: view.Backdrop = .{},
     backdrop_made: u64 = 0,
-    backdrop_color: u32 = 0,
     /// The pointer was over a margin, which only a full redraw repaints.
     pointer_in_margin: bool = false,
     image_gen: u64 = 0,
     /// The file the last screenshot went to.
-    last_shot: [256]u8 = undefined,
+    last_shot: [std.fs.max_path_bytes]u8 = undefined,
     last_shot_at: i64 = 0,
     last_shot_len: usize = 0,
     /// The screen is black for want of input (blank-timeout, or Shift+F2).
     blanked: bool = false,
-    /// Scroll Lock: the program's output is left unread, so it waits, until pressed again.
+    /// The monitors have been told to sleep (blank-power-off).
+    powered_off: bool = false,
+    /// A monitor came or went while they slept: looked at on waking.
+    hotplug_missed: bool = false,
+    /// Makes `background-image` ready, out of the loop's way.
+    wallpaper: wallpaper.Loader = .{},
+    /// The logged-in user's clipboard, shared with their other consoles.
+    shared: clipboard.Clipboard = .{},
+    wallpaper_began: i64 = 0,
+    wallpaper_wait: i64 = wallpaper_wait_ms,
+    /// Scroll Lock: the program's output is left unread, so it waits, until pressed again or
+    /// something is typed.
     output_held: bool = false,
     /// What the reboot key does; tests put their own here.
     boot_key: *const fn (*Console) void = ctrlAltDel,
@@ -566,14 +545,8 @@ pub const Console = struct {
     /// The cell of the last mouse report, so that movement inside it says nothing.
     mouse_cell: MouseCell = null,
     held_button: vt.input.MouseButton = .left,
-    /// Keyboard copy mode: a cursor (cm_x, cm_y in the visible rows) that the keys move; `v` starts a
-    /// selection from there, `V` selects whole lines, Enter or `y` copies. No key reaches the program.
-    copy_mode: bool = false,
-    cm_x: u16 = 0,
-    cm_y: u16 = 0,
-    cm_marked: bool = false,
-    cm_lines: bool = false,
-    anchor: ?Anchor = null,
+    /// The selection and keyboard copy mode.
+    sel: select.Selector = .{},
     primary: std.ArrayList(u8) = .empty,
 
     /// The fonts changed while this VT was in the background.
@@ -668,6 +641,8 @@ pub const Console = struct {
         }
 
         self.watchConfig();
+        self.hotplug_fd = screens.watchHotplug();
+        if (self.hotplug_fd < 0) log.warn("a monitor plugged in will only be seen on the next switch to this VT", .{});
         log.info("running: {d}x{d} cells, login {s}", .{ self.cols, self.rows, if (self.login_running) "started" else "NOT running" });
         self.loop();
         log.info("stopping", .{});
@@ -680,6 +655,53 @@ pub const Console = struct {
         }
         self.vtdev.close();
         return 0;
+    }
+
+    /// A console for one of the other monitors. It has a terminal and login of its own; the VT,
+    /// the keyboard and the choice of monitor are the other console's.
+    fn screenMain(self: *Console) u8 {
+        const a = self.allocator;
+        sys.log_vt = self.vt_num;
+        sys.joinLogFile(fallback.state_dir, self.vt_num);
+        self.vtdev = .{ .fd = -1, .num = self.vt_num };
+        self.focused = false;
+        self.loadSettings();
+        self.sig_fd = vtmod.installSignals() orelse return 1;
+        self.input = evdev.Input.init(a);
+        self.keymap = kbd.Keymap.init(a);
+        self.decoder = kbd.Decoder.init(&self.keymap);
+
+        // Nothing can be laid out before there is a monitor.
+        const lent_fd = while (true) {
+            if (!screens.wait(self.link, -1)) return 1;
+            switch (screens.receive(self.link)) {
+                .closed => return 0,
+                .nothing => {},
+                .message => |m| switch (m.message) {
+                    .show => if (m.fd) |fd| break fd,
+                    .focus => |f| self.focused = f.on,
+                    // The monitor asked back before it was ever used.
+                    .hide => _ = screens.send(self.link, .hidden, null),
+                    else => {},
+                },
+            }
+        };
+        self.dev = .{ .fd = lent_fd };
+        self.dev.?.want = self.settings.mode;
+        self.out = self.dev.?.probe(a) catch |e| {
+            log.err("screen: no display in what was lent: {s}", .{@errorName(e)});
+            return 1;
+        };
+        self.buildLayout() catch return 1;
+        self.setupTerminal() catch return 1;
+        self.startLogin();
+        self.ffmpeg = record.find();
+        self.last_input_ms = nowMs();
+        self.takeDisplay();
+        self.watchConfig();
+        self.loop();
+        self.shutdown();
+        return @intFromBool(self.failed or self.use_fallback);
     }
 
     /// Notes how this start ended. Only unclean ends count against the VT.
@@ -697,14 +719,23 @@ pub const Console = struct {
 
     fn shutdown(self: *Console) void {
         self.stopRecording("recording saved");
+        self.stopWebcam("webcam off");
         self.endCommands();
+        self.wallpaper.cancel();
+        self.closeDrop();
+        self.shared.leave();
+        if (self.running.leaving()) {
+            _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 500_000_000 }, null);
+            self.running.killEnded();
+        }
+        self.stopScreens();
         self.releaseDisplayResources();
         self.input.deinit();
         self.keymap.deinit();
         if (self.dev) |*d| d.close();
         // Back to a text console for whoever comes next, and first: ending the
         // login can take a while, and nothing may hold the VT meanwhile.
-        self.vtdev.restoreText();
+        if (self.link < 0) self.vtdev.restoreText();
         self.pty.deinit();
         self.outbox.deinit(self.allocator);
     }
@@ -719,6 +750,7 @@ pub const Console = struct {
         const users_on = config.Settings.resolve(.{ .etc = &self.etc_doc, .defaults = &self.defs_doc }, self.vt_num).user_settings;
         if (users_on) self.reloadUserDoc();
         self.settings = config.Settings.resolve(.{ .user = if (users_on and self.session_uid != null) &self.user_doc else null, .etc = &self.etc_doc, .defaults = &self.defs_doc }, self.vt_num);
+        self.keepSeatSettings();
         var home_buf: [std.fs.max_path_bytes]u8 = undefined;
         const owner = if (users_on) self.schemeOwner(&home_buf) else null;
         // `minimal`: until someone has logged in, no file the administrator named is parsed by this
@@ -726,10 +758,12 @@ pub const Console = struct {
         const bare = self.settings.minimal and !self.session_known;
         if (bare) {
             withoutFiles(&self.settings);
-            log.info("minimal: until a login, only the built-in font and schemes are used and no picture is shown", .{});
+            log.debug("minimal: until a login, only the built-in font and schemes are used and no picture is shown", .{});
         }
         const scheme_dirs: []const []const u8 = if (bare) &.{} else &termcore.schemefiles.system_dirs;
         self.scheme = userscheme.resolve(self.allocator, self.settings.color_scheme, owner, scheme_dirs);
+        if (!bare and !userscheme.known(self.allocator, self.settings.color_scheme, owner, scheme_dirs))
+            log.warn("color-scheme {s}: not built in and no such file; using {s}", .{ self.settings.color_scheme, termcore.schemes.default_scheme });
         self.watchSchemes(owner);
         config.applyColors(&self.scheme, self.settings);
         sys.log_level = sys.parseLevel(self.settings.log_level);
@@ -740,6 +774,18 @@ pub const Console = struct {
             self.settings.mode_text,     self.settings.display,          self.settings.issue_file,
             self.settings.login_program,
         });
+    }
+
+    /// With separate screens, two people may be at one keyboard and one graphics card: what moves the
+    /// keyboard and shares out the monitors is not for either of them to set.
+    fn keepSeatSettings(self: *Console) void {
+        const admin = config.Settings.resolve(.{ .user = null, .etc = &self.etc_doc, .defaults = &self.defs_doc }, self.vt_num);
+        self.seat_binds = admin.binds;
+        if (!self.settings.separate_screens) return;
+        self.settings.display = admin.display;
+        self.settings.mode = admin.mode;
+        self.settings.mode_text = admin.mode_text;
+        self.settings.mouse = admin.mouse;
     }
 
     /// `minimal` before a login: the settings that would make the console parse a file, undone.
@@ -758,6 +804,13 @@ pub const Console = struct {
         const o = owner orelse return;
         var b: [std.fs.max_path_bytes]u8 = undefined;
         const dir = termcore.schemefiles.userDir(&b, o.home, null) orelse return;
+        // Watching walks the path as root, and the user chose it: ask first, with their rights and a
+        // deadline, so that a directory that never answers (a hung mount) is not walked here.
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        const probe = std.fmt.bufPrint(&pb, "{s}/.watch-probe", .{dir}) catch return;
+        if (sys.readFileAs(self.allocator, o.uid, o.gid, probe, 1)) |bytes| {
+            self.allocator.free(bytes);
+        } else |e| if (e != error.NotFound) return;
         const wd = self.watchDir(dir);
         if (wd >= 0) self.user_wds[2] = wd;
     }
@@ -772,6 +825,7 @@ pub const Console = struct {
     /// own files are the system's. `home` holds the path the owner points at.
     fn schemeOwner(self: *Console, home: *[std.fs.max_path_bytes]u8) ?userscheme.Owner {
         const uid = self.session_uid orelse return null;
+        if (uid == 0) return null; // root's own files are the system's: nothing in /root shadows them
         const pw = std.c.getpwuid(uid) orelse return null;
         const dir = std.mem.span(pw.dir orelse return null);
         if (dir.len > home.len) return null;
@@ -794,26 +848,27 @@ pub const Console = struct {
         const home = std.mem.span(pw.dir orelse return);
         var pb: [std.fs.max_path_bytes]u8 = undefined;
         const path = std.fmt.bufPrint(&pb, "{s}/.config/dkconsole/config.toml", .{home}) catch return;
-        self.loadUserDocFrom(path, uid, pw.gid);
-        self.watchUserFile(path);
+        // Watching walks the path as root: not one that has just failed to answer.
+        if (self.loadUserDocFrom(path, uid, pw.gid)) self.watchUserFile(path);
     }
 
-    fn loadUserDocFrom(self: *Console, path: []const u8, uid: u32, gid: u32) void {
+    fn loadUserDocFrom(self: *Console, path: []const u8, uid: u32, gid: u32) bool {
         const text = sys.readFileAs(self.allocator, uid, gid, path, user_config_max) catch |e| {
             if (e == error.NotFound) {
                 // The file is gone: so are the settings in it.
                 self.user_doc.deinit();
                 self.user_doc = @import("tomlcfg.zig").Document.init(self.allocator);
             } else log.warn("{s}: cannot read it ({s}); the user's settings stay as they were", .{ path, @errorName(e) });
-            return;
+            return e != error.Failed;
         };
         defer self.allocator.free(text);
         const doc = @import("tomlcfg.zig").Document.parse(self.allocator, text) catch {
             log.warn("{s}: not valid TOML; the user's settings stay as they were", .{path});
-            return;
+            return true;
         };
         self.user_doc.deinit();
         self.user_doc = doc;
+        return true;
     }
 
     /// Reload when the user's file changes: watch its directory, or the nearest one there is while
@@ -827,7 +882,7 @@ pub const Console = struct {
             const z = sys.pathZ(&b, dir) orelse break;
             const wd = inotify_add_watch(self.conf_watch, z.ptr, mask | in_mask_add);
             if (wd >= 0) {
-                self.user_wds[0] = wd;
+                self.replaceUserWatch(0, wd);
                 break;
             }
             dir = parentDir(dir);
@@ -845,9 +900,17 @@ pub const Console = struct {
         if (name.len > self.user_link_name.len) return;
         var db: [std.fs.max_path_bytes]u8 = undefined;
         const dz = sys.pathZ(&db, parentDir(full)) orelse return;
-        self.user_wds[1] = inotify_add_watch(self.conf_watch, dz.ptr, in_file_changes | in_mask_add);
+        self.replaceUserWatch(1, inotify_add_watch(self.conf_watch, dz.ptr, in_file_changes | in_mask_add));
         @memcpy(self.user_link_name[0..name.len], name);
         self.user_link_len = name.len;
+    }
+
+    /// Takes `wd` as user watch `i`, and drops the one it replaces unless something else uses it.
+    fn replaceUserWatch(self: *Console, i: usize, wd: c_int) void {
+        const old = self.user_wds[i];
+        self.user_wds[i] = wd;
+        if (old < 0 or old == self.conf_wd or old == self.user_wds[0] or old == self.user_wds[1]) return;
+        _ = inotify_rm_watch(self.conf_watch, old);
     }
 
     fn unwatchUser(self: *Console) void {
@@ -878,6 +941,11 @@ pub const Console = struct {
                 const name = std.mem.sliceTo(buf[at + 16 ..][0..len], 0);
                 at += 16 + len;
                 if (mask & 0x4000 != 0) changed = true; // IN_Q_OVERFLOW: events were lost
+                // IN_IGNORED: the system's settings directory was removed, and its watch with it.
+                if (mask & 0x8000 != 0 and std.mem.readInt(i32, buf[at - 16 - len ..][0..4], .little) == self.conf_wd) {
+                    self.addConfigWatch(etc);
+                    changed = true;
+                }
                 for (names) |wanted| if (std.mem.eql(u8, name, wanted)) {
                     changed = true;
                 };
@@ -908,14 +976,11 @@ pub const Console = struct {
             sys.shellChildUid(self.allocator, self.pty.pid),
         ) orelse return;
         self.session_known = true;
-        if (uid == 0) {
-            // root has no settings of its own to read, but `minimal` ends with the login.
-            if (self.settings.minimal) self.reloadConfig(dirty);
-            return;
-        }
         self.session_uid = uid;
+        self.session_gid = if (std.c.getpwuid(uid)) |pw| pw.gid else 65534;
         log.info("session of user {d} began; reading their settings", .{uid});
         self.reloadConfig(dirty);
+        if (self.settings.webcam_autostart and self.link < 0 and !self.camera.active()) self.startWebcam();
     }
 
     /// Reads `path` into `doc`. A file that cannot be used changes nothing: the
@@ -991,6 +1056,7 @@ pub const Console = struct {
             return false;
         };
         d.want = self.settings.mode;
+        d.separate = self.settings.separate_screens;
         d.setDisplay(self.settings.display);
         self.logDisplays(&d);
         const out = d.probe(self.allocator) catch |e| {
@@ -998,19 +1064,32 @@ pub const Console = struct {
             d.close();
             return false;
         };
-        var nb: [32]u8 = undefined;
-        log.info("display: connector {d} ({s}), {d}x{d}@{d}, {d}x{d} mm", .{
-            out.connector_id, drm.connectorName(&nb, out.connector_type, out.connector_type_id), out.width(), out.height(), out.mode.vrefresh,
-            out.mm_width,     out.mm_height,
-        });
         self.dev = d;
-        self.out = out;
+        self.out = self.divide(out);
+        self.logScreens();
         self.buildLayout() catch {
             d.close();
             self.dev = null;
             return false;
         };
         return true;
+    }
+
+    fn logScreens(self: *Console) void {
+        for (self.out.slice()) |screen| {
+            const o = screen.out;
+            var nb: [32]u8 = undefined;
+            log.info("display: connector {d} ({s}), {d}x{d}@{d}, {d}x{d} mm", .{
+                o.connector_id, drm.connectorName(&nb, o.connector_type, o.connector_type_id), o.width(), o.height(), o.mode.vrefresh,
+                o.mm_width,     o.mm_height,
+            });
+        }
+        if (self.out.len > 1) log.info("display: {d} screens mirrored, the picture is {d}x{d}", .{ self.out.len, self.out.width(), self.out.height() });
+    }
+
+    /// The part of frame buffer `i` that is drawn in.
+    fn picture(self: *const Console, i: usize) drm.Buffer {
+        return self.out.picture(self.bufs[i].?);
     }
 
     /// Everything the driver reports, one log line each, so a report from a
@@ -1115,25 +1194,12 @@ pub const Console = struct {
             if (face.cell_h != self.renderer.cell_h) face.resize(self.renderer.cell_h);
         };
 
-        // Padding is space kept clear around the text; the grid is centred in what is left, and
-        // `max-columns` and `max-rows` cap it (0: as large as fits).
-        const pad = @min(self.settings.padding, (self.out.width() -| self.renderer.cell_w * min_cols) / 2, (self.out.height() -| self.renderer.cell_h * (min_rows + 1)) / 2);
-        const cols = (self.out.width() - 2 * pad) / self.renderer.cell_w;
-        const total_rows: u32 = @max(1, @min((self.out.height() - 2 * pad) / self.renderer.cell_h, 1000));
-        // The status bar takes one row from the terminal; a screen too small to spare one has none.
-        const bar_rows: u32 = if (self.barMode() != .off and total_rows > min_rows) 1 else 0;
-        var term_rows = total_rows - bar_rows;
-        if (self.settings.max_rows > 0) term_rows = @min(term_rows, @max(self.settings.max_rows, min_rows));
-        var grid_cols = @max(2, @min(cols, 1000));
-        if (self.settings.max_columns > 0) grid_cols = @min(grid_cols, @max(self.settings.max_columns, min_cols));
-        self.cols = @intCast(grid_cols);
-        self.rows = @intCast(term_rows);
-        self.origin_x = (self.out.width() - @as(u32, self.cols) * self.renderer.cell_w) / 2;
-        const block_h = (term_rows + bar_rows) * self.renderer.cell_h;
-        const base_y = (self.out.height() - block_h) / 2;
-        const top = self.barMode() == .top;
-        self.origin_y = base_y + if (bar_rows == 1 and top) self.renderer.cell_h else 0;
-        self.bar_y = if (bar_rows == 0) null else if (top) base_y else base_y + @as(u32, self.rows) * self.renderer.cell_h;
+        const placed = view.layout(self.out.width(), self.out.height(), self.renderer.cell_w, self.renderer.cell_h, &self.settings);
+        self.cols = placed.cols;
+        self.rows = placed.rows;
+        self.origin_x = placed.origin_x;
+        self.origin_y = placed.origin_y;
+        self.bar_y = placed.bar_y;
         log.info("layout: {s} font, cell {d}x{d}, {d} columns x {d} rows, margin {d},{d}", .{
             if (main_face) "TrueType" else "PSF", self.renderer.cell_w, self.renderer.cell_h,
             self.cols,                            self.rows,            self.origin_x,
@@ -1141,117 +1207,59 @@ pub const Console = struct {
         });
     }
 
-    const BarMode = enum { off, top, bottom };
-
-    fn barMode(self: *const Console) BarMode {
-        return std.meta.stringToEnum(BarMode, self.settings.status_bar) orelse .off;
-    }
-
-    fn statusStyle(self: *const Console) status.Style {
+    /// This frame as view.zig draws it.
+    fn frame(self: *const Console) view.Frame {
         return .{
-            .clock_24h = self.settings.clock_24h,
-            .seconds = self.settings.clock_seconds,
-            .date = status.DateFormat.parse(self.settings.date_format),
+            .renderer = &self.renderer,
+            .settings = &self.settings,
+            .colors = &self.state.colors,
+            .layout = .{ .cols = self.cols, .rows = self.rows, .origin_x = self.origin_x, .origin_y = self.origin_y, .bar_y = self.bar_y },
+            .camera = self.camera.active(),
+            .title = self.title_buf[0..self.title_len],
+            .vt_num = self.vt_num,
         };
     }
 
-    /// How often the bar's clock changes, in milliseconds.
     fn barTickMs(self: *const Console) i64 {
-        return if (self.settings.clock_seconds) 1000 else 60_000;
+        return view.tickMs(&self.settings);
     }
 
     fn clockOverlayOn(self: *const Console) bool {
-        return !std.mem.eql(u8, self.settings.clock_overlay, "off");
+        return view.clockOn(&self.settings);
     }
 
-    /// The row of the grid the corner clock is on.
     fn overlayRow(self: *const Console) u16 {
-        return if (std.mem.startsWith(u8, self.settings.clock_overlay, "bottom")) self.rows -| 1 else 0;
+        return view.clockRow(&self.settings, self.rows);
     }
 
-    /// The clock in a corner, over whatever text is there.
     fn drawClockOverlay(self: *Console, buf: *const drm.Buffer) void {
-        if (!self.clockOverlayOn()) return;
-        var host: [65]u8 = undefined;
-        var fields = status.now(&host, self.vt_num, self.statusStyle());
-        var hint_buf: [96]u8 = undefined;
-        fields.help = helpHint(&hint_buf, &self.settings.binds);
-        var out: [256]u8 = undefined;
-        var padded: [260]u8 = undefined;
-        const text = std.fmt.bufPrint(&padded, " {s} ", .{status.expand(&out, self.settings.clock_overlay_text, fields)}) catch return;
-        const chars = std.unicode.utf8CountCodepoints(text) catch text.len;
-        const len: u32 = @intCast(@min(chars, self.cols));
-        const col: u32 = if (std.mem.endsWith(u8, self.settings.clock_overlay, "right")) self.cols - len else 0;
-        const fg = if (config.parseColor(self.settings.status_foreground)) |c| @as(u32, c) else render.pack(self.state.colors.background);
-        const bg = if (config.parseColor(self.settings.status_background)) |c| @as(u32, c) else render.pack(self.state.colors.foreground);
-        const y = self.origin_y + @as(u32, self.overlayRow()) * self.renderer.cell_h;
-        self.renderer.drawText(buf, self.origin_x, y, col, len, text, fg, bg);
+        view.drawClock(self.frame(), buf);
     }
 
-    /// Draws the status bar into `buf`.
     fn drawStatusBar(self: *Console, buf: *const drm.Buffer) void {
-        const y = self.bar_y orelse return;
-        var host: [65]u8 = undefined;
-        var fields = status.now(&host, self.vt_num, self.statusStyle());
-        var hint_buf: [96]u8 = undefined;
-        fields.help = helpHint(&hint_buf, &self.settings.binds);
-        var left_buf: [256]u8 = undefined;
-        var right_buf: [256]u8 = undefined;
-        const left = status.expand(&left_buf, self.settings.status_left, fields);
-        const right = status.expand(&right_buf, self.settings.status_right, fields);
-        // The terminal's colours, swapped, unless the settings say otherwise: the bar reads as a title line.
-        const fg = if (config.parseColor(self.settings.status_foreground)) |c| @as(u32, c) else render.pack(self.state.colors.background);
-        const bg = if (config.parseColor(self.settings.status_background)) |c| @as(u32, c) else render.pack(self.state.colors.foreground);
-        self.renderer.drawBar(buf, self.origin_x, y, self.cols, left, right, fg, bg);
+        view.drawStatusBar(self.frame(), buf);
     }
 
-    const ScrollbarMode = enum { off, auto, always };
-
-    /// The scroll bar's position in the history, or null while it is not shown: off, the
-    /// history fits the screen, or (auto) the screen is already at the bottom.
-    fn scrollbarState(self: *Console) ?@TypeOf(self.term.screens.active.pages.scrollbar()) {
-        const mode = std.meta.stringToEnum(ScrollbarMode, self.settings.scrollbar) orelse .auto;
-        if (mode == .off or !self.have_display) return null;
+    /// Where the screen is in the history, or null while the scroll bar is not shown.
+    fn scrollbarState(self: *Console) ?view.History {
+        if (!self.have_display) return null;
         const sb = self.term.screens.active.pages.scrollbar();
-        if (sb.total <= sb.len) return null;
-        if (mode == .auto and sb.offset + sb.len >= sb.total) return null;
-        return sb;
-    }
-
-    /// The pixel column just past the last cell of the grid.
-    fn gridRight(self: *const Console) u32 {
-        return self.origin_x + @as(u32, self.cols) * self.renderer.cell_w;
-    }
-
-    /// Width of the strip, and so of the place where a click counts as on it.
-    fn scrollbarWidth(self: *const Console) u32 {
-        return @max(4, self.renderer.cell_w / 2);
+        const at: view.History = .{ .total = sb.total, .offset = sb.offset, .len = sb.len };
+        return if (view.scrollbarShown(&self.settings, at)) at else null;
     }
 
     fn drawScrollbar(self: *Console, buf: *const drm.Buffer) void {
-        const sb = self.scrollbarState() orelse return;
-        const h = @as(u32, self.rows) * self.renderer.cell_h;
-        const thumb = render.thumbFor(sb.total, sb.offset, sb.len, h) orelse return;
-        const w = self.scrollbarWidth();
-        const bg = render.pack(self.state.colors.background);
-        const fg = render.pack(self.state.colors.foreground);
-        render.drawScrollbar(buf, self.gridRight() -| w, self.origin_y, w, h, thumb, render.mix(bg, fg, 70), render.mix(bg, fg, 210));
+        view.drawScrollbar(self.frame(), buf, self.scrollbarState() orelse return);
     }
 
-    /// Whether (x, y) is on the scroll bar, which takes a wider strip to click on than it shows.
     fn onScrollbar(self: *Console, x: i32, y: i32) bool {
-        if (self.scrollbarState() == null) return false;
-        const grid_top: i32 = @intCast(self.origin_y);
-        const grid_h: i32 = @intCast(@as(u32, self.rows) * self.renderer.cell_h);
-        return x >= @as(i32, @intCast(self.gridRight())) - @as(i32, @intCast(self.scrollbarWidth() * 2)) and y >= grid_top and y < grid_top + grid_h;
+        return self.scrollbarState() != null and view.onScrollbar(self.frame(), x, y);
     }
 
     /// Show the part of the history the pointer's height on the scroll bar stands for.
     fn dragScrollbar(self: *Console) void {
-        const sb = self.scrollbarState() orelse return;
-        const h = @as(u32, self.rows) * self.renderer.cell_h;
-        const y: u32 = @intCast(@max(0, self.pointer_y - @as(i32, @intCast(self.origin_y))));
-        self.term.scrollViewport(.{ .row = render.rowAt(sb.total, sb.len, y, h) });
+        const at = self.scrollbarState() orelse return;
+        self.term.scrollViewport(.{ .row = view.scrollbarLine(self.frame(), self.pointer_y, at) });
     }
 
     /// The minute changed since the bar was drawn: draw it again.
@@ -1264,7 +1272,18 @@ pub const Console = struct {
         for (&self.damage) |*dm| dm.bar = true;
         // The text under the corner clock is drawn again first: a new date can be shorter.
         if (self.clockOverlayOn()) self.markRow(self.overlayRow());
+        self.warnBattery();
         return true;
+    }
+
+    /// Said once each time the battery runs down to a new level: a figure in the bar is easy to miss.
+    fn warnBattery(self: *Console) void {
+        const level = if (sensors.battery()) |b| b.level() else 0;
+        if (level > self.battery_warned) {
+            self.say(if (level == 2) "battery nearly empty: 5% or less" else "battery low: 15% or less");
+            self.notice_until = nowMs() + 4 * notice_ms;
+        }
+        self.battery_warned = level;
     }
 
     /// Input devices, the keymap and frame buffers: what only the visible VT
@@ -1276,6 +1295,13 @@ pub const Console = struct {
         self.input.repeat_rate = self.settings.key_repeat_rate;
         self.input.open();
         self.have_input = true;
+        // Rather the plain login than a console with a cursor that takes no keys.
+        if (self.input.shutOut()) {
+            log.warn("no keyboard can be opened; giving this VT to the plain getty", .{});
+            self.use_fallback = true;
+            self.quit = true;
+            return;
+        }
         self.last_input_ms = nowMs();
         self.blanked = false;
         const key_mode = self.vtdev.unicodeKeys();
@@ -1298,8 +1324,9 @@ pub const Console = struct {
         self.display_retry_at = null;
         // After a failure, open the card afresh: the one held may be gone (a GPU driver taking over
         // from simpledrm, or being reloaded).
-        if (self.display_failures > 0) {
+        if (self.display_failures > 0 and self.link < 0) {
             if (drm.Device.openFirst(self.allocator, self.settings.display)) |fresh| {
+                self.takeBackAll();
                 if (self.dev) |*old| old.close();
                 self.dev = fresh;
             } else |e| log.warn("acquire: cannot open a display device again ({s})", .{@errorName(e)});
@@ -1309,11 +1336,15 @@ pub const Console = struct {
         d.setMaster();
         // Outputs are probed again on every acquire (SPEC.md 5.11).
         d.want = self.settings.mode;
-        d.setDisplay(self.settings.display);
-        if (d.probe(self.allocator)) |o| {
+        d.separate = self.settings.separate_screens;
+        // A screen is lent one monitor, and sees no other.
+        d.setDisplay(if (self.link < 0) self.settings.display else "");
+        if (d.probe(self.allocator)) |all| {
+            const o = if (self.link < 0) self.divide(all) else all;
             const resized = o.width() != self.out.width() or o.height() != self.out.height();
-            log.info("acquire: {d}x{d}@{d}{s}", .{ o.width(), o.height(), o.mode.vrefresh, if (resized) " (changed)" else "" });
+            log.info("acquire: {d}x{d} on {d} screen(s){s}", .{ o.width(), o.height(), o.len, if (resized) " (changed)" else "" });
             self.out = o;
+            self.logScreens();
             if (resized or self.layout_stale) {
                 self.buildLayout() catch {};
                 self.resizeTerminal();
@@ -1321,19 +1352,58 @@ pub const Console = struct {
             }
         } else |e| log.warn("acquire: probing the outputs failed ({s}); keeping the old mode", .{@errorName(e)});
 
+        self.makeBuffers();
+    }
+
+    /// The rest of taking the display, once what to show it on is known.
+    fn makeBuffers(self: *Console) void {
+        const d = &(self.dev orelse return);
         for (0..2) |i| {
-            self.bufs[i] = d.createBuffer(self.out.width(), self.out.height()) catch |e| {
-                log.err("acquire: cannot create frame buffer {d} ({s})", .{ i, @errorName(e) });
+            self.bufs[i] = d.createBuffer(self.out.fb_w, self.out.fb_h) catch |e| {
+                log.err("acquire: cannot create a {d}x{d} frame buffer ({s}, errno {d})", .{ self.out.fb_w, self.out.fb_h, @errorName(e), sys.errno() });
+                // A picture on one monitor is better than none: mirroring needs the largest buffer.
+                if (self.out.len > 1) {
+                    log.warn("acquire: using the first monitor only", .{});
+                    self.freeBuffers();
+                    self.out = .arrange(&.{self.out.list[0].out});
+                    self.buildLayout() catch {};
+                    self.resizeTerminal();
+                    // Look again, from all of them, next time.
+                    self.layout_stale = true;
+                    return self.makeBuffers();
+                }
                 return self.displayFailed();
             };
         }
         // A new buffer is black, and the mode is set with this one: paint the screen into it first, or
         // the display shows an empty frame (a flash) until the first flip.
-        if (self.state.update(self.allocator, &self.term)) |_| self.paintScene(&self.bufs[0].?) else |_| {}
-        d.setMode(&self.out, &self.bufs[0].?) catch |e| {
-            log.err("acquire: cannot set the mode ({s})", .{@errorName(e)});
-            return self.displayFailed();
-        };
+        if (self.state.update(self.allocator, &self.term)) |_| {
+            var first = self.picture(0);
+            self.paintScene(&first);
+        } else |_| {}
+        // A screen that will not have its mode (the card cannot drive them all) is left out.
+        var shown: usize = 0;
+        var refused_stretch = false;
+        for (self.out.slice()) |*screen| {
+            if (d.setMode(screen, &self.bufs[0].?)) {
+                screen.live = true;
+                shown += 1;
+            } else |e| {
+                screen.live = false;
+                refused_stretch = refused_stretch or screen.out.stretched;
+                var nb: [32]u8 = undefined;
+                log.err("acquire: cannot set the mode of {s} ({s}, errno {d}; we {s} the display master)", .{ drm.connectorName(&nb, screen.out.connector_type, screen.out.connector_type_id), @errorName(e), d.last_errno, if (d.master) "are" else "are not" });
+            }
+        }
+        // A panel that will not stretch keeps its own mode instead: a picture in a box beats none.
+        if (refused_stretch and !d.no_stretch) {
+            d.no_stretch = true;
+            self.freeBuffers();
+            self.layout_stale = true;
+            return self.takeDisplay();
+        }
+        if (shown == 0) return self.displayFailed();
+        self.setMonitorPower(true);
         self.back = 1;
         self.flip_pending = false;
         self.have_display = true;
@@ -1341,6 +1411,10 @@ pub const Console = struct {
         for (&self.damage) |*dm| dm.full = true;
         log.debug("acquire: done", .{});
         self.draw(0);
+        if (self.link < 0) {
+            self.lent = false;
+            self.placeScreens();
+        }
     }
 
     /// Never keeps a blank VT for good: tries again shortly, with the keyboard
@@ -1349,6 +1423,8 @@ pub const Console = struct {
         self.freeBuffers();
         if (self.display_failures >= display_retry_ms.len) {
             log.warn("acquire: giving up on the display", .{});
+            // A screen waits to be shown again: the monitor may have been taken back meanwhile.
+            if (self.link >= 0) return;
             self.use_fallback = true;
             self.quit = true;
             return;
@@ -1360,6 +1436,8 @@ pub const Console = struct {
     }
 
     fn freeBuffers(self: *Console) void {
+        // Never left asleep for whoever has the monitor next.
+        self.setMonitorPower(true);
         self.have_display = false;
         self.flip_pending = false;
         if (self.dev) |*d| {
@@ -1380,16 +1458,18 @@ pub const Console = struct {
         self.decoder.reset();
         self.selecting = false;
         self.sb_dragging = false;
-        if (self.copy_mode) self.term.screens.active.clearSelection(); // or its highlight stays
-        self.copy_mode = false;
-        self.cm_marked = false;
-        self.dropAnchor();
+        self.buttons_down = 0;
+        self.sel.cancel(&self.term);
     }
 
     /// The kernel asks to switch away: let go of everything, then say yes. The
     /// acknowledgement is sent no matter what, or the user cannot leave.
     fn release(self: *Console) void {
         log.info("tty{d}: release requested (SIGUSR1): another VT is being shown", .{self.vt_num});
+        if (self.focused) self.reportFocus(false);
+        self.takeBackAll();
+        self.lent = false;
+        self.setMonitorPower(true); // while still the master
         if (self.dev) |*d| {
             d.dropMaster();
         }
@@ -1401,6 +1481,405 @@ pub const Console = struct {
     fn onAcquire(self: *Console) void {
         self.vtdev.ackAcquire();
         self.acquire();
+        if (self.focused) self.reportFocus(true);
+    }
+
+    // ---- a screen for each monitor ------------------------------------------------
+
+    /// With every monitor out there is nothing to move to: the picture stays as it is until one
+    /// comes back.
+    fn anyMonitor(self: *Console) bool {
+        const d = &(self.dev orelse return false);
+        _ = d.probe(self.allocator) catch return false;
+        return true;
+    }
+
+    /// With separate screens this console keeps the first monitor and notes the others.
+    fn divide(self: *Console, all: drm.Screens) drm.Screens {
+        self.extra_len = 0;
+        if (!self.settings.separate_screens) {
+            self.stopScreens();
+            return all;
+        }
+        if (all.len == 0) return all;
+        const ours = self.ownMonitor(all.list[0..all.len]);
+        if (self.home_port == 0) self.home_port = portOf(&all.list[ours].out);
+        for (all.list[0..all.len], 0..) |screen, i| if (i != ours) {
+            self.extra[self.extra_len] = screen.out;
+            self.extra_len += 1;
+        };
+        return .arrange(&.{all.list[ours].out});
+    }
+
+    /// The port a monitor is in: its kind of socket and which one of that kind.
+    fn portOf(out: *const drm.Output) u32 {
+        return out.connector_type << 16 | out.connector_type_id;
+    }
+
+    /// Our own monitor; while it is out, one that no screen is using.
+    fn ownMonitor(self: *const Console, all: []const drm.Screen) usize {
+        for (all, 0..) |*screen, i| if (portOf(&screen.out) == self.home_port) return i;
+        for (all, 0..) |*screen, i| {
+            for (&self.followers) |*f| {
+                if (f.alive() and f.port == portOf(&screen.out)) break;
+            } else return i;
+        }
+        return 0;
+    }
+
+    /// The screen for a port: the one that had it before, or a free place.
+    fn screenFor(self: *const Console, port: u32) ?usize {
+        for (&self.followers, 0..) |*f, i| if (f.port == port) return i;
+        for (&self.followers, 0..) |*f, i| if (!f.alive() and f.port == 0) return i;
+        for (&self.followers, 0..) |*f, i| if (!f.alive()) return i;
+        return null;
+    }
+
+    fn anyScreens(self: *const Console) bool {
+        for (&self.followers) |*f| if (f.alive()) return true;
+        return false;
+    }
+
+    /// Gives each other monitor to its screen, starting the screen if there is none yet.
+    fn placeScreens(self: *Console) void {
+        self.screens_at = null;
+        for (self.extra[0..self.extra_len]) |*out| {
+            const i = self.screenFor(portOf(out)) orelse continue;
+            const f = &self.followers[i];
+            if (f.port != portOf(out)) {
+                f.port = portOf(out);
+                f.deaths = 0;
+            }
+            if (!f.alive()) {
+                // Not one that keeps dying, nor before the last one is gone.
+                if (f.deaths >= 3 or !f.reap() or !f.start(self.vt_num)) continue;
+                _ = screens.send(f.sock, .{ .focus = .{ .on = self.focus == i + 1 } }, null);
+            }
+            if (f.lessee == 0) self.lendTo(i, out);
+        }
+        if (self.focus > 0 and self.followers[self.focus - 1].lessee == 0) self.lendOurs();
+    }
+
+    fn lendTo(self: *Console, i: usize, out: *const drm.Output) void {
+        const d = &(self.dev orelse return);
+        const f = &self.followers[i];
+        const lease = d.lease(out) orelse return;
+        defer _ = sys.close(lease.fd);
+        if (screens.send(f.sock, .show, lease.fd)) f.lessee = lease.id else d.revoke(lease.id);
+    }
+
+    /// For a screen that has no monitor of its own (it was unplugged): it is shown on ours.
+    fn lendOurs(self: *Console) void {
+        if (self.focus == 0 or self.out.len == 0) return;
+        const ours = self.out.list[0].out;
+        self.freeBuffers();
+        self.lent = true;
+        self.lendTo(self.focus - 1, &ours);
+    }
+
+    /// Takes a monitor back from a screen, once it has stopped drawing on it.
+    fn takeBack(self: *Console, i: usize) void {
+        const f = &self.followers[i];
+        if (f.lessee == 0) return;
+        if (screens.send(f.sock, .hide, null)) {
+            const until = nowMs() + 1000;
+            waiting: while (screens.wait(f.sock, @intCast(@max(0, until - nowMs())))) {
+                switch (screens.receive(f.sock)) {
+                    .closed => break,
+                    .nothing => {},
+                    .message => |m| {
+                        if (m.fd) |fd| _ = sys.close(fd);
+                        if (m.message == .hidden) break :waiting;
+                    },
+                }
+                if (nowMs() >= until) break;
+            }
+        }
+        if (self.dev) |*d| d.revoke(f.lessee);
+        f.lessee = 0;
+    }
+
+    fn takeBackAll(self: *Console) void {
+        for (0..self.followers.len) |i| self.takeBack(i);
+    }
+
+    /// Their logins end with them.
+    fn stopScreens(self: *Console) void {
+        self.home_port = 0;
+        self.parked = false;
+        if (!self.anyScreens()) {
+            for (&self.followers) |*f| {
+                f.deaths = 0;
+                f.port = 0;
+            }
+            self.focus = 0;
+            self.lent = false;
+            self.focused = true;
+            return;
+        }
+        self.takeBackAll();
+        for (&self.followers) |*f| f.close();
+        const until = nowMs() + 3000;
+        for (&self.followers) |*f| {
+            while (!f.reap() and nowMs() < until) _ = screens.wait(-1, 20);
+            if (!f.reap()) _ = std.os.linux.kill(f.pid, .KILL);
+            f.deaths = 0;
+            f.port = 0;
+        }
+        self.focus = 0;
+        self.lent = false;
+        self.setFocused(true, 0);
+    }
+
+    fn screenDied(self: *Console, i: usize) void {
+        const f = &self.followers[i];
+        log.warn("a screen stopped", .{});
+        f.close();
+        _ = f.reap();
+        if (f.lessee != 0) if (self.dev) |*d| d.revoke(f.lessee);
+        f.lessee = 0;
+        // One that ran a good while starts afresh.
+        if (nowMs() - f.started_ms > 60_000) f.deaths = 0;
+        f.deaths +|= 1;
+        if (f.deaths < 3) self.screens_at = nowMs() + 2000;
+        if (self.focus != i + 1) return;
+        // Keys already on their way were meant for it, maybe a password: they go nowhere.
+        self.focus = 0;
+        self.parked = true;
+        self.setFocused(false, 0);
+        if (self.lent) {
+            self.lent = false;
+            self.takeDisplay();
+        }
+    }
+
+    /// Mode 1004: `ESC [ I` or `ESC [ O` for a program that asked to know. Not sent when the mode is
+    /// turned on (xterm does not either); a program that wants the state at the start asks the console.
+    fn reportFocus(self: *Console, on: bool) void {
+        if (self.login_running and self.term.modes.get(.focus_event)) self.send(&.{if (on) "\x1b[I" else "\x1b[O"});
+    }
+
+    fn setFocused(self: *Console, on: bool, entered: i8) void {
+        // Mode 1004: the program is told when the keyboard comes and goes.
+        if (on != self.focused) self.reportFocus(on);
+        self.focused = on;
+        self.push = 0;
+        if (!on) self.pointer_visible = false;
+        if (on and entered != 0) {
+            self.pointer_x = if (entered < 0) 0 else @intCast(self.out.width() -| 1);
+            self.pointer_visible = true;
+        }
+        self.markAll();
+    }
+
+    /// The user has said the keyboard is wanted here.
+    fn unpark(self: *Console) void {
+        self.parked = false;
+        self.setFocused(true, 0);
+        self.say("keyboard here");
+    }
+
+    /// Moves the keyboard to screen `next` (0 is this one).
+    fn focusScreen(self: *Console, next: usize, entered: i8) void {
+        const old = self.focus;
+        if (next == old) return;
+        self.parked = false;
+        self.focus = next;
+        if (old == 0) self.setFocused(false, 0) else _ = screens.send(self.followers[old - 1].sock, .{ .focus = .{ .on = false } }, null);
+        if (next == 0) {
+            self.setFocused(true, entered);
+            self.say("keyboard here");
+        } else _ = screens.send(self.followers[next - 1].sock, .{ .focus = .{ .on = true, .entered = entered } }, null);
+        if (self.lent) {
+            // Ours again; this lends it on if the new screen has no monitor either.
+            self.takeBack(old - 1);
+            self.lent = false;
+            self.takeDisplay();
+        } else if (next > 0 and self.followers[next - 1].lessee == 0) self.lendOurs();
+    }
+
+    /// The key: round every screen there is.
+    fn nextScreen(self: *Console) void {
+        var next = self.focus;
+        for (0..self.followers.len + 1) |_| {
+            next = (next + 1) % (self.followers.len + 1);
+            if (next == 0 or self.followers[next - 1].alive()) break;
+        }
+        self.focusScreen(next, 0);
+    }
+
+    /// The mouse pushed off a side: to the monitor beside it, if there is one.
+    fn mouseOff(self: *Console, side: i8) void {
+        if (self.lent) return;
+        // Past any that has no monitor.
+        var next = self.focus;
+        while (true) {
+            if (side > 0) {
+                if (next >= self.followers.len) return;
+                next += 1;
+            } else {
+                if (next == 0) return;
+                next -= 1;
+            }
+            if (next == 0 or self.followers[next - 1].lessee != 0) break;
+        }
+        self.focusScreen(next, -side);
+    }
+
+    /// `over` is how far past the side the mouse has just tried to go.
+    fn pushEdge(self: *Console, over: i32) void {
+        if (over == 0 or self.buttons_down != 0) {
+            self.push = 0;
+            return;
+        }
+        self.push +|= over;
+        if (@abs(self.push) < 120) return;
+        const side: i8 = if (self.push > 0) 1 else -1;
+        self.push = 0;
+        if (self.link >= 0) _ = screens.send(self.link, .{ .edge = side }, null) else if (self.anyScreens()) self.mouseOff(side);
+    }
+
+    /// The keys that move the keyboard, and those that belong to another screen. True if dealt with.
+    fn screenKey(self: *Console, code: u16, ev: *const kbd.Event, dirty: *bool) bool {
+        if (self.link >= 0 or (!self.parked and !self.anyScreens())) return false;
+        if (self.switch_code == code and ev.action != .press) {
+            if (ev.action == .release) self.switch_code = null;
+            return true;
+        }
+        if (self.seat_binds.match(code, ev.unshifted, ev.ctrl, ev.shift, ev.alt, ev.super) == .next_screen) {
+            if (ev.action == .press) {
+                self.switch_code = code;
+                if (self.parked) self.unpark() else self.nextScreen();
+                dirty.* = true;
+            }
+            return true;
+        }
+        if ((self.focus == 0 and !self.parked) or kbd.vtSwitch(ev) != null) return false;
+        if (ev.action != .release) if (self.decoder.consoleKey(code)) |key| {
+            if (key != .hold) return false;
+            if (ev.action == .press and !self.parked) _ = screens.send(self.followers[self.focus - 1].sock, .hold, null);
+            return true;
+        };
+        if (!self.parked) _ = screens.send(self.followers[self.focus - 1].sock, .{ .key = ev.* }, null);
+        return true;
+    }
+
+    /// The screens the keyboard is not at hear that someone is there, so that they do not blank.
+    fn tellActivity(self: *Console) void {
+        const now = nowMs();
+        if (now - self.activity_sent_ms < 2000) return;
+        self.activity_sent_ms = now;
+        for (&self.followers, 1..) |*f, n| if (f.alive() and n != self.focus) {
+            _ = screens.send(f.sock, .activity, null);
+        };
+    }
+
+    /// What a screen says to the console on the VT.
+    fn fromScreen(self: *Console, i: usize, dirty: *bool) void {
+        for (0..16) |_| {
+            switch (screens.receive(self.followers[i].sock)) {
+                .nothing => return,
+                .closed => {
+                    self.screenDied(i);
+                    dirty.* = true;
+                    return;
+                },
+                .message => |m| {
+                    if (m.fd) |fd| _ = sys.close(fd);
+                    if (m.message == .edge and self.focus == i + 1) {
+                        self.mouseOff(m.message.edge);
+                        dirty.* = true;
+                    }
+                },
+            }
+        }
+    }
+
+    /// What the console on the VT says to a screen.
+    fn fromConsole(self: *Console, dirty: *bool) void {
+        for (0..64) |_| {
+            const received = switch (screens.receive(self.link)) {
+                .nothing => return,
+                .closed => {
+                    self.quit = true;
+                    return;
+                },
+                .message => |m| m,
+            };
+            dirty.* = true;
+            switch (received.message) {
+                .show => if (received.fd) |fd| {
+                    if (self.dev) |*d| d.close();
+                    self.dev = .{ .fd = fd };
+                    self.display_failures = 0;
+                    self.last_input_ms = nowMs();
+                    self.blanked = false;
+                    self.takeDisplay();
+                    continue;
+                },
+                .hide => {
+                    self.freeBuffers();
+                    self.display_retry_at = null;
+                    self.flip_retry_at = null;
+                    self.closeDisplay();
+                    _ = screens.send(self.link, .hidden, null);
+                },
+                .focus => |f| {
+                    self.setFocused(f.on, f.entered);
+                    if (f.on) self.say("keyboard here");
+                },
+                .key => |key| {
+                    self.enterDrop();
+                    self.screenInput(key, dirty);
+                    self.leaveDrop();
+                    self.settleDrop(dirty);
+                },
+                .pointer => |p| {
+                    self.sent_mods = .{ .shift = p.shift, .ctrl = p.ctrl, .alt = p.alt };
+                    if (self.have_display) {
+                        self.enterDrop();
+                        self.handleInput(p.event, dirty);
+                        self.leaveDrop();
+                        self.settleDrop(dirty);
+                    }
+                },
+                .hold => self.setOutputHeld(!self.output_held),
+                .activity => {
+                    self.last_input_ms = nowMs();
+                    if (self.blanked) {
+                        self.blanked = false;
+                        self.markAll();
+                    }
+                },
+                .hidden, .edge => {},
+            }
+            if (received.fd) |fd| _ = sys.close(fd);
+        }
+    }
+
+    /// A key passed to a screen, already read by the other console.
+    fn screenInput(self: *Console, ev: kbd.Event, dirty: *bool) void {
+        if (!self.have_display) return;
+        self.last_input_ms = nowMs();
+        if (self.blanked) {
+            if (ev.action == .press) {
+                self.blanked = false;
+                self.markAll();
+            }
+            return;
+        }
+        if (ev.action == .press) self.pointer_visible = false;
+        self.handleDecoded(ev.code, ev, dirty);
+    }
+
+    fn shiftHeld(self: *const Console) bool {
+        return if (self.link >= 0) self.sent_mods.shift else self.decoder.shiftHeld();
+    }
+    fn ctrlHeld(self: *const Console) bool {
+        return if (self.link >= 0) self.sent_mods.ctrl else self.decoder.ctrlHeld();
+    }
+    fn altHeld(self: *const Console) bool {
+        return if (self.link >= 0) self.sent_mods.alt else self.decoder.altHeld();
     }
 
     // ---- terminal --------------------------------------------------------------------
@@ -1427,6 +1906,7 @@ pub const Console = struct {
             .max_scrollback_bytes = scrollbackBytes(self.settings.scrollback_lines),
             .max_scrollback_lines = self.settings.scrollback_lines,
             .kitty_image_storage_limit = self.imageLimit(),
+            .kitty_image_loading_limits = self.imageMediums(),
             .default_cursor_style = self.cursorStyle(),
             .colors = colors,
         });
@@ -1440,6 +1920,12 @@ pub const Console = struct {
     /// limit: with a line limit of zero a page would still be kept.
     fn scrollbackBytes(lines: u32) ?usize {
         return if (lines == 0) 0 else null;
+    }
+
+    /// Direct pictures, and by shared memory (t=s) unless `image-shared-memory` is off. Files (t=f,
+    /// t=t) stay refused. The name is opened as the logged-in user, see feedPty.
+    fn imageMediums(self: *const Console) @FieldType(vt.Terminal.Options, "kitty_image_loading_limits") {
+        return .{ .file = false, .temporary_file = .disabled, .shared_memory = self.settings.image_shared_memory };
     }
 
     fn imageLimit(self: *const Console) usize {
@@ -1459,6 +1945,7 @@ pub const Console = struct {
         self.term.setScrollbackMaxBytes(scrollbackBytes(self.settings.scrollback_lines));
         self.term.setScrollbackMaxLines(self.settings.scrollback_lines);
         self.term.setKittyGraphicsSizeLimit(self.allocator, self.imageLimit());
+        self.term.setKittyGraphicsLoadingLimits(self.imageMediums());
         imgdecode.max_pixels = @as(usize, self.settings.image_max_megapixels) * 1_000_000;
         // A shape the running program chose stays until it asks for the default.
         self.term.setDefaultCursorStyle(self.cursorStyle());
@@ -1472,10 +1959,13 @@ pub const Console = struct {
         e.render_hold = onRenderHold;
         e.clipboard_write = onClipboardWrite;
         e.bell = onBell;
+        e.title_changed = onTitle;
         e.device_attributes = onDeviceAttributes;
         e.size = onSizeReport;
         e.xtversion = onXtversion;
         self.stream.handler.effects = e;
+        self.stream.handler.unknown_sequence = &onUnknownSequence;
+        self.stream.handler.apc_handler.unknown_max_bytes = 64;
     }
 
     fn deinitTerminal(self: *Console) void {
@@ -1489,6 +1979,8 @@ pub const Console = struct {
     /// modes, colours and what it copied all go. A new terminal does that;
     /// escape sequences cannot.
     fn newSession(self: *Console) !void {
+        self.capture_until = null;
+        self.captured_code = null;
         const fresh = try self.newTerminal();
         self.deinitTerminal();
         self.term = fresh;
@@ -1498,11 +1990,12 @@ pub const Console = struct {
         if (self.output_held) self.setOutputHeld(false);
         self.selecting = false;
         self.sb_dragging = false;
-        self.copy_mode = false;
-        self.cm_marked = false;
-        self.anchor = null;
+        self.sel = .{}; // the terminal its pin was in is gone
         self.pointer_visible = false;
         self.last_cursor = null;
+        self.title_len = 0;
+        self.title_pgrp = 0;
+        self.title_check_at = null;
         self.markAll();
     }
 
@@ -1511,6 +2004,30 @@ pub const Console = struct {
         std.crypto.secureZero(u8, self.primary.allocatedSlice());
         self.primary.clearAndFree(self.allocator);
         self.primary.appendSlice(self.allocator, text) catch {};
+    }
+
+    /// Something was copied here: for this console, and for the user's others.
+    fn copyText(self: *Console, text: []const u8) void {
+        self.setPrimary(text);
+        self.syncClipboard();
+        self.shared.put(text);
+    }
+
+    /// Only a logged-in user's consoles share, and only while the setting says so.
+    fn syncClipboard(self: *Console) void {
+        self.shared.join(if (self.settings.shared_clipboard) self.session_uid else null);
+    }
+
+    fn pasteClipboard(self: *Console) void {
+        self.syncClipboard();
+        if (self.shared.get(self.allocator)) |text| {
+            defer {
+                std.crypto.secureZero(u8, text);
+                self.allocator.free(text);
+            }
+            return self.pasteText(text);
+        }
+        self.pasteText(self.primary.items);
     }
 
     fn fromHandler(handler: *vt.TerminalStream.Handler) *Console {
@@ -1539,6 +2056,48 @@ pub const Console = struct {
         self.outbox.flush(self.allocator, &self.pty) catch self.outbox.clear(self.allocator);
     }
 
+    fn onTitle(handler: *vt.TerminalStream.Handler) void {
+        const self = fromHandler(handler);
+        if (self.in_drop) return; // the status bar names what the console's own terminal runs
+        self.title_pgrp = if (self.login_running) tcgetpgrp(self.pty.fd()) else 0;
+        if (self.title_check_at == null) self.title_check_at = nowMs() + title_check_ms;
+    }
+
+    /// Looks up what is running, once it is due.
+    fn titleCheck(self: *Console, now: i64, dirty: *bool) void {
+        const at = self.title_check_at orelse return;
+        if (now < at) return;
+        self.title_check_at = null;
+        if (self.refreshTitle()) dirty.* = true;
+    }
+
+    /// Takes up what `{title}` should say now: the title the program in front has set, else its
+    /// name. Nothing before a login. Returns whether that changed.
+    fn refreshTitle(self: *Console) bool {
+        var buf: [192]u8 = undefined;
+        var comm: []u8 = &.{};
+        defer self.allocator.free(comm);
+        var text: []const u8 = "";
+        if (self.login_running and self.session_uid != null) {
+            const front = tcgetpgrp(self.pty.fd());
+            const set = self.term.getTitle() orelse "";
+            if (set.len > 0 and front == self.title_pgrp) {
+                text = status.cleanTitle(&buf, set);
+            } else if (front > 0) {
+                var path: [48]u8 = undefined;
+                const name = std.fmt.bufPrint(&path, "/proc/{d}/comm", .{front}) catch unreachable;
+                comm = sys.readFile(self.allocator, name, 64) catch &.{};
+                text = status.cleanTitle(&buf, std.mem.trimEnd(u8, comm, "\n"));
+            }
+        }
+        if (std.mem.eql(u8, text, self.title_buf[0..self.title_len])) return false;
+        @memcpy(self.title_buf[0..text.len], text);
+        self.title_len = text.len;
+        // Both frame buffers need it; the cells are as they were.
+        for (&self.damage) |*dm| dm.bar = true;
+        return true;
+    }
+
     fn onRenderHold(handler: *vt.TerminalStream.Handler, hold: bool) void {
         fromHandler(handler).hold_until = if (hold) nowMs() + render_hold_ms else null;
     }
@@ -1565,7 +2124,7 @@ pub const Console = struct {
         if (!self.settings.osc52) return;
         for (write.contents) |c| {
             if (!std.mem.eql(u8, c.mime, "text/plain") or c.data.len > max_osc52_bytes) continue;
-            self.setPrimary(c.data);
+            self.copyText(c.data);
             return;
         }
     }
@@ -1594,6 +2153,7 @@ pub const Console = struct {
             .cell_size_px = .{ .width = self.renderer.cell_w, .height = self.renderer.cell_h },
         }) catch |e| log.warn("resize failed: {s}", .{@errorName(e)});
         if (self.login_running) self.pty.resize(self.ptySize());
+        self.resizeDrop();
     }
 
     // ---- login -------------------------------------------------------------------------
@@ -1690,9 +2250,18 @@ pub const Console = struct {
     /// `login` ended: discard the session and start it again. It never runs a
     /// shell itself.
     fn loginExited(self: *Console) void {
+        // The drop-down's shell ending is not the session ending.
+        if (self.in_drop) {
+            self.login_running = false;
+            self.drop_ended = true;
+            return;
+        }
+        // Its login belongs to the session that is over.
+        self.closeDrop();
         log.info("login ended; starting it again", .{});
         // First: nothing of what follows belongs in that user's video.
         self.stopRecording("recording saved");
+        self.stopWebcam("webcam off");
         self.endCommands();
         const quick = self.login_started_at != 0 and nowMs() - self.login_started_at < quick_login_ms;
         self.pty.deinit();
@@ -1712,7 +2281,10 @@ pub const Console = struct {
         const was_known = self.session_known;
         self.session_uid = null;
         self.session_known = false;
-        if (had_user) self.unwatchUser();
+        if (had_user) {
+            self.unwatchUser();
+            self.syncClipboard();
+        }
         // The user's settings go; so does the end of `minimal`.
         if (had_user or (was_known and self.settings.minimal)) {
             var changed = false;
@@ -1748,8 +2320,30 @@ pub const Console = struct {
             fds[n] = .{ .fd = if (self.recorder.pending()) self.recorder.fd else -1, .events = evdev.POLLOUT, .revents = 0 };
             n += 1;
             const command_i = n;
-            for (&self.running) |*r| {
+            for (&self.running.slots) |*r| {
                 fds[n] = .{ .fd = r.fd, .events = evdev.POLLIN, .revents = 0 };
+                n += 1;
+            }
+            const link_i = n;
+            fds[n] = .{ .fd = self.link, .events = evdev.POLLIN, .revents = 0 };
+            n += 1;
+            const hotplug_i = n;
+            fds[n] = .{ .fd = self.hotplug_fd, .events = evdev.POLLIN, .revents = 0 };
+            n += 1;
+            const drop_i = n;
+            fds[n] = .{ .fd = -1, .events = 0, .revents = 0 };
+            if (self.drop != null) {
+                self.swapDrop();
+                fds[n] = self.ptyPollFd(nowMs());
+                self.swapDrop();
+            }
+            n += 1;
+            const wall_i = n;
+            fds[n] = .{ .fd = self.wallpaper.fd, .events = evdev.POLLIN, .revents = 0 };
+            n += 1;
+            const follower_i = n;
+            for (&self.followers) |*f| {
+                fds[n] = .{ .fd = f.sock, .events = evdev.POLLIN, .revents = 0 };
                 n += 1;
             }
             const input_i = n;
@@ -1770,22 +2364,71 @@ pub const Console = struct {
             if (fds[pty_i].revents & evdev.POLLOUT != 0 and self.login_running) self.flushInput();
             if (fds[pty_i].revents & ~@as(c_short, evdev.POLLOUT) != 0) self.readPty(&dirty);
             if (fds[drm_i].revents != 0) {
-                if (self.dev.?.readEvents(self.flip_number) > 0) {
+                self.flips_waiting -|= self.dev.?.readEvents(self.flip_number);
+                if (self.flips_waiting == 0) {
                     self.flip_pending = false;
                     self.back ^= 1;
                     dirty = true;
                 }
             }
-            for (&self.running, fds[command_i..][0..self.running.len]) |*running, p| if (p.revents != 0) running.drain();
+            if (fds[drop_i].revents != 0 and self.drop != null) {
+                self.swapDrop();
+                if (fds[drop_i].revents & evdev.POLLOUT != 0 and self.login_running) self.flushInput();
+                var changed = false;
+                if (fds[drop_i].revents & ~@as(c_short, evdev.POLLOUT) != 0) self.readPty(&changed);
+                self.swapDrop();
+                if (changed and self.drop_shown) dirty = true;
+                self.settleDrop(&dirty);
+            }
+            for (&self.running.slots, fds[command_i..][0..self.running.slots.len]) |*running, p| if (p.revents != 0) running.drain();
             if (self.have_input) {
                 events.clearRetainingCapacity();
                 for (fds[input_i..n]) |p| {
                     if (p.revents != 0) self.input.service(p.fd, &events);
                 }
                 for (events.items) |ev| {
-                    if (self.have_display) self.handleInput(ev, &dirty) else self.handleBlindInput(ev);
+                    const locks = .{ self.decoder.caps, self.decoder.num };
+                    if (self.have_display or self.lent) {
+                        self.enterDrop();
+                        self.handleInput(ev, &dirty);
+                        self.leaveDrop();
+                        self.settleDrop(&dirty);
+                    } else self.handleBlindInput(ev);
+                    if (locks[0] != self.decoder.caps or locks[1] != self.decoder.num) {
+                        kbd.setLockLeds(self.vtdev.fd, self.decoder.caps, self.decoder.num);
+                    }
                 }
             }
+            if (fds[link_i].revents != 0) self.fromConsole(&dirty);
+            for (0..self.followers.len) |i| if (fds[follower_i + i].revents != 0 and self.followers[i].alive()) self.fromScreen(i, &dirty);
+            if (fds[hotplug_i].revents != 0 and screens.hotplugged(self.hotplug_fd)) self.hotplug_at = nowMs() + 700;
+            // Not if it was called off while the other events were handled.
+            if (fds[wall_i].revents != 0 and self.wallpaper.fd == fds[wall_i].fd) {
+                self.takeWallpaper();
+                self.markAll();
+                dirty = true;
+            }
+            if (self.hotplug_at) |at| if (nowMs() >= at) {
+                self.hotplug_at = null;
+                // A monitor going to sleep may report itself gone: setting the mode would wake it.
+                if (self.powered_off) {
+                    self.hotplug_missed = true;
+                    continue;
+                }
+                if ((self.have_display or self.lent) and self.anyMonitor()) {
+                    log.info("a monitor was plugged in or out", .{});
+                    self.takeBackAll();
+                    self.freeBuffers();
+                    self.lent = false;
+                    self.display_failures = 0;
+                    self.takeDisplay();
+                    dirty = true;
+                }
+            };
+            if (self.screens_at) |at| if (nowMs() >= at) {
+                self.screens_at = null;
+                if (self.have_display) self.placeScreens();
+            };
             if (self.login_retry_at) |at| if (nowMs() >= at) {
                 self.startLogin();
                 dirty = true;
@@ -1804,16 +2447,26 @@ pub const Console = struct {
                 dirty = true;
             };
             self.sessionCheck(nowMs(), &dirty);
+            self.titleCheck(nowMs(), &dirty);
+            if (self.commands_kill_at) |at| if (nowMs() >= at) {
+                self.commands_kill_at = null;
+                self.running.killEnded();
+            };
             if (self.notice_until) |t| if (nowMs() >= t) {
                 self.notice_until = null;
                 self.markAll();
                 dirty = true;
             };
             if (self.popup) |p| if (p.until) |t| if (nowMs() >= t) self.closePopup(&dirty);
-            if (dirty) self.record_changed = true;
+            if (dirty) {
+                self.record_changed = true;
+                self.camera_changed = true;
+            }
             // Sends what is left of a frame, or the next one when it is due.
             self.recordTick(nowMs());
+            self.cameraTick(nowMs());
             if (dirty) self.draw(now);
+            self.syncPower();
         }
     }
 
@@ -1855,7 +2508,11 @@ pub const Console = struct {
             else
                 self.record_began + @as(i64, self.settings.record_max_minutes) * 60_000;
         }
-        for ([_]?i64{ self.session_check_at, self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at, self.flip_retry_at, self.notice_until, frame_due, if (self.popup) |p| p.until else null }) |deadline| {
+        if (self.settings.record_max_minutes == 0 and !(self.have_display and !self.blanked and self.hold_until == null)) frame_due = null;
+        // A frame stuck on its way must not put off the time limit.
+        if (self.recorder.pending() and self.settings.record_max_minutes > 0) frame_due = self.record_began + @as(i64, self.settings.record_max_minutes) * 60_000;
+        const camera_due: ?i64 = if (self.camera.active()) self.camera_frame_at + @as(i64, if (self.camera_changed) record.frame_ms else record.idle_frame_ms) else null;
+        for ([_]?i64{ camera_due, self.session_check_at, self.display_retry_at, self.login_retry_at, self.hold_until, self.pty_resume_at, self.flip_retry_at, self.notice_until, self.hotplug_at, self.screens_at, self.title_check_at, self.commands_kill_at, frame_due, if (self.popup) |p| p.until else null }) |deadline| {
             const left = @max(0, (deadline orelse continue) - nowMs());
             ms = if (ms < 0) left else @min(ms, left);
         }
@@ -1885,7 +2542,14 @@ pub const Console = struct {
                     dirty.* = true;
                 },
                 vtmod.SIGCHLD => {
+                    if (self.recorder.exited()) {
+                        self.recordingFailed();
+                        dirty.* = true;
+                    }
                     for (&self.endings) |*e| _ = e.reap();
+                    for (&self.followers) |*f| if (!f.alive()) {
+                        _ = f.reap();
+                    };
                     self.reapCommands(dirty);
                     if (self.login_running and self.pty.poll() != null) {
                         self.loginExited();
@@ -1916,10 +2580,12 @@ pub const Console = struct {
         const old_padding = self.settings.padding;
         const old_max = .{ self.settings.max_columns, self.settings.max_rows };
         const old_mode = self.settings.mode;
+        const old_separate = self.settings.separate_screens;
         const old_display = a.dupe(u8, self.settings.display) catch return;
         defer a.free(old_display);
         log.info("{s} changed; reading it again", .{configtool.etcPath()});
         self.loadSettings();
+        self.syncClipboard();
         // Fonts and colours change on the next frame; `fallback` is read at start-up.
         const font_changed = !std.mem.eql(u8, old_font, self.settings.font) or
             !std.mem.eql(u8, old_fallbacks, self.settings.fallback_fonts) or
@@ -1936,8 +2602,13 @@ pub const Console = struct {
             } else self.layout_stale = true;
         }
         // A different mode or connector is applied by taking the display again.
-        if (self.have_display and (!std.meta.eql(old_mode, self.settings.mode) or !std.mem.eql(u8, old_display, self.settings.display))) {
+        // A screen's monitor is the other console's business.
+        if (self.link < 0 and (self.have_display or self.lent) and
+            (!std.meta.eql(old_mode, self.settings.mode) or !std.mem.eql(u8, old_display, self.settings.display) or old_separate != self.settings.separate_screens))
+        {
             log.info("display settings changed; switching the display", .{});
+            self.takeBackAll();
+            self.lent = false;
             self.releaseDisplayResources();
             self.acquire();
         }
@@ -1954,6 +2625,15 @@ pub const Console = struct {
         dirty.* = true;
     }
 
+    /// Output of the program on the terminal. A picture sent by shared memory is opened by the
+    /// terminal, which runs as root: with the file rights of the logged-in user (nobody at the prompt),
+    /// a program cannot show a segment it could not read itself.
+    fn feedPty(self: *Console, data: []const u8) void {
+        const as = sys.enterFsUser(self.session_uid orelse 65534, if (self.session_uid != null) self.session_gid else 65534);
+        defer sys.leaveFsUser(as);
+        self.stream.nextSlice(data);
+    }
+
     fn readPty(self: *Console, dirty: *bool) void {
         if (!self.login_running) return;
         var buf: [16384]u8 = undefined;
@@ -1968,8 +2648,10 @@ pub const Console = struct {
                 return;
             };
             if (n == 0) break;
-            self.stream.nextSlice(buf[0..n]);
+            self.feedPty(buf[0..n]);
             dirty.* = true;
+            // A program starting or ending writes, or is typed at: look once it has had time to.
+            if (self.title_check_at == null) self.title_check_at = nowMs() + title_check_ms;
             // Whoever the login is now, look soon: at the prompt it is root's, after a login the user's.
             if (!self.session_known and self.session_check_at == null) self.session_check_at = nowMs() + session_check_ms;
         }
@@ -1995,6 +2677,11 @@ pub const Console = struct {
     fn draw(self: *Console, now: i64) void {
         _ = now;
         if (!self.have_display or self.hold_until != null) return;
+        // Asleep, there is nothing to draw to; woken, the monitors come first.
+        if (self.powered_off) {
+            if (self.blanked and self.settings.blank_power_off) return;
+            self.setMonitorPower(true);
+        }
         self.state.update(self.allocator, &self.term) catch return;
         // A picture shown, moved or taken away changes no cell, so say so here.
         const gen = self.state.imagePlacementsGeneration();
@@ -2039,11 +2726,14 @@ pub const Console = struct {
         }
         self.state.clean();
 
+        // With the drop-down over it, the whole frame is painted: rows of two terminals overlap.
+        if (self.drop_shown) self.markAll();
         if (self.flip_pending) return; // keep the damage; the flip event brings us back
         const dm = &self.damage[self.back];
         const any = dm.full or dm.bar or std.mem.indexOfScalar(bool, dm.rows.items, true) != null;
         if (!any) return;
-        const buf = &self.bufs[self.back].?;
+        var frame_buffer = self.picture(self.back);
+        const buf = &frame_buffer;
 
         if (self.blanked) {
             render.Renderer.fill(buf, 0, 0, buf.width, buf.height, 0);
@@ -2053,7 +2743,8 @@ pub const Console = struct {
         } else if (dm.full) {
             self.useBackdrop(buf);
             self.renderer.drawMargins(buf, self.origin_y, self.rows, render.pack(self.state.colors.background));
-            self.paintGrid(buf, cursor, null);
+            self.paintGrid(buf, if (self.drop_shown) null else cursor, null);
+            self.paintDrop(buf);
         } else {
             // A row redrawn from its cells loses the picture under it: paint it again, in that row only.
             self.useBackdrop(buf);
@@ -2067,7 +2758,7 @@ pub const Console = struct {
         if (!self.blanked) {
             self.drawStatusBar(buf);
             self.drawClockOverlay(buf);
-            self.drawScrollbar(buf);
+            if (!self.drop_shown) self.drawScrollbar(buf);
             self.drawNotice(buf);
             if (self.help_open) self.drawHelp(buf);
             self.drawPopup(buf);
@@ -2085,8 +2776,12 @@ pub const Console = struct {
             }
         }
         self.flip_number += 1;
-        if (self.present(buf)) {
+        const sent = self.present(buf);
+        if (sent.screens > 0) {
             self.flip_pending = true;
+            self.flips_waiting = sent.screens;
+        }
+        if (!sent.refused) {
             self.flip_refusals = 0;
         } else {
             // Try again shortly, or the last output stays unseen until something changes; a display
@@ -2097,23 +2792,31 @@ pub const Console = struct {
         }
     }
 
-    /// Shows the finished frame. Tests draw into memory, with no card to flip.
-    fn present(self: *Console, buf: *const drm.Buffer) bool {
-        if (builtin.is_test and self.dev == null) return true;
-        return self.dev.?.flip(&self.out, buf, self.flip_number);
+    const Sent = struct { screens: u32 = 0, refused: bool = false };
+
+    /// Shows the finished frame on every screen. Tests draw into memory, with no card to flip.
+    fn present(self: *Console, buf: *const drm.Buffer) Sent {
+        if (builtin.is_test and self.dev == null) return .{ .screens = 1 };
+        var sent: Sent = .{};
+        for (self.out.slice()) |*screen| {
+            if (!screen.live) continue;
+            if (self.dev.?.flip(&screen.out, buf, self.flip_number)) sent.screens += 1 else sent.refused = true;
+        }
+        return sent;
     }
 
     fn cursorToDraw(self: *const Console) ?render.Cursor {
         // In copy mode the cursor is the one the keys move: a block in the yellow of the palette.
-        if (self.copy_mode) return .{ .x = self.cm_x, .y = self.cm_y, .style = .block, .color = self.state.colors.palette[11] };
+        if (self.sel.copy_mode) return .{ .x = self.sel.x, .y = self.sel.y, .style = .block, .color = self.state.colors.palette[11] };
         const c = self.state.cursor;
         if (!c.visible) return null;
         const pos = c.viewport orelse return null;
-        if (c.blinking and self.settings.cursor_blink and !self.cursor_on) return null;
+        // Without the keyboard it is hollow and still.
+        if (c.blinking and self.settings.cursor_blink and !self.cursor_on and self.focused) return null;
         return .{
             .x = pos.x,
             .y = pos.y,
-            .style = switch (c.visual_style) {
+            .style = if (!self.focused) .hollow else switch (c.visual_style) {
                 .block => .block,
                 .block_hollow => .hollow,
                 .bar => .bar,
@@ -2163,7 +2866,37 @@ pub const Console = struct {
             .key => {},
             else => if (!self.settings.mouse) return,
         }
+        switch (ev) {
+            .button => |b| {
+                const bit = @as(u8, 1) << @intCast(b.code & 7);
+                if (b.pressed) self.buttons_down |= bit else self.buttons_down &= ~bit;
+                // A click says where the keyboard is wanted; it is not passed on.
+                if (self.parked) {
+                    if (b.pressed) {
+                        self.unpark();
+                        dirty.* = true;
+                    }
+                    return;
+                }
+            },
+            .wheel => if (self.parked) return,
+            else => {},
+        }
         self.last_input_ms = nowMs();
+        if (self.link < 0 and self.anyScreens()) self.tellActivity();
+        // With the keyboard at another screen, this one only wakes: nothing is held back.
+        if (self.link < 0 and self.focus != 0) {
+            if (self.blanked) {
+                self.blanked = false;
+                self.markAll();
+                dirty.* = true;
+            }
+            switch (ev) {
+                .key => |k| self.handleKey(k.code, k.value, dirty),
+                else => _ = screens.send(self.followers[self.focus - 1].sock, .{ .pointer = .{ .event = ev, .shift = self.shiftHeld(), .ctrl = self.ctrlHeld(), .alt = self.altHeld() } }, null),
+            }
+            return;
+        }
         // The first input after a blank only wakes the screen; it is not typed. Letting go of a key
         // (Shift+F2's own, to begin with) does not wake it, and the decoder still hears of every key,
         // so a modifier is neither left stuck nor lost.
@@ -2188,14 +2921,25 @@ pub const Console = struct {
             .key => |k| self.handleKey(k.code, k.value, dirty),
             .motion => |m| {
                 self.pointer_visible = true;
-                self.pointer_x = std.math.clamp(self.pointer_x + m.dx, 0, @as(i32, @intCast(self.out.width())) - 1);
+                const wanted_x = self.pointer_x +| m.dx;
+                self.pointer_x = std.math.clamp(wanted_x, 0, @as(i32, @intCast(self.out.width())) - 1);
                 self.pointer_y = std.math.clamp(self.pointer_y + m.dy, 0, @as(i32, @intCast(self.out.height())) - 1);
+                // Parked, the pointer only moves: it takes a click or a key to say where typing goes.
+                if (self.parked) {
+                    dirty.* = true;
+                    return;
+                }
                 self.pointerMoved(dirty);
+                self.pushEdge(wanted_x -| self.pointer_x);
             },
             .position => |p| {
                 self.pointer_visible = true;
                 self.pointer_x = @intCast(@as(u32, p.x) * (self.out.width() - 1) / 65535);
                 self.pointer_y = @intCast(@as(u32, p.y) * (self.out.height() - 1) / 65535);
+                if (self.parked) {
+                    dirty.* = true;
+                    return;
+                }
                 self.pointerMoved(dirty);
             },
             .button => |b| self.handleButton(b.code, b.pressed, dirty),
@@ -2226,6 +2970,7 @@ pub const Console = struct {
     fn setOutputHeld(self: *Console, held: bool) void {
         self.output_held = held;
         kbd.setScrollLockLed(self.vtdev.fd, held);
+        self.markAll(); // the HELD mark comes or goes
     }
 
     /// What the kernel does for this key on its own console, which no longer sees the keyboard here:
@@ -2254,6 +2999,7 @@ pub const Console = struct {
             self.pointer_visible = false;
             dirty.* = true;
         }
+        if (self.screenKey(code, &ev, dirty)) return;
         if (kbd.vtSwitch(&ev)) |n| {
             self.vtdev.activate(n);
             return;
@@ -2263,16 +3009,28 @@ pub const Console = struct {
                 .vt => |n| self.vtdev.activate(n),
                 .previous_vt, .next_vt => if (self.vtdev.neighbour(key == .next_vt)) |n| self.vtdev.activate(n),
                 .hold => self.setOutputHeld(!self.output_held),
-                .boot => self.boot_key(self),
+                .boot => {
+                    log.info("boot key: code {d}, keymap table {d}, ctrl {}, alt {}", .{ code, self.decoder.state(0xff), ev.ctrl, ev.alt });
+                    self.boot_key(self);
+                },
             };
             return;
         };
+        self.handleDecoded(code, ev, dirty);
+    }
+
+    /// A key that is this console's to deal with.
+    fn handleDecoded(self: *Console, code: u16, ev: kbd.Event, dirty: *bool) void {
+        // The kernel's keys above still work while a shortcut is being read.
+        if (self.captureKey(code, &ev)) return;
         // The box about a failed command closes on Esc or Enter; other keys are typed as ever, since
         // it can appear while something is being written.
-        if (self.popup != null and ev.action == .press and (code == 1 or code == 28 or code == 96)) return self.closePopup(dirty);
-        const bound = self.settings.binds.match(code, ev.unshifted, ev.ctrl, ev.shift, ev.alt, ev.super);
+        if (self.popup != null and ev.action == .press and boxes.closesPopup(code)) return self.closePopup(dirty);
+        var bound = self.settings.binds.match(code, ev.unshifted, ev.ctrl, ev.shift, ev.alt, ev.super);
+        // With one screen there is nowhere to go: the key is the program's.
+        if (bound == .next_screen) bound = null;
         // A command's key comes before the console's own: whoever set it meant it.
-        if (!self.help_open and !self.copy_mode) if (self.settings.commands.match(code, ev.unshifted, ev.ctrl, ev.shift, ev.alt, ev.super)) |command| {
+        if (!self.help_open and !self.sel.copy_mode) if (self.settings.commands.match(code, ev.unshifted, ev.ctrl, ev.shift, ev.alt, ev.super)) |command| {
             if (ev.action == .press) {
                 self.runCommand(&command);
                 dirty.* = true;
@@ -2283,6 +3041,17 @@ pub const Console = struct {
         if (ev.action == .press and bound == .screenshot and self.have_display) {
             self.takeScreenshot();
             dirty.* = true;
+            return;
+        }
+        if (bound == .drop_down and !self.help_open) {
+            if (ev.action == .press) self.drop_toggle = true;
+            return;
+        }
+        if (bound == .webcam and !self.help_open) {
+            if (ev.action == .press) {
+                self.toggleWebcam();
+                dirty.* = true;
+            }
             return;
         }
         if (bound == .record and !self.help_open) {
@@ -2303,8 +3072,8 @@ pub const Console = struct {
             if (ev.action == .press and !isModifierKey(code)) self.setHelp(false, dirty);
             return;
         }
-        if (self.copy_mode) {
-            if (ev.action != .release and !isModifierKey(code)) self.copyModeKey(copyCode(code, ev.unshifted), ev.shift, ev.ctrl, dirty);
+        if (self.sel.copy_mode) {
+            if (ev.action != .release and !isModifierKey(code)) self.copyModeKey(select.usCode(code, ev.unshifted), ev.shift, dirty);
             return;
         }
         // A bound key never reaches the program, its repeats and release included.
@@ -2312,7 +3081,7 @@ pub const Console = struct {
             const press = ev.action == .press;
             switch (action) {
                 .copy => if (press) self.copySelection(),
-                .paste => if (press) self.pasteText(self.primary.items),
+                .paste => if (press) self.pasteClipboard(),
                 .copy_mode => if (press) self.copyModeStart(dirty),
                 .help => if (press) self.setHelp(true, dirty),
                 .scroll_up, .scroll_down, .scroll_top, .scroll_bottom => if (ev.action != .release) {
@@ -2325,7 +3094,8 @@ pub const Console = struct {
                     });
                     dirty.* = true;
                 },
-                .screenshot, .blank, .record => {},
+                // Dealt with before this, when there is another screen.
+                .screenshot, .blank, .record, .webcam, .drop_down, .next_screen => {},
             }
             return;
         }
@@ -2350,208 +3120,183 @@ pub const Console = struct {
         const out = keycompat.translate(self.key_profile, w.buffered());
         // Typing returns to the newest line; a key that sends nothing, or Shift or Ctrl alone, does not.
         if (out.len > 0 and ev.action != .release and !isModifierKey(code)) self.term.scrollViewport(.bottom);
-        if (out.len > 0) self.send(&.{out});
+        if (out.len > 0) {
+            // Typing ends a hold, unlike on the kernel's console: Scroll Lock is easily hit by
+            // accident, not every keyboard shows it, and a held screen looks like a hung one.
+            if (self.output_held and ev.action == .press and !isModifierKey(code)) self.setOutputHeld(false);
+            self.send(&.{out});
+        }
         dirty.* = true;
+    }
+
+    // ---- the drop-down terminal ----------------------------------------------------
+
+    fn swapDrop(self: *Console) void {
+        const pane = &(self.drop orelse return);
+        inline for (@typeInfo(Pane).@"struct".field_names) |name| std.mem.swap(@FieldType(Pane, name), &@field(self, name), &@field(pane, name));
+        self.in_drop = !self.in_drop;
+    }
+
+    /// Where keys and the mouse go while the drop-down is shown. `leaveDrop` undoes it.
+    fn enterDrop(self: *Console) void {
+        if (self.drop_shown and !self.in_drop) self.swapDrop();
+    }
+
+    fn leaveDrop(self: *Console) void {
+        if (self.in_drop) self.swapDrop();
+    }
+
+    fn dropRows(self: *const Console, of: u16) u16 {
+        const rows: u32 = @as(u32, of) * self.settings.drop_down_height / 100;
+        return @intCast(std.math.clamp(rows, 1, @max(1, of)));
+    }
+
+    /// Does what a key asked for and what the drop-down's own end calls for.
+    fn settleDrop(self: *Console, dirty: *bool) void {
+        if (self.drop_ended) {
+            self.drop_ended = false;
+            self.closeDrop();
+            dirty.* = true;
+        }
+        if (!self.drop_toggle) return;
+        self.drop_toggle = false;
+        dirty.* = true;
+        if (self.drop_shown) {
+            self.drop_shown = false;
+        } else if (self.drop == null) {
+            self.openDrop();
+        } else self.drop_shown = true;
+        self.markAll();
+    }
+
+    /// A login for who is already logged in here: `login -f`, which asks for no password.
+    fn openDrop(self: *Console) void {
+        const uid = self.session_uid orelse return self.say("log in to use the drop-down terminal");
+        const pw = std.c.getpwuid(uid) orelse return self.say("drop-down: your user has no passwd entry");
+        const name = std.mem.span(pw.name orelse return);
+        const configured = self.allocator.dupeSentinel(u8, self.settings.login_program, 0) catch return;
+        defer self.allocator.free(configured);
+        const path: [:0]const u8 = if (configured.len > 0 and sys.exists(configured)) configured else for (login_paths) |p| {
+            if (sys.exists(p)) break p;
+        } else return self.say("drop-down: no login program found");
+        self.startDrop(path, &.{ "login", "-p", "-f", name }) catch |e| {
+            log.warn("drop-down terminal not started: {s}", .{@errorName(e)});
+            self.say("drop-down terminal not started");
+        };
+    }
+
+    fn startDrop(self: *Console, path: [:0]const u8, argv: []const [:0]const u8) !void {
+        const rows = self.dropRows(self.rows);
+        const cols = self.cols;
+        self.drop = .{ .rows = rows, .cols = cols };
+        self.swapDrop();
+        errdefer {
+            self.swapDrop();
+            self.drop = null;
+        }
+        self.term = try self.newTerminal();
+        self.attachStream();
+        errdefer self.deinitTerminal();
+        var term_buf: [80]u8 = undefined;
+        var colorterm_buf: [40]u8 = undefined;
+        var env_buf: [2][:0]const u8 = undefined;
+        var env_len: usize = 0;
+        env_buf[env_len] = envLine(&term_buf, "TERM={s}", .{terminfo.choose(self.settings.term)}) orelse "TERM=xterm-256color";
+        env_len += 1;
+        if (self.settings.colorterm.len > 0) {
+            env_buf[env_len] = envLine(&colorterm_buf, "COLORTERM={s}", .{self.settings.colorterm}) orelse "COLORTERM=truecolor";
+            env_len += 1;
+        }
+        var failure: c_int = 0;
+        self.pty = try Pty.spawn(self.allocator, .{ .failure_errno = &failure, .path = path, .argv = argv, .env = env_buf[0..env_len], .size = self.ptySize() });
+        self.login_running = true;
+        log.info("drop-down terminal started, pid {d}", .{self.pty.pid});
+        self.swapDrop();
+        self.drop_shown = true;
+    }
+
+    fn closeDrop(self: *Console) void {
+        self.leaveDrop();
+        if (self.drop == null) return;
+        self.swapDrop();
+        self.pty.deinit();
+        self.outbox.deinit(self.allocator);
+        self.deinitTerminal();
+        // The LED is the console's own again.
+        self.output_held = false;
+        self.swapDrop();
+        self.drop = null;
+        self.drop_shown = false;
+        self.markAll();
+    }
+
+    /// The drop-down follows the grid when the font or the screen changes.
+    fn resizeDrop(self: *Console) void {
+        if (self.drop == null or self.in_drop) return;
+        const rows = self.dropRows(self.rows);
+        const cols = self.cols;
+        self.swapDrop();
+        defer self.swapDrop();
+        self.rows = rows;
+        self.cols = cols;
+        self.resizeTerminal();
+    }
+
+    /// Over the top rows of the console's own terminal, with a line under it.
+    fn paintDrop(self: *Console, buf: *const drm.Buffer) void {
+        if (!self.drop_shown or self.in_drop) return;
+        self.swapDrop();
+        defer self.swapDrop();
+        self.state.update(self.allocator, &self.term) catch return;
+        const bg = render.pack(self.state.colors.background);
+        const height = @as(u32, self.rows) * self.renderer.cell_h;
+        const width = @as(u32, self.cols) * self.renderer.cell_w;
+        render.Renderer.fill(buf, self.origin_x, self.origin_y, width, height, bg);
+        self.paintGrid(buf, self.cursorToDraw(), null);
+        render.Renderer.fill(buf, self.origin_x, self.origin_y + height, width, @max(2, self.renderer.cell_h / 8), render.pack(self.state.colors.foreground));
+        self.state.clean();
     }
 
     // ---- keyboard copy mode ---------------------------------------------------------
 
-    fn cmPin(self: *Console, x: u16, y: u16) ?vt.Pin {
-        return self.term.screens.active.pages.pin(.{ .viewport = .{ .x = x, .y = y } });
-    }
-
     fn copyModeStart(self: *Console, dirty: *bool) void {
-        self.copy_mode = true;
-        self.cm_marked = false;
-        self.cm_lines = false;
-        self.term.screens.active.clearSelection();
-        self.dropAnchor();
-        // Start where the program's own cursor is, if it is in view. The render state is brought up to date
-        // here: output since the last frame is not in it yet.
+        // The render state is brought up to date here: output since the last frame is not in it yet.
         self.state.update(self.allocator, &self.term) catch {};
-        const c = self.state.cursor;
-        if (c.viewport) |pos| {
-            self.cm_x = @min(pos.x, self.cols - 1);
-            self.cm_y = @min(pos.y, self.rows - 1);
-        } else {
-            self.cm_x = 0;
-            self.cm_y = self.rows - 1;
-        }
+        const c = self.state.cursor.viewport;
+        self.sel.start(&self.term, if (c) |at| .{ .x = at.x, .y = at.y } else null);
         self.markAll();
         dirty.* = true;
     }
 
-    fn copyModeEnd(self: *Console, copy: bool, dirty: *bool) void {
-        if (copy) self.copySelection();
-        self.term.screens.active.clearSelection();
-        self.dropAnchor();
-        self.copy_mode = false;
-        self.cm_marked = false;
-        self.markAll();
+    fn copyModeKey(self: *Console, code: u16, shift: bool, dirty: *bool) void {
         dirty.* = true;
-    }
-
-    /// The character at a cell, or a space.
-    fn cmChar(self: *Console, x: u16, y: u16) u21 {
-        var pin = self.cmPin(x, y) orelse return ' ';
-        // The second half of a wide character belongs to its word.
-        if (x > 0 and pin.rowAndCell().cell.wide == .spacer_tail) pin = self.cmPin(x - 1, y) orelse return ' ';
-        const cp = pin.rowAndCell().cell.codepoint();
-        return if (cp == 0) ' ' else cp;
-    }
-
-    fn cmSelect(self: *Console) void {
-        const screen = self.term.screens.active;
-        if (!self.cm_marked) return screen.clearSelection();
-        const here = self.cmPin(self.cm_x, self.cm_y) orelse return;
-        var anchor = self.anchorPin() orelse return screen.clearSelection();
-        var end = here;
-        if (self.cm_lines) {
-            if (anchor.before(end)) {
-                anchor.x = 0;
-                end.x = self.cols - 1;
-            } else {
-                anchor.x = self.cols - 1;
-                end.x = 0;
-            }
+        switch (self.sel.key(&self.term, code, shift)) {
+            .stay => {},
+            .copy => {
+                self.copySelection();
+                self.sel.end(&self.term);
+            },
+            .leave => self.sel.end(&self.term),
         }
-        screen.select(vt.Selection.init(anchor, end, false)) catch return;
-    }
-
-    /// Moves the cursor by a row, scrolling the history when it is at the edge of the screen.
-    fn cmRow(self: *Console, delta: i32) void {
-        if (delta < 0) {
-            if (self.cm_y > 0) self.cm_y -= 1 else self.term.scrollViewport(.{ .delta = -1 });
-        } else {
-            if (self.cm_y + 1 < self.rows) self.cm_y += 1 else self.term.scrollViewport(.{ .delta = 1 });
-        }
-    }
-
-    /// Copy mode's letters are the ones printed on the keys, wherever the layout puts them: the code
-    /// of that letter on a US keyboard, which is what `copyModeKey` goes by. Keys that type no Latin
-    /// letter (arrows, or another script) are taken by their place.
-    fn copyCode(code: u16, unshifted: u21) u16 {
-        return switch (unshifted) {
-            'q' => 16,
-            'y' => 21,
-            'k' => 37,
-            'j' => 36,
-            'h' => 35,
-            'l' => 38,
-            'w' => 17,
-            'b' => 48,
-            'v' => 47,
-            'a', 'c'...'g', 'i', 'm'...'p', 'r'...'u', 'x', 'z' => 0,
-            else => code,
-        };
-    }
-
-    fn copyModeKey(self: *Console, code: u16, shift: bool, ctrl: bool, dirty: *bool) void {
-        _ = ctrl;
-        dirty.* = true;
-        switch (code) {
-            1, 16 => return self.copyModeEnd(false, dirty), // Esc, q
-            28, 21 => return self.copyModeEnd(true, dirty), // Enter, y
-            103, 37 => self.cmRow(-1), // up, k
-            108, 36 => self.cmRow(1), // down, j
-            105, 35 => self.cm_x -|= 1, // left, h
-            106, 38 => self.cm_x = @min(self.cm_x + 1, self.cols - 1), // right, l
-            104 => { // PageUp
-                self.term.scrollViewport(.{ .delta = -@as(isize, self.rows) + 1 });
-            },
-            109 => { // PageDown
-                self.term.scrollViewport(.{ .delta = @as(isize, self.rows) - 1 });
-            },
-            102 => self.cm_x = 0, // Home: start of the row
-            107 => { // End: end of the text on the row
-                var x: u16 = self.cols - 1;
-                while (x > 0 and self.cmChar(x, self.cm_y) == ' ') x -= 1;
-                self.cm_x = x;
-            },
-            17 => self.cmWordForward(), // w
-            48 => self.cmWordBack(), // b
-            47, 57 => { // v, Space: start (or stop) a selection; V: whole lines
-                if (code == 47 and shift) {
-                    self.cm_lines = true;
-                    self.cm_marked = true;
-                    if (self.cmPin(self.cm_x, self.cm_y)) |pin| self.setAnchor(pin);
-                } else if (self.cm_marked and !self.cm_lines) {
-                    self.cm_marked = false;
-                    self.dropAnchor();
-                } else {
-                    self.cm_lines = false;
-                    self.cm_marked = true;
-                    if (self.cmPin(self.cm_x, self.cm_y)) |pin| self.setAnchor(pin);
-                }
-            },
-            else => {},
-        }
-        self.cmSelect();
         self.markAll();
-    }
-
-    fn cmWordForward(self: *Console) void {
-        // Past the rest of this word, then the blanks, onto the next word (the next row at the end).
-        var x = self.cm_x;
-        var y = self.cm_y;
-        var guard: u32 = 0;
-        const start_word = self.cmChar(x, y) != ' ';
-        var in_word = start_word;
-        while (guard < @as(u32, self.cols) * 2) : (guard += 1) {
-            if (x + 1 >= self.cols) {
-                if (y + 1 >= self.rows) break;
-                x = 0;
-                y += 1;
-                in_word = false;
-                if (self.cmChar(x, y) != ' ') break;
-                continue;
-            }
-            x += 1;
-            const word = self.cmChar(x, y) != ' ';
-            if (in_word and !word) in_word = false else if (!in_word and word) break;
-        }
-        self.cm_x = x;
-        self.cm_y = y;
-    }
-
-    fn cmWordBack(self: *Console) void {
-        var x = self.cm_x;
-        var y = self.cm_y;
-        var guard: u32 = 0;
-        // Step back over blanks, then to the start of that word.
-        var seen_word = false;
-        while (guard < @as(u32, self.cols) * 2) : (guard += 1) {
-            if (x == 0) {
-                if (seen_word or y == 0) break;
-                y -= 1;
-                x = self.cols - 1;
-            } else x -= 1;
-            const word = self.cmChar(x, y) != ' ';
-            if (word) seen_word = true else if (seen_word) {
-                x += 1;
-                break;
-            }
-        }
-        self.cm_x = x;
-        self.cm_y = y;
     }
 
     fn pasteText(self: *Console, text: []const u8) void {
         if (text.len == 0 or !self.login_running) return;
         const copy = self.allocator.dupe(u8, text) catch return;
-        defer self.allocator.free(copy);
+        defer {
+            std.crypto.secureZero(u8, copy);
+            self.allocator.free(copy);
+        }
         const opts = vt.input.PasteOptions.fromTerminal(&self.term);
         const parts = vt.input.encodePaste(copy, opts);
         self.send(&parts);
         self.term.scrollViewport(.bottom);
     }
 
-    fn cellAt(self: *const Console) struct { col: u16, row: u16 } {
-        const x = @as(u32, @intCast(@max(0, self.pointer_x)));
-        const y = @as(u32, @intCast(@max(0, self.pointer_y)));
-        const col = @min(@as(u32, self.cols) - 1, (x -| self.origin_x) / self.renderer.cell_w);
-        const row = @min(@as(u32, self.rows) - 1, (y -| self.origin_y) / self.renderer.cell_h);
-        return .{ .col = @intCast(col), .row = @intCast(row) };
+    /// The cell under the pointer.
+    fn cellAt(self: *const Console) view.Cell {
+        return view.cellAt(self.frame(), self.pointer_x, self.pointer_y);
     }
 
     fn sendMouse(self: *Console, action: vt.input.MouseAction, button: ?vt.input.MouseButton) void {
@@ -2576,41 +3321,16 @@ pub const Console = struct {
         vt.input.encodeMouse(&w, .{
             .action = action,
             .button = button,
-            .mods = .{ .shift = self.decoder.shiftHeld(), .ctrl = self.decoder.ctrlHeld(), .alt = self.decoder.altHeld() },
+            .mods = .{ .shift = self.shiftHeld(), .ctrl = self.ctrlHeld(), .alt = self.altHeld() },
             .pos = .{ .x = @floatFromInt(self.pointer_x), .y = @floatFromInt(self.pointer_y) },
         }, opts) catch return;
         self.send(&.{w.buffered()});
     }
 
-    fn setAnchor(self: *Console, at: vt.Pin) void {
-        self.dropAnchor();
-        const screens = &self.term.screens;
-        const pin = screens.active.pages.trackPin(at) catch return;
-        self.anchor = .{ .key = screens.active_key, .generation = screens.generation(screens.active_key), .pin = pin };
-    }
-
-    fn dropAnchor(self: *Console) void {
-        const anchor = self.anchor orelse return;
-        self.anchor = null;
-        const screens = &self.term.screens;
-        if (screens.generation(anchor.key) != anchor.generation) return;
-        if (screens.get(anchor.key)) |screen| screen.pages.untrackPin(anchor.pin);
-    }
-
-    /// The anchor's pin, if it still marks text on the screen being shown.
-    fn anchorPin(self: *const Console) ?vt.Pin {
-        const anchor = self.anchor orelse return null;
-        const screens = &self.term.screens;
-        if (screens.active_key != anchor.key or screens.generation(anchor.key) != anchor.generation) return null;
-        // The text it marked has left the scrollback.
-        if (anchor.pin.garbage) return null;
-        return anchor.pin.*;
-    }
-
     fn pointerMoved(self: *Console, dirty: *bool) void {
         dirty.* = true;
         if (self.sb_dragging) return self.dragScrollbar();
-        const shift = self.decoder.shiftHeld();
+        const shift = self.shiftHeld();
         if (self.term.flags.mouse_event != .none and !shift) {
             if (self.term.flags.mouse_event == .any or (self.term.flags.mouse_event == .button and self.selecting))
                 self.sendMouse(.motion, if (self.selecting) self.held_button else null);
@@ -2618,10 +3338,7 @@ pub const Console = struct {
         }
         if (!self.selecting) return;
         const cell = self.cellAt();
-        const screen = self.term.screens.active;
-        const pin = screen.pages.pin(.{ .viewport = .{ .x = cell.col, .y = cell.row } }) orelse return;
-        const anchor = self.anchorPin() orelse return screen.clearSelection();
-        screen.select(vt.Selection.init(anchor, pin, self.decoder.altHeld())) catch return;
+        self.sel.drag(&self.term, cell.col, cell.row, self.altHeld());
     }
 
     fn setHelp(self: *Console, open: bool, dirty: *bool) void {
@@ -2661,54 +3378,74 @@ pub const Console = struct {
         self.dropBackdrop();
         self.backdrop_made = made;
         if (made == 0) return;
-        self.backdrop_color = color;
-        const began = nowMs();
-        self.makeBackdrop(path, w, h) catch |e| {
+        self.startWallpaper(path, w, h, color) catch |e| {
             log.warn("background-image {s}: not used ({s})", .{ path, @errorName(e) });
             return;
         };
-        log.info("background-image {s}: ready after {d} ms", .{ path, nowMs() - began });
+        if (self.wallpaper.wait(self.wallpaper_wait)) self.takeWallpaper();
     }
 
-    fn makeBackdrop(self: *Console, path: []const u8, w: u32, h: u32) !void {
-        const a = self.allocator;
-        var uid: u32 = 0;
-        var gid: u32 = 0;
-        var home: []const u8 = "";
-        // A picture the user named is read with their rights, not root's.
+    fn startWallpaper(self: *Console, path: []const u8, w: u32, h: u32, color: u32) !void {
+        var job: wallpaper.Job = .{ .path = path, .width = w, .height = h, .color = color, .opacity = self.settings.background_opacity };
         if (self.settings.background_from_user) if (self.session_uid) |u| {
             const pw = std.c.getpwuid(u) orelse return error.UnknownUser;
-            uid = u;
-            gid = pw.gid;
-            if (pw.dir) |dir| home = std.mem.span(dir);
+            job.uid = u;
+            job.gid = pw.gid;
+            if (pw.dir) |dir| job.home = std.mem.span(dir);
         };
-        var pb: [std.fs.max_path_bytes]u8 = undefined;
-        const full = if (home.len > 0 and std.mem.startsWith(u8, path, "~/")) try std.fmt.bufPrint(&pb, "{s}/{s}", .{ home, path[2..] }) else path;
-        // A name written into the file with the shell's backslashes is understood as well.
-        var plain: [std.fs.max_path_bytes]u8 = undefined;
-        const bytes = sys.readFileAs(a, uid, gid, full, background_file_max) catch |e| switch (e) {
-            error.NotFound => try sys.readFileAs(a, uid, gid, config.unshell(&plain, full), background_file_max),
-            else => return e,
+        self.wallpaper_began = nowMs();
+        try self.wallpaper.start(self.allocator, job);
+    }
+
+    /// The child making the picture has finished.
+    fn takeWallpaper(self: *Console) void {
+        const path = self.settings.background_image;
+        const color = self.wallpaper.color;
+        var why: [64]u8 = @splat(0);
+        const pixels = self.wallpaper.take(self.allocator, &why) catch |e| {
+            log.warn("background-image {s}: not used ({s})", .{ path, if (e == error.NotUsed) std.mem.sliceTo(&why, 0) else @errorName(e) });
+            return;
         };
-        defer a.free(bytes);
-        const img = try imgdecode.decodeConfigured(a, bytes);
-        defer img.deinit(a);
-        self.backdrop = try a.alloc(u32, @as(usize, w) * h);
-        render.coverBackdrop(self.backdrop, w, h, img.rgba, img.width, img.height, self.backdrop_color, self.settings.background_opacity);
+        self.backdrop.drop(self.allocator);
+        self.backdrop = .{ .pixels = pixels, .color = color };
+        log.info("background-image {s}: ready after {d} ms", .{ path, nowMs() - self.wallpaper_began });
     }
 
     fn dropBackdrop(self: *Console) void {
-        self.allocator.free(self.backdrop);
-        self.backdrop = &.{};
+        self.wallpaper.cancel();
+        self.backdrop.drop(self.allocator);
         self.renderer.backdrop = null;
     }
 
-    /// Whether this frame has the picture behind it. A program that changes the background colour
-    /// gets the plain colour it asked for.
+    // ---- monitor power ---------------------------------------------------------
+
+    /// Sleeps the monitors once the black frame is up, and wakes them when it is over.
+    fn syncPower(self: *Console) void {
+        const off = self.have_display and self.blanked and self.settings.blank_power_off;
+        if (off == self.powered_off) return;
+        if (off and self.flip_pending) return; // the flip event brings us back
+        self.setMonitorPower(!off);
+    }
+
+    fn setMonitorPower(self: *Console, on: bool) void {
+        if (on != self.powered_off) return;
+        self.powered_off = !on;
+        log.debug("monitors: {s}", .{if (on) "on" else "off"});
+        if (self.dev) |*d| for (self.out.slice()) |*screen| {
+            if (screen.live and !d.setPower(screen.out.connector_id, on)) log.info("the monitor cannot be switched {s} (errno {d})", .{ if (on) "on" else "off", d.last_errno });
+        };
+        if (!on) return;
+        self.markAll();
+        if (self.hotplug_missed) {
+            self.hotplug_missed = false;
+            self.hotplug_at = nowMs();
+        }
+    }
+
+    /// Puts the picture behind this frame, if it is to have it.
     fn useBackdrop(self: *Console, buf: *const drm.Buffer) void {
         self.updateBackdrop();
-        const fits = self.backdrop.len == @as(usize, buf.width) * buf.height and render.pack(self.state.colors.background) == self.backdrop_color;
-        self.renderer.backdrop = if (fits) self.backdrop else null;
+        self.renderer.backdrop = self.backdrop.behind(buf, render.pack(self.state.colors.background));
     }
 
     /// The cells and the pictures, for the whole grid or one row of it. A picture with a negative
@@ -2799,7 +3536,8 @@ pub const Console = struct {
         self.useBackdrop(buf);
         self.renderer.drawMargins(buf, self.origin_y, self.rows, render.pack(self.state.colors.background));
         const cursor = self.cursorToDraw();
-        self.paintGrid(buf, cursor, null);
+        self.paintGrid(buf, if (self.drop_shown) null else cursor, null);
+        self.paintDrop(buf);
         self.drawStatusBar(buf);
         self.drawClockOverlay(buf);
         self.drawScrollbar(buf);
@@ -2807,13 +3545,16 @@ pub const Console = struct {
 
     /// Saves the screen as a PNG in `screenshot-dir`, and flashes the frame to say so.
     fn takeScreenshot(self: *Console) void {
+        const inside = self.in_drop;
+        if (inside) self.swapDrop();
+        defer if (inside) self.swapDrop();
         // One a second at most, so a held or tapped key cannot fill the disk.
         const now = nowMs();
         if (self.last_shot_at != 0 and now - self.last_shot_at < screenshot_gap_ms) return;
         // With nobody logged in the picture would be root's and anyone at the keyboard could make it:
         // only where the administrator said to put them.
         if (self.session_uid == null and (self.settings.screenshot_dir.len == 0 or self.settings.screenshot_dir[0] == '~')) {
-            log.info("screenshot: not taken, nobody is logged in and screenshot-dir is not set", .{});
+            self.say("screenshot: log in first, or set screenshot-dir");
             return;
         }
         self.last_shot_at = now;
@@ -2832,14 +3573,14 @@ pub const Console = struct {
                 }
             }
         };
-        const dir = saveDir(&dir_buf, self.settings.screenshot_dir, home, "Pictures") orelse return;
         // A user's session with no home to be found: writing as root where their settings say is no answer.
         if (home == null and self.session_uid != null) {
             log.warn("screenshot: user {d} has no passwd entry; none taken", .{self.session_uid.?});
-            return;
+            return self.say("screenshot: no passwd entry or home directory for your user");
         }
         const as_user: ?sys.FsUser = if (home != null) sys.enterFsUser(self.session_uid.?, gid) else null;
         defer if (as_user) |s| sys.leaveFsUser(s);
+        const dir = saveDir(&dir_buf, self.settings.screenshot_dir, home, "Pictures") orelse return self.say("screenshot: the directory path is too long");
         self.saveScreenshot(dir);
     }
 
@@ -2848,12 +3589,12 @@ pub const Console = struct {
         const w = self.out.width();
         const h = self.out.height();
         if (w == 0 or h == 0) return;
-        const bytes = a.alignedAlloc(u8, .fromByteUnits(4096), @as(usize, w) * h * 4) catch return;
+        const bytes = a.alignedAlloc(u8, .fromByteUnits(4096), @as(usize, w) * h * 4) catch return self.say("screenshot: out of memory");
         defer a.free(bytes);
         const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = w * 4, .size = bytes.len, .width = w, .height = h, .pixels = bytes };
-        self.state.update(a, &self.term) catch return;
+        self.state.update(a, &self.term) catch return self.say("screenshot: the directory path is too long");
         self.paintScene(&buf);
-        const rgb = a.alloc(u8, @as(usize, w) * h * 3) catch return;
+        const rgb = a.alloc(u8, @as(usize, w) * h * 3) catch return self.say("screenshot: the directory path is too long");
         defer a.free(rgb);
         var o: usize = 0;
         for (0..h) |y| for (buf.row(@intCast(y))) |px| {
@@ -2864,7 +3605,7 @@ pub const Console = struct {
         };
         const png = png_mod.encodeRgb(a, w, h, rgb) catch |e| {
             log.warn("screenshot: cannot encode ({s})", .{@errorName(e)});
-            return;
+            return self.say("screenshot: could not encode the picture");
         };
         defer a.free(png);
 
@@ -2872,11 +3613,11 @@ pub const Console = struct {
         const t = status.now(&host, self.vt_num, .{});
         var n: u32 = 1;
         while (n < 100) : (n += 1) {
-            var name: [256]u8 = undefined;
+            var name: [std.fs.max_path_bytes]u8 = undefined;
             const path = if (n == 1)
-                std.fmt.bufPrint(&name, "{s}/dkconsole-tty{d}-{d:0>4}{d:0>2}{d:0>2}-{d:0>2}{d:0>2}{d:0>2}.png", .{ dir, self.vt_num, t.year, t.month, t.day, t.hour, t.minute, t.second }) catch return
+                std.fmt.bufPrint(&name, "{s}/dkconsole-tty{d}-{d:0>4}{d:0>2}{d:0>2}-{d:0>2}{d:0>2}{d:0>2}.png", .{ dir, self.vt_num, t.year, t.month, t.day, t.hour, t.minute, t.second }) catch return self.say("screenshot: the directory path is too long")
             else
-                std.fmt.bufPrint(&name, "{s}/dkconsole-tty{d}-{d:0>4}{d:0>2}{d:0>2}-{d:0>2}{d:0>2}{d:0>2}-{d}.png", .{ dir, self.vt_num, t.year, t.month, t.day, t.hour, t.minute, t.second, n }) catch return;
+                std.fmt.bufPrint(&name, "{s}/dkconsole-tty{d}-{d:0>4}{d:0>2}{d:0>2}-{d:0>2}{d:0>2}{d:0>2}-{d}.png", .{ dir, self.vt_num, t.year, t.month, t.day, t.hour, t.minute, t.second, n }) catch return self.say("screenshot: the directory path is too long");
             if (sys.writePrivateFile(path, png)) {
                 log.info("screenshot saved: {s} ({d}x{d})", .{ path, w, h });
                 @memcpy(self.last_shot[0..path.len], path);
@@ -2888,7 +3629,7 @@ pub const Console = struct {
                 error.Exists => continue,
                 else => {
                     log.warn("screenshot: cannot write in {s} ({s})", .{ dir, @errorName(e) });
-                    return;
+                    return self.say(if (e == error.AccessDenied) "screenshot: no permission to write in the screenshot directory" else "screenshot: could not write the file (does the directory exist? is the disk full?)");
                 },
             }
         }
@@ -2927,7 +3668,7 @@ pub const Console = struct {
             // Looked at with the user's rights, as ffmpeg will write.
             const saved = sys.enterFsUser(uid, gid);
             defer sys.leaveFsUser(saved);
-            const dir = saveDir(&dir_buf, self.settings.record_dir, home, "Videos") orelse return;
+            const dir = saveDir(&dir_buf, self.settings.record_dir, home, "Videos") orelse return self.say("cannot record: the directory path is too long");
             break :path self.freeVideoName(&path_buf, dir) orelse return self.say("cannot record: no free file name");
         };
 
@@ -2937,8 +3678,9 @@ pub const Console = struct {
             if (e.pid <= 0) break;
         } else self.endings[0].kill();
 
-        self.recorder.start(self.allocator, .{ .ffmpeg = ffmpeg, .out = path, .width = w, .height = h, .uid = uid, .gid = gid }) catch
-            return self.say("cannot start ffmpeg");
+        const audio = record.audioFor(self.settings.record_audio, uid);
+        self.recorder.start(self.allocator, .{ .ffmpeg = ffmpeg, .out = path, .width = w, .height = h, .uid = uid, .gid = gid, .audio = audio, .audio_group = if (audio != null) record.audioGroup(pw.name, gid) else null }) catch
+            return self.say("cannot start ffmpeg (out of memory, or no more processes)");
         log.info("recording to {s}", .{path});
         self.record_began = nowMs();
         self.record_frame_at = 0;
@@ -2972,14 +3714,16 @@ pub const Console = struct {
 
     /// ffmpeg went by itself: no room, no such directory, or killed.
     fn recordingFailed(self: *Console) void {
-        self.stopRecording("recording failed (see the log)");
+        var said: [400]u8 = undefined;
+        const text = self.recorder.said(&said);
+        self.stopRecording(record.reason(text) orelse "recording failed (see the log)");
     }
 
     /// Sends the next frame when one is due. Nothing is recorded while another VT is shown or the
     /// screen is blank: the video holds the last picture.
     fn recordTick(self: *Console, now: i64) void {
         if (!self.recorder.active()) return;
-        if (now - self.record_began >= @as(i64, self.settings.record_max_minutes) * 60_000) return self.stopRecording("recording saved (time limit)");
+        if (self.settings.record_max_minutes > 0 and now - self.record_began >= @as(i64, self.settings.record_max_minutes) * 60_000) return self.stopRecording("recording saved (time limit)");
         if (self.recorder.pending()) {
             if (!self.recorder.send()) self.recordingFailed();
             return;
@@ -2992,23 +3736,110 @@ pub const Console = struct {
         const w = self.recorder.width;
         const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = w * 4, .size = self.recorder.frame.len, .width = w, .height = self.recorder.height, .pixels = self.recorder.frame };
         self.state.update(self.allocator, &self.term) catch return;
-        self.paintScene(&buf);
-        if (self.help_open) self.drawHelp(&buf);
-        self.drawPopup(&buf);
-        if (self.pointer_visible) render.drawPointer(&buf, @intCast(@max(0, self.pointer_x)), @intCast(@max(0, self.pointer_y)));
+        self.paintCapture(&buf);
         self.recorder.sent = 0;
         self.record_frame_at = now;
         self.record_changed = false;
         if (!self.recorder.send()) self.recordingFailed();
     }
 
+    /// What a video or the webcam shows: the screen, without the marks that are for its user.
+    fn paintCapture(self: *Console, buf: *const drm.Buffer) void {
+        self.paintScene(buf);
+        if (self.help_open) self.drawHelp(buf);
+        self.drawPopup(buf);
+        if (self.pointer_visible) render.drawPointer(buf, @intCast(@max(0, self.pointer_x)), @intCast(@max(0, self.pointer_y)));
+    }
+
+    // ---- the webcam -------------------------------------------------------------------
+
+    fn toggleWebcam(self: *Console) void {
+        if (self.camera.active()) return self.stopWebcam("webcam off");
+        self.startWebcam();
+    }
+
+    fn startWebcam(self: *Console) void {
+        // A test reads the real user's settings, webcam-autostart among them: it must not open their camera.
+        if (builtin.is_test) return;
+        // The picture is the first screen's.
+        if (self.link >= 0) return self.say("webcam: use the first screen");
+        // Only inside a login, as a recording is.
+        if (!self.session_known) return self.say("log in to use the webcam");
+        if (self.out.width() == 0 or self.out.height() == 0) return;
+        self.camera.start(self.allocator, self.settings.webcam_device, self.out.width(), self.out.height()) catch |first| {
+            var e = first;
+            if (first == error.NoModule and self.settings.webcam_load_module) {
+                log.info("webcam: v4l2loopback is not loaded; running modprobe (webcam-load-module)", .{});
+                if (webcam.loadModule()) {
+                    if (self.camera.start(self.allocator, self.settings.webcam_device, self.out.width(), self.out.height())) {
+                        self.camera_frame_at = 0;
+                        self.camera_changed = true;
+                        return self.say("webcam on (module loaded)");
+                    } else |again| e = again;
+                } else log.warn("webcam: modprobe v4l2loopback failed", .{});
+            }
+            log.warn("webcam: not started: {s}", .{@errorName(e)});
+            return self.say(switch (e) {
+                error.NoModule => "webcam: v4l2loopback is not loaded; install it, then modprobe v4l2loopback exclusive_caps=1",
+                error.NoDevice => "webcam: v4l2loopback is loaded but has no device; modprobe it with devices=4",
+                error.Missing => "webcam: webcam-device does not exist",
+                error.NotLoopback => "webcam: webcam-device is not a v4l2loopback device",
+                error.Denied => "webcam: no permission to open the loopback device",
+                error.Busy => "webcam: every loopback device is in use (another tty's webcam, or a reader at another size)",
+                error.Failed => "webcam: could not be started (see the log)",
+            });
+        };
+        self.camera_frame_at = 0;
+        self.camera_changed = true;
+        self.say("webcam on");
+    }
+
+    fn stopWebcam(self: *Console, why: []const u8) void {
+        if (!self.camera.active()) return;
+        self.camera.stop(self.allocator);
+        self.say(why);
+    }
+
+    /// Sends the next frame when one is due. Unlike a recording it goes on while another VT is
+    /// shown: whatever reads the camera may well be over there.
+    fn cameraTick(self: *Console, now: i64) void {
+        if (!self.camera.active()) return;
+        if (self.out.width() & ~@as(u32, 1) != self.camera.width or self.out.height() != self.camera.height)
+            return self.stopWebcam("webcam off (the screen changed)");
+        const wait: i64 = if (self.camera_changed) record.frame_ms else record.idle_frame_ms;
+        if (now - self.camera_frame_at < wait) return;
+        self.camera_frame_at = now;
+        // Blank or held, the picture stays as it was.
+        const still = (self.blanked and self.have_display) or self.hold_until != null;
+        const sent = if (still) self.camera.write() else sent: {
+            const w = self.camera.width;
+            const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = w * 4, .size = self.camera.picture.len, .width = w, .height = self.camera.height, .pixels = self.camera.picture };
+            self.state.update(self.allocator, &self.term) catch return;
+            self.paintCapture(&buf);
+            self.camera_changed = false;
+            break :sent self.camera.send();
+        };
+        if (!sent) self.stopWebcam("the webcam has gone");
+    }
+
     /// The mark that says the screen is being recorded, or what just happened to a recording. On
     /// the screen only, not in the video.
     fn drawNotice(self: *Console, buf: *const drm.Buffer) void {
         const recording = self.recorder.active();
-        if (!recording and self.notice_until == null) return;
+        // The bar says CAM; without that, a mark here does.
+        const camera = self.camera.active() and (self.bar_y == null or (std.mem.indexOf(u8, self.settings.status_left, "{camera}") == null and std.mem.indexOf(u8, self.settings.status_right, "{camera}") == null));
+        if (!recording and !camera and self.notice_until == null and !self.parked and !self.output_held) return;
         var text_buf: [48]u8 = undefined;
-        const text = std.fmt.bufPrint(&text_buf, " {s} ", .{if (recording) "REC" else self.notice}) catch return;
+        const text = std.fmt.bufPrint(&text_buf, " {s} ", .{if (self.output_held)
+            "HELD: type or press Scroll Lock"
+        else if (recording)
+            if (self.recorder.audio) "REC+MIC" else "REC"
+        else if (self.parked)
+            "keyboard off: click or next-screen key"
+        else if (self.notice_until != null)
+            self.notice
+        else
+            "CAM"}) catch return;
         const len: u32 = @intCast(@min(text.len, self.cols));
         // Below the corner clock when that has the top right.
         const down: u32 = if (std.mem.eql(u8, self.settings.clock_overlay, "top-right")) self.renderer.cell_h else 0;
@@ -3047,50 +3878,49 @@ pub const Console = struct {
     }
 
     fn drawHelp(self: *Console, buf: *const drm.Buffer) void {
-        const w: u32 = @min(self.cols, 2 + help_key_cols + help_gap + 33);
-        var help: Help = .{};
-        help.fill(&self.settings.binds, self.ffmpeg != null);
-        help.addCommands(&self.settings.commands, self.rows -| 4);
-        const lines = help.lines[0..help.len];
-        const h: u32 = @intCast(lines.len + 4);
-        if (w < 40 or self.rows < h) return; // no room: a tiny screen shows nothing rather than a cut-off box
-        const fg = render.pack(self.state.colors.foreground);
-        const bg = render.mix(render.pack(self.state.colors.background), fg, 40);
-        const col = (self.cols - w) / 2;
-        const row = (self.rows - h) / 2;
         // Colors unless NO_COLOR is set to something (https://no-color.org).
         const color = if (sys.env("NO_COLOR")) |v| v.len == 0 else true;
-        const title_fg = if (color) pickContrast(render.pack(self.state.colors.palette[11]), fg, bg) else fg;
-        // Keys are colored by their modifiers: Ctrl+Alt one color, Ctrl+Shift another, Shift a third,
-        // the rest a fourth. A bare key after a slash (PageDown) takes the color before it.
-        const tints = [4]u32{
-            pickContrast(render.pack(self.state.colors.palette[14]), fg, bg),
-            pickContrast(render.pack(self.state.colors.palette[10]), fg, bg),
-            pickContrast(render.pack(self.state.colors.palette[11]), fg, bg),
-            pickContrast(render.pack(self.state.colors.palette[13]), fg, bg),
+        boxes.drawHelp(self.frame(), buf, .{ .record = self.ffmpeg != null, .webcam = true, .screens = self.link >= 0 or self.anyScreens() }, color);
+    }
+
+    // ---- reading a key for the settings menu --------------------------------------------
+
+    /// `ESC _ dkconsole;capture ESC \` asks for the next key to be named to the program instead of
+    /// being acted on, so that the menu can fill in a shortcut by having it pressed.
+    fn onUnknownSequence(handler: *vt.TerminalStream.Handler, seq: vt.TerminalStream.Handler.UnknownSequence) void {
+        const self = fromHandler(handler);
+        const data = switch (seq) {
+            .apc => |s| s.content,
+            else => return,
         };
-        var blanks: [max_help_lines + 2][]const u8 = undefined;
-        @memset(&blanks, "");
-        self.renderer.drawPanel(buf, self.origin_x, self.origin_y, col, row, w, blanks[0 .. lines.len + 2], fg, bg);
-        const y0 = self.origin_y + (row + 1) * self.renderer.cell_h;
-        self.renderer.drawText(buf, self.origin_x, y0, col + 1, w - 2, "dkconsole keys", title_fg, bg);
-        for (lines, 0..) |l, i| {
-            const y = y0 + @as(u32, @intCast(i + 2)) * self.renderer.cell_h;
-            var x: u32 = col + 1;
-            var tint: u32 = fg;
-            var pieces = std.mem.splitSequence(u8, l.keys, " / ");
-            var first = true;
-            while (pieces.next()) |piece| : (first = false) {
-                if (!first) {
-                    self.renderer.drawText(buf, self.origin_x, y, x, 3, " / ", fg, bg);
-                    x += 3;
-                }
-                if (color and (first or std.mem.indexOfScalar(u8, piece, '+') != null)) tint = tints[helpTint(piece)];
-                self.renderer.drawText(buf, self.origin_x, y, x, @intCast(piece.len), piece, tint, bg);
-                x += @intCast(piece.len);
-            }
-            self.renderer.drawText(buf, self.origin_x, y, col + 1 + help_key_cols + help_gap, w -| (2 + help_key_cols + help_gap), l.text, fg, bg);
+        if (std.mem.eql(u8, data, "dkconsole;capture")) {
+            self.capture_until = nowMs() + capture_ms;
+            self.send(&.{"\x1b_dkconsole;capture;ready\x1b\\"});
+        } else if (std.mem.eql(u8, data, "dkconsole;capture;off")) {
+            self.capture_until = null;
         }
+    }
+
+    /// True if the key was for whoever asked to be told it.
+    fn captureKey(self: *Console, code: u16, ev: *const kbd.Event) bool {
+        if (self.captured_code == code) {
+            if (ev.action == .release) self.captured_code = null;
+            if (ev.action != .press) return true;
+        }
+        const until = self.capture_until orelse return false;
+        if (nowMs() >= until) {
+            self.capture_until = null;
+            return false;
+        }
+        if (ev.action != .press or isModifierKey(code)) return false;
+        self.capture_until = null;
+        self.captured_code = code;
+        var buf: [48]u8 = undefined;
+        const combo: binds.Combo = .{ .code = binds.keyOf(code, ev.unshifted), .ctrl = ev.ctrl, .shift = ev.shift, .alt = ev.alt, .super = ev.super };
+        // An empty name: a key that cannot be bound.
+        const name = binds.nameCombo(&buf, combo) orelse "";
+        self.send(&.{ "\x1b_dkconsole;key;", name, "\x1b\\" });
+        return true;
     }
 
     // ---- the user's commands ------------------------------------------------------------
@@ -3104,49 +3934,57 @@ pub const Console = struct {
             self.term.scrollViewport(.bottom);
             return;
         }
-        for (&self.running) |*r| r.drain();
-        const slot = for (&self.running) |*r| {
-            if (r.idle()) break r;
-        } else for (&self.running) |*r| {
-            // Ended, but something it started still holds its output.
-            if (r.pid <= 0) {
-                r.end();
-                break r;
-            }
-        } else return self.showPopup("Command not run", command.text, "four commands are still running", "");
-        var buf: [1024]u8 = undefined;
-        const user = commands.User.lookup(self.session_uid orelse 0, &buf) orelse
-            return self.showPopup("Command not run", command.text, "your user has no passwd entry", "");
-        slot.start(command.text, &user, self.settings.term) catch
-            return self.showPopup("Command not run", command.text, "it could not be started", "");
+        if (command.kind == .app) return self.runApp(command.text);
+        if (self.running.run(command.text, self.session_uid orelse 0, self.settings.term, null)) |why|
+            return self.showPopup("Command not run", command.text, why, "");
         log.info("started: {s}", .{command.text});
     }
 
+    /// One at a time; its key again goes back to it.
+    fn runApp(self: *Console, line: []const u8) void {
+        if (self.app_pid > 0 and self.running.has(self.app_pid)) return self.vtdev.activate(self.app_vt);
+        const refuse = "App not started";
+        // A second screen has no say over the VT.
+        if (self.link >= 0) return self.showPopup(refuse, line, "start it from the first screen", "");
+        if (std.c.geteuid() != 0) return self.showPopup(refuse, line, "the console is not running as root", "");
+        const uid = self.session_uid orelse return self.say("log in to use commands");
+        const pw = std.c.getpwuid(uid) orelse return self.showPopup(refuse, line, "your user has no passwd entry", "");
+        const name = std.mem.span(pw.name orelse return);
+        const vt_num = self.vtdev.spare() orelse return self.showPopup(refuse, line, "there is no free tty", "");
+        const slot = self.running.free() orelse return self.showPopup(refuse, line, "four commands are still running", "");
+        app.start(slot, line, name, vt_num) catch return self.showPopup(refuse, line, "it could not be started", "");
+        self.app_pid = slot.pid;
+        self.app_vt = vt_num;
+        log.info("started on tty{d}: {s}", .{ vt_num, line });
+        self.vtdev.activate(vt_num);
+    }
+
+    /// Back to the console when the program has gone, unless the user is elsewhere by now.
+    fn appEnded(self: *Console) void {
+        if (self.app_pid <= 0 or self.running.has(self.app_pid)) return;
+        self.app_pid = -1;
+        if (self.vtdev.activeNum() == self.app_vt) self.vtdev.activate(self.vt_num);
+    }
+
     fn reapCommands(self: *Console, dirty: *bool) void {
-        for (&self.running) |*r| if (r.reap()) |wait_status| {
-            var why_buf: [64]u8 = undefined;
-            const why = commands.explain(&why_buf, wait_status);
-            log.warn("command {s}: {s}", .{ r.command(), why });
-            self.showPopup("Command failed", r.command(), why, r.lastLine());
+        var why: [64]u8 = undefined;
+        while (self.running.failure(&why)) |failed| {
+            log.warn("command {s}: {s}", .{ failed.command, failed.why });
+            self.showPopup("Command failed", failed.command, failed.why, failed.said);
             dirty.* = true;
-        };
+        }
+        self.appEnded();
     }
 
     /// Logout, or the console stopping: nothing a command started outlives the session.
     fn endCommands(self: *Console) void {
-        for (&self.running) |*r| r.end();
+        self.running.end();
+        if (self.running.leaving()) self.commands_kill_at = nowMs() + command_grace_ms;
         self.popup = null;
     }
 
     fn showPopup(self: *Console, title: []const u8, command: []const u8, why: []const u8, said: []const u8) void {
-        var p: Popup = .{};
-        p.title_len = @min(title.len, p.title.len);
-        @memcpy(p.title[0..p.title_len], title[0..p.title_len]);
-        for ([_][]const u8{ command, why, said }, &p.lines, &p.lens) |text, *line, *len| {
-            len.* = @min(text.len, line.len);
-            @memcpy(line[0..len.*], text[0..len.*]);
-        }
-        self.popup = p;
+        self.popup = .make(title, command, why, said);
         self.markAll();
     }
 
@@ -3157,27 +3995,7 @@ pub const Console = struct {
     }
 
     fn drawPopup(self: *Console, buf: *const drm.Buffer) void {
-        const p = if (self.popup) |*p| p else return;
-        const w: u32 = @min(self.cols, 64);
-        if (w < 24 or self.rows < 9) return;
-        if (p.until == null) p.until = nowMs() + popup_ms;
-        const fg = render.pack(self.state.colors.foreground);
-        const bg = render.mix(render.pack(self.state.colors.background), fg, 40);
-        const lines = [_][]const u8{
-            p.title[0..p.title_len],
-            "",
-            p.lines[0][0..p.lens[0]],
-            p.lines[1][0..p.lens[1]],
-            p.lines[2][0..p.lens[2]],
-            "",
-            "Esc or Enter closes",
-        };
-        const col = (self.cols - w) / 2;
-        const row = (self.rows - 9) / 2;
-        self.renderer.drawPanel(buf, self.origin_x, self.origin_y, col, row, w, &lines, fg, bg);
-        const title_y = self.origin_y + (row + 1) * self.renderer.cell_h;
-        const red = pickContrast(render.pack(self.state.colors.palette[9]), fg, bg);
-        self.renderer.drawText(buf, self.origin_x, title_y, col + 1, w - 2, lines[0], red, bg);
+        if (self.popup) |*p| p.draw(self.frame(), buf, nowMs());
     }
 
     fn handleButton(self: *Console, code: u16, pressed: bool, dirty: *bool) void {
@@ -3205,7 +4023,7 @@ pub const Console = struct {
                 return;
             }
         }
-        const shift = self.decoder.shiftHeld();
+        const shift = self.shiftHeld();
         if (self.term.flags.mouse_event != .none and !shift) {
             self.selecting = pressed;
             if (pressed) self.held_button = button;
@@ -3213,7 +4031,7 @@ pub const Console = struct {
             return;
         }
         if (button == .middle) {
-            if (pressed) self.pasteText(self.primary.items);
+            if (pressed) self.pasteClipboard();
             return;
         }
         // Right click copies what is selected: drag with the left button, then click the right.
@@ -3222,32 +4040,20 @@ pub const Console = struct {
             return;
         }
         if (button != .left) return;
-        const screen = self.term.screens.active;
         if (pressed) {
             const cell = self.cellAt();
-            const pin = screen.pages.pin(.{ .viewport = .{ .x = cell.col, .y = cell.row } }) orelse return;
-            self.selecting = true;
-            self.setAnchor(pin);
-            screen.clearSelection();
+            if (self.sel.press(&self.term, cell.col, cell.row)) self.selecting = true;
         } else {
             self.selecting = false;
-            // A selection whose start is gone, or on another screen by now,
-            // is not what was dragged over.
-            const intact = self.anchorPin() != null;
-            self.dropAnchor();
-            if (!intact) return;
             // Selecting copies, within this console (SPEC.md 5.11).
-            self.copySelection();
+            if (self.sel.release(&self.term)) self.copySelection();
         }
     }
 
-    /// Puts the selected text in this console's paste buffer. Nothing selected: nothing changes.
     fn copySelection(self: *Console) void {
-        const screen = self.term.screens.active;
-        const selection = screen.selection orelse return;
-        const text = screen.selectionString(self.allocator, .{ .sel = selection }) catch return;
+        const text = select.text(self.allocator, &self.term) orelse return;
         defer self.allocator.free(text);
-        self.setPrimary(text);
+        self.copyText(text);
     }
 };
 
@@ -3266,6 +4072,8 @@ fn testConsole(a: std.mem.Allocator) !*Console {
     // The tests' arithmetic is for 8x16 cells and no bar, whatever the shipped defaults are.
     c.settings.status_bar = "off";
     c.settings.font_size = 16;
+    // A picture is waited for, however slow the machine running the tests.
+    c.wallpaper_wait = 30_000;
     c.scheme = termcore.schemes.scheme("campbell");
     c.renderer.cell_w = 8;
     c.renderer.cell_h = 16;
@@ -3424,6 +4232,70 @@ test "the session's user is who logged in, not whoever takes the terminal later"
     try std.testing.expect(!sys.isLoginShell(std.testing.allocator, child.pid));
 }
 
+test "root's login is a session too" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    c.pty = try Pty.spawn(std.testing.allocator, .{
+        .path = "/bin/sh",
+        .argv = &.{ "-sh", "-c", "sleep 5" },
+        .env = &.{"PATH=/usr/bin:/bin"},
+        .size = .{ .cols = 80, .rows = 24 },
+    });
+    c.login_running = true;
+    c.session_check_at = 0;
+    var dirty = false;
+    c.sessionCheck(nowMs(), &dirty);
+    // Whoever runs the tests, root among them.
+    try std.testing.expectEqual(@as(?u32, std.c.getuid()), c.session_uid);
+}
+
+test "a monitor stays with its screen when another is unplugged" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    const port = struct {
+        fn screen(n: u32) drm.Screen {
+            var out = std.mem.zeroes(drm.Output);
+            out.connector_type = 11;
+            out.connector_type_id = n;
+            return .{ .out = out, .x = 0, .y = 0 };
+        }
+    }.screen;
+    const key = struct {
+        fn of(n: u32) u32 {
+            return 11 << 16 | n;
+        }
+    }.of;
+    c.home_port = key(1);
+    // Screens running for ports 2 and 3; any descriptor makes one "alive".
+    c.followers[0] = .{ .sock = 1000, .port = key(2) };
+    c.followers[1] = .{ .sock = 1001, .port = key(3) };
+    defer c.followers = @splat(.{});
+    try std.testing.expectEqual(@as(?usize, 1), c.screenFor(key(3)));
+    try std.testing.expectEqual(@as(?usize, 2), c.screenFor(key(4)));
+    // Our own monitor wherever it is listed; without it, one nobody is using.
+    try std.testing.expectEqual(@as(usize, 1), c.ownMonitor(&.{ port(2), port(1) }));
+    try std.testing.expectEqual(@as(usize, 1), c.ownMonitor(&.{ port(2), port(4) }));
+}
+
+test "when the screen being typed at ends, the next keys go nowhere" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    c.keymap = kbd.Keymap.init(c.allocator);
+    defer c.keymap.deinit();
+    c.decoder = kbd.Decoder.init(&c.keymap);
+    c.parked = true;
+    var dirty = false;
+    var ev = std.mem.zeroes(kbd.Event);
+    ev.action = .press;
+    ev.code = 30;
+    ev.unshifted = 'a';
+    try std.testing.expect(c.screenKey(30, &ev, &dirty));
+    try std.testing.expect(c.parked);
+    // A click says where the keyboard is wanted.
+    c.handleInput(.{ .button = .{ .code = evdev.BTN_LEFT, .pressed = true } }, &dirty);
+    try std.testing.expect(!c.parked and c.focused);
+}
+
 test "a login that became the user's shell gives them their settings once" {
     if (std.c.getuid() == 0) return error.SkipZigTest;
     if (std.c.getuid() == 0) return error.SkipZigTest;
@@ -3467,6 +4339,7 @@ test "a hung-up terminal with a running program does not spin the loop" {
         _ = poll(&fds, 1, if (wait < 0 or wait > 100) 100 else wait);
         if (fds[0].revents != 0) c.readPty(&dirty);
         c.sessionCheck(nowMs(), &dirty);
+        c.titleCheck(nowMs(), &dirty);
         wakes += 1;
     }
     try std.testing.expect(wakes < 100);
@@ -3475,12 +4348,44 @@ test "a hung-up terminal with a running program does not spin the loop" {
     try std.testing.expect(try screenHas(c, "back"));
 }
 
+test "{title} is the program's title, else its name, and empty at the prompt" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    c.pty = try Pty.spawn(std.testing.allocator, .{
+        .path = "/bin/sh",
+        .argv = &.{ "sh", "-c", "read x; printf '\\033]0;my title\\007'; read x" },
+        .env = &.{"PATH=/usr/bin:/bin"},
+        .size = .{ .cols = 80, .rows = 24 },
+    });
+    c.login_running = true;
+    // Nothing is named before a login.
+    try std.testing.expect(!c.refreshTitle());
+    c.session_uid = std.c.getuid();
+    const deadline = nowMs() + 5000;
+    var dirty = false;
+    while (nowMs() < deadline and c.title_len == 0) {
+        _ = c.refreshTitle();
+        _ = poll(&[0]evdev.PollFd{}, 0, 10);
+    }
+    // /bin/sh's name, whichever shell it is.
+    try std.testing.expect(c.title_len > 0 and !std.mem.eql(u8, c.title_buf[0..c.title_len], "my title"));
+    c.send(&.{"\n"});
+    while (nowMs() < deadline and !std.mem.eql(u8, c.title_buf[0..c.title_len], "my title")) {
+        var fds = [1]evdev.PollFd{c.ptyPollFd(nowMs())};
+        _ = poll(&fds, 1, 50);
+        if (fds[0].revents != 0) c.readPty(&dirty);
+        c.titleCheck(nowMs(), &dirty);
+    }
+    try std.testing.expectEqualStrings("my title", c.title_buf[0..c.title_len]);
+    // A title left by a program no longer in front is not shown.
+    c.title_pgrp += 1;
+    try std.testing.expect(c.refreshTitle());
+    try std.testing.expect(!std.mem.eql(u8, c.title_buf[0..c.title_len], "my title"));
+}
+
 /// A screen of `w` by `h` pixels, as far as laying out text goes.
 fn setTestOutput(c: *Console, w: u16, h: u16) void {
-    c.out.mode = std.mem.zeroes(drm.ModeInfo);
-    c.out.mode.hdisplay = w;
-    c.out.mode.vdisplay = h;
-    c.out.mm_height = 0;
+    c.out = .{ .w = w, .h = h, .fb_w = w, .fb_h = h };
 }
 
 test "a minute passing redraws the status bar, not the screen" {
@@ -3755,6 +4660,46 @@ fn useShiftCtrlKeymap(c: *Console) !void {
     c.decoder = kbd.Decoder.init(&c.keymap);
 }
 
+test "kitty graphics: a picture in shared memory (t=s) is drawn and its segment is removed by the terminal; a file (t=f) is refused" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    setTestOutput(c, 640, 400);
+    try c.buildLayout();
+    c.resizeTerminal();
+    const name = "/dkconsole-test-shm";
+    const fd = std.c.shm_open(name, @bitCast(std.c.O{ .ACCMODE = .RDWR, .CREAT = true, .EXCL = true }), 0o600);
+    try std.testing.expect(fd >= 0);
+    _ = std.c.shm_unlink(name); // in case it is not read below
+    const fd2 = std.c.shm_open(name, @bitCast(std.c.O{ .ACCMODE = .RDWR, .CREAT = true, .EXCL = true }), 0o600);
+    try std.testing.expect(fd2 >= 0);
+    _ = std.c.close(fd);
+    try std.testing.expectEqual(@as(c_int, 0), std.c.ftruncate(fd2, 4096));
+    const map = try std.posix.mmap(null, 4096, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd2, 0);
+    @memcpy(map[0..3], "\xff\x00\x00");
+    std.posix.munmap(map);
+    _ = std.c.close(fd2);
+    c.feedPty("\x1b_Ga=T,t=s,f=24,s=1,v=1,c=2,r=1,q=2;L2RrY29uc29sZS10ZXN0LXNobQ==\x1b\\");
+    try c.state.update(a, &c.term);
+    var it = c.state.imagePlacementIterator();
+    try std.testing.expect(it.next() != null);
+    // The terminal took the name off: it cannot be opened again.
+    try std.testing.expect(std.c.shm_open(name, @bitCast(std.c.O{ .ACCMODE = .RDONLY }), 0) < 0);
+    // A file is not a medium this console takes.
+    c.feedPty("\x1b_Ga=T,t=f,i=9,f=24,s=1,v=1,q=2;L2V0Yy9ob3N0bmFtZQ==\x1b\\");
+    try std.testing.expect(c.term.screens.active.kitty_images.imageById(9) == null);
+    // With image-shared-memory off a segment is not taken either.
+    c.settings.image_shared_memory = false;
+    c.applyTerminalLimits();
+    const fd3 = std.c.shm_open(name, @bitCast(std.c.O{ .ACCMODE = .RDWR, .CREAT = true, .EXCL = true }), 0o600);
+    try std.testing.expect(fd3 >= 0);
+    defer _ = std.c.shm_unlink(name);
+    try std.testing.expectEqual(@as(c_int, 0), std.c.ftruncate(fd3, 4096));
+    _ = std.c.close(fd3);
+    c.feedPty("\x1b_Ga=T,t=s,i=7,f=24,s=1,v=1,q=2;L2RrY29uc29sZS10ZXN0LXNobQ==\x1b\\");
+    try std.testing.expect(c.term.screens.active.kitty_images.imageById(7) == null);
+}
+
 test "kitty graphics: the support query is answered and a placed picture is drawn" {
     const a = std.testing.allocator;
     const c = try testConsole(a);
@@ -3969,7 +4914,7 @@ test "a user's file is read with their rights, and applies only while they are l
 
     c.user_doc = @import("tomlcfg.zig").Document.init(a);
     c.user_loaded = true;
-    c.loadUserDocFrom(path, uid, gid);
+    _ = c.loadUserDocFrom(path, uid, gid);
     // Applied only with a session: at the login prompt there is no user layer.
     var etc = try @import("tomlcfg.zig").Document.parse(a, "[console]\nstatus-bar = \"bottom\"\nlogin-program = \"/bin/login\"\n");
     defer etc.deinit();
@@ -4006,16 +4951,16 @@ test "a typo in the user's file keeps their last good settings; a deleted file c
     c.user_doc_uid = uid;
 
     try sys.writePrivateFile(path, "[console]\nstatus-bar = \"top\"\n");
-    c.loadUserDocFrom(path, uid, gid);
+    _ = c.loadUserDocFrom(path, uid, gid);
     try std.testing.expectEqualStrings("top", c.user_doc.get("console", "status-bar").?);
     // Saved half way through an edit: the last good settings stay.
     _ = sys.unlink(z.ptr);
     try sys.writePrivateFile(path, "[console\nstatus-bar = ");
-    c.loadUserDocFrom(path, uid, gid);
+    _ = c.loadUserDocFrom(path, uid, gid);
     try std.testing.expectEqualStrings("top", c.user_doc.get("console", "status-bar").?);
     // The file is removed: the settings go with it.
     _ = sys.unlink(z.ptr);
-    c.loadUserDocFrom(path, uid, gid);
+    _ = c.loadUserDocFrom(path, uid, gid);
     try std.testing.expect(c.user_doc.get("console", "status-bar") == null);
 }
 
@@ -4046,8 +4991,8 @@ test "the keys that open the help follow the bindings" {
     moved[@backingInt(binds.Action.paste)] = "ctrl+alt+v";
     table = binds.Table.from(moved);
     try std.testing.expectEqualStrings("", helpHint(&buf, &table));
-    var help: Help = .{};
-    help.fill(&table, false);
+    var help: boxes.Help = .{};
+    help.fill(&table, .{});
     var paste = false;
     for (help.lines[0..help.len]) |l| {
         try std.testing.expect(std.mem.indexOf(u8, l.text, "copy mode") == null);
@@ -4202,16 +5147,6 @@ test "the bell flashes only when asked to, and for a short while" {
     try std.testing.expect(c.powerDue(c.bell_until.? + 1));
     try std.testing.expect(c.bell_until == null);
     c.have_display = false;
-}
-
-test "help colors group the modifiers, and a color that does not read gives way to the text color" {
-    try std.testing.expectEqual(@as(usize, 0), helpTint("Ctrl+Alt+H"));
-    try std.testing.expectEqual(@as(usize, 1), helpTint("Ctrl+Shift+V"));
-    try std.testing.expectEqual(@as(usize, 2), helpTint("Shift+F2"));
-    try std.testing.expectEqual(@as(usize, 3), helpTint("Print Screen"));
-    try std.testing.expect(contrastRatio(0xffffff, 0x000000) > 20);
-    try std.testing.expectEqual(@as(u32, 0xcccccc), pickContrast(0x303030, 0xcccccc, 0x202020));
-    try std.testing.expectEqual(@as(u32, 0x00ffff), pickContrast(0x00ffff, 0xcccccc, 0x202020));
 }
 
 test "Shift+F1 opens the key help, and the next key closes it without typing" {
@@ -4484,11 +5419,11 @@ test "a selection whose start is gone is dropped, not copied" {
     c.handleButton(evdev.BTN_LEFT, true, &dirty);
     var line: [32]u8 = undefined;
     for (0..200_000) |i| c.stream.nextSlice(try std.fmt.bufPrint(&line, "line {d}\r\n", .{i}));
-    try std.testing.expect(c.anchorPin() == null);
+    try std.testing.expect(c.sel.anchorPin(&c.term) == null);
     c.pointerMoved(&dirty);
     c.handleButton(evdev.BTN_LEFT, false, &dirty);
     try std.testing.expectEqualStrings("earlier", c.primary.items);
-    try std.testing.expect(c.anchor == null);
+    try std.testing.expect(c.sel.anchor == null);
 
     // The program switches screens during the drag.
     c.handleButton(evdev.BTN_LEFT, true, &dirty);
@@ -4499,7 +5434,7 @@ test "a selection whose start is gone is dropped, not copied" {
     // And a logout in the middle of one.
     c.handleButton(evdev.BTN_LEFT, true, &dirty);
     c.loginExited();
-    try std.testing.expect(c.anchor == null);
+    try std.testing.expect(c.sel.anchor == null);
 }
 
 fn historyLines(c: *Console) !usize {
@@ -4620,14 +5555,14 @@ test "copy mode: move with the keys, select with v, copy with y" {
     defer c.keymap.deinit();
     c.stream.nextSlice("copy me now\r\nsecond line\r\n");
     startCopyMode(c, &dirty);
-    try std.testing.expect(c.copy_mode);
+    try std.testing.expect(c.sel.copy_mode);
     tapKey(c, 37, &dirty); // k
     tapKey(c, 37, &dirty); // k: the first row
     tapKey(c, 102, &dirty); // Home
     tapKey(c, 47, &dirty); // v
     for (0..6) |_| tapKey(c, 38, &dirty); // l
     tapKey(c, 21, &dirty); // y
-    try std.testing.expect(!c.copy_mode);
+    try std.testing.expect(!c.sel.copy_mode);
     try std.testing.expectEqualStrings("copy me", c.primary.items);
 }
 
@@ -4643,11 +5578,11 @@ test "copy mode: V takes whole lines, w and b move by words, Esc leaves without 
     tapKey(c, 37, &dirty);
     tapKey(c, 102, &dirty);
     tapKey(c, 17, &dirty); // w
-    try std.testing.expectEqual(@as(u16, 4), c.cm_x);
+    try std.testing.expectEqual(@as(u16, 4), c.sel.x);
     tapKey(c, 17, &dirty);
-    try std.testing.expectEqual(@as(u16, 8), c.cm_x);
+    try std.testing.expectEqual(@as(u16, 8), c.sel.x);
     tapKey(c, 48, &dirty); // b
-    try std.testing.expectEqual(@as(u16, 4), c.cm_x);
+    try std.testing.expectEqual(@as(u16, 4), c.sel.x);
     c.setPrimary("kept");
     c.handleKey(42, 1, &dirty); // Shift
     tapKey(c, 47, &dirty); // V
@@ -4660,7 +5595,7 @@ test "copy mode: V takes whole lines, w and b move by words, Esc leaves without 
     c.setPrimary("kept");
     tapKey(c, 47, &dirty);
     tapKey(c, 1, &dirty);
-    try std.testing.expect(!c.copy_mode);
+    try std.testing.expect(!c.sel.copy_mode);
     try std.testing.expectEqualStrings("kept", c.primary.items);
 }
 
@@ -4771,6 +5706,161 @@ test "background-image shows behind the text and not behind coloured cells" {
     try std.testing.expectEqual(render.pack(c.state.colors.background), row[at]);
 }
 
+test "background-image on a disk that does not answer holds nothing up, and comes when it is read" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    c.out = .arrange(&.{.{ .connector_id = 0, .crtc_id = 0, .mm_width = 0, .mm_height = 0, .mode = std.mem.zeroInit(drm.ModeInfo, .{ .hdisplay = 640, .vdisplay = 400 }) }});
+    try c.buildLayout();
+    c.resizeTerminal();
+    const png = try @import("png.zig").encodeRgb(a, 1, 1, &.{ 0, 0, 255 });
+    defer a.free(png);
+    var path_name: [96]u8 = undefined;
+    const path = sys.testPath(&path_name, "test-slow-background.png");
+    try sys.writeFileAtomic(path, png);
+    defer _ = std.c.unlink(path);
+    const bytes = try a.alignedAlloc(u8, .fromByteUnits(4096), 640 * 400 * 4);
+    defer a.free(bytes);
+    const buf: drm.Buffer = .{ .handle = 0, .fb_id = 0, .pitch = 640 * 4, .size = bytes.len, .width = 640, .height = 400, .pixels = bytes };
+    c.settings.background_image = path;
+    c.settings.background_opacity = 100;
+    c.stream.nextSlice("\x1b[?25l");
+    c.wallpaper_wait = 0;
+
+    wallpaper.stall_for_test = true;
+    defer wallpaper.stall_for_test = false;
+    try c.state.update(a, &c.term);
+    c.paintScene(&buf);
+    try std.testing.expect(c.wallpaper.busy());
+    try std.testing.expectEqual(render.pack(c.state.colors.background), buf.row(c.origin_y + 8)[c.origin_x + 4]);
+    // Taking the setting away calls the reader off.
+    c.settings.background_image = "";
+    c.paintScene(&buf);
+    try std.testing.expect(!c.wallpaper.busy());
+
+    wallpaper.stall_for_test = false;
+    c.settings.background_image = path;
+    c.paintScene(&buf);
+    try std.testing.expect(c.wallpaper.wait(30_000));
+    c.takeWallpaper();
+    c.paintScene(&buf);
+    try std.testing.expectEqual(@as(u32, 0x0000FF), buf.row(c.origin_y + 8)[c.origin_x + 4]);
+}
+
+test "what is copied reaches the user's other consoles, and nobody at a login prompt" {
+    const a = std.testing.allocator;
+    var db: [96]u8 = undefined;
+    clipboard.test_dir = sys.testPath(&db, "console-clipboard");
+    defer {
+        var pb: [128]u8 = undefined;
+        for ([_][]const u8{ "clipboard-1000.lock", "clipboard-1000" }) |name| {
+            const file = std.fmt.bufPrintSentinel(&pb, "{s}/{s}", .{ clipboard.test_dir, name }, 0) catch continue;
+            _ = std.c.unlink(file.ptr);
+        }
+        const dir = std.fmt.bufPrintSentinel(&pb, "{s}", .{clipboard.test_dir}, 0) catch unreachable;
+        _ = std.os.linux.rmdir(dir.ptr);
+        clipboard.test_dir = "";
+    }
+    const one = try testConsole(a);
+    defer destroyTestConsole(one);
+    const two = try testConsole(a);
+    defer destroyTestConsole(two);
+    defer one.shared.leave();
+    defer two.shared.leave();
+
+    // Nobody logged in: the text stays here.
+    one.copyText("at the prompt");
+    try std.testing.expect(!one.shared.held());
+
+    one.session_uid = 1000;
+    two.session_uid = 1000;
+    two.syncClipboard();
+    one.copyText("hello");
+    const got = two.shared.get(a) orelse return error.NothingShared;
+    defer a.free(got);
+    try std.testing.expectEqualStrings("hello", got);
+
+    two.settings.shared_clipboard = false;
+    two.syncClipboard();
+    try std.testing.expect(two.shared.get(a) == null);
+}
+
+test "the drop-down is a second terminal: keys go to it while shown, and its end leaves the session" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    defer c.closeDrop();
+    c.cols = 80;
+    c.rows = 24;
+    c.resizeTerminal();
+    c.stream.nextSlice("main terminal");
+    var dirty = false;
+
+    // Nobody logged in: there is nobody to open it for.
+    c.drop_toggle = true;
+    c.settleDrop(&dirty);
+    try std.testing.expect(c.drop == null and !c.drop_shown);
+
+    try c.startDrop("/bin/cat", &.{"cat"});
+    try std.testing.expect(c.drop_shown);
+    try std.testing.expectEqual(@as(u16, 12), c.drop.?.rows);
+    try std.testing.expectEqual(@as(u16, 24), c.rows);
+    try std.testing.expect(!c.login_running);
+
+    c.enterDrop();
+    try std.testing.expect(c.in_drop and c.login_running and c.rows == 12);
+    c.send(&.{"typed below\n"});
+    var i: usize = 0;
+    while (i < 500 and !try screenHas(c, "typed below")) : (i += 1) {
+        _ = poll(&[0]evdev.PollFd{}, 0, 10);
+        c.readPty(&dirty);
+    }
+    try std.testing.expect(try screenHas(c, "typed below"));
+    c.leaveDrop();
+    try std.testing.expect(!try screenHas(c, "typed below"));
+    try std.testing.expect(try screenHas(c, "main terminal"));
+
+    // Hidden, keys are the console's again, and it is still there.
+    c.drop_toggle = true;
+    c.settleDrop(&dirty);
+    c.enterDrop();
+    try std.testing.expect(!c.in_drop and c.drop != null);
+
+    // A new size reaches it.
+    c.rows = 40;
+    c.resizeTerminal();
+    try std.testing.expectEqual(@as(u16, 20), c.drop.?.rows);
+
+    // Its program ending closes it and nothing else.
+    c.swapDrop();
+    c.loginExited();
+    c.swapDrop();
+    c.settleDrop(&dirty);
+    try std.testing.expect(c.drop == null and !c.in_drop);
+    try std.testing.expect(try screenHas(c, "main terminal"));
+}
+
+test "blank-power-off sleeps the monitors with a blank screen, and only then" {
+    const a = std.testing.allocator;
+    const c = try testConsole(a);
+    defer destroyTestConsole(c);
+    c.have_display = true;
+    c.blanked = true;
+    c.syncPower();
+    try std.testing.expect(!c.powered_off);
+    c.settings.blank_power_off = true;
+    c.flip_pending = true; // the black frame is not up yet
+    c.syncPower();
+    try std.testing.expect(!c.powered_off);
+    c.flip_pending = false;
+    c.syncPower();
+    try std.testing.expect(c.powered_off);
+    c.hotplug_missed = true;
+    c.blanked = false;
+    c.syncPower();
+    try std.testing.expect(!c.powered_off and c.hotplug_at != null);
+    c.have_display = false;
+}
+
 test "kitty graphics: a picture sized in cells has that size in a new terminal and after logout" {
     const a = std.testing.allocator;
     const c = try testConsole(a);
@@ -4791,6 +5881,34 @@ var test_boot_presses: u32 = 0;
 
 fn countBootKey(_: *Console) void {
     test_boot_presses += 1;
+}
+
+test "Ctrl+Alt+Q is not the reboot key, with Boot on Delete and keypad period as in console-setup's keymap" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    c.keymap = kbd.Keymap.init(c.allocator);
+    defer c.keymap.deinit();
+    for ([_]usize{ 0, 4, 8, 12 }) |n| {
+        const table = try c.allocator.create([256]u16);
+        table.* = @splat(0x0200);
+        table[29] = 0x0702;
+        table[56] = 0x0703;
+        c.keymap.tables[n] = table;
+    }
+    c.keymap.tables[12].?[16] = 0x0800 | 0x11; // Meta_Control_q
+    c.keymap.tables[12].?[111] = 0x020C;
+    c.keymap.tables[12].?[83] = 0x020C;
+    c.decoder = kbd.Decoder.init(&c.keymap);
+    c.boot_key = countBootKey;
+    test_boot_presses = 0;
+    var dirty = false;
+    c.handleKey(29, 1, &dirty);
+    c.handleKey(56, 1, &dirty);
+    c.handleKey(16, 1, &dirty); // Ctrl+Alt+Q
+    c.handleKey(16, 0, &dirty);
+    try std.testing.expectEqual(@as(u32, 0), test_boot_presses);
+    c.handleKey(83, 1, &dirty); // Ctrl+Alt+keypad period is Boot in that keymap
+    try std.testing.expectEqual(@as(u32, 1), test_boot_presses);
 }
 
 test "Ctrl+Alt+Del reboots when the keymap says so, also over the help box" {
@@ -4851,6 +5969,18 @@ test "Scroll Lock holds the output, Alt+F keys never reach the program" {
     c.handleKey(70, 1, &dirty);
     try std.testing.expect(!c.output_held);
     c.handleKey(70, 0, &dirty);
+    // Typing ends the hold as well; Shift alone does not.
+    c.keymap.tables[0].?[30] = 0x0B61; // a
+    c.handleKey(70, 1, &dirty);
+    c.handleKey(70, 0, &dirty);
+    c.login_running = true;
+    c.handleKey(42, 1, &dirty);
+    c.handleKey(42, 0, &dirty);
+    try std.testing.expect(c.output_held);
+    c.handleKey(30, 1, &dirty);
+    c.handleKey(30, 0, &dirty);
+    try std.testing.expect(!c.output_held);
+    c.login_running = false;
     c.handleKey(56, 1, &dirty);
     try std.testing.expectEqual(kbd.ConsoleKey{ .vt = 2 }, c.decoder.consoleKey(60).?);
     try std.testing.expectEqual(kbd.ConsoleKey.previous_vt, c.decoder.consoleKey(105).?);
@@ -4899,6 +6029,31 @@ test "a mouse report names the row that was clicked, wherever the status bar is"
         var want: [32]u8 = undefined;
         try std.testing.expectEqualStrings(try std.fmt.bufPrint(&want, "\x1b[<0;1;{d}M", .{c.rows}), got[0..@intCast(n)]);
     }
+}
+
+test "mode 1004: the program is told when the keyboard comes and goes, and only then" {
+    const c = try testConsole(std.testing.allocator);
+    defer destroyTestConsole(c);
+    var p: [2]c_int = undefined;
+    try std.testing.expect(pipe2(&p, sys.O_NONBLOCK) == 0);
+    defer {
+        _ = sys.close(p[0]);
+        _ = sys.close(p[1]);
+        c.pty = .{ .master = -1, .pid = 0 };
+    }
+    c.pty = .{ .master = p[1], .pid = 0 };
+    c.login_running = true;
+    defer c.login_running = false;
+    var got: [16]u8 = undefined;
+    c.setFocused(false, 0);
+    try std.testing.expect(sys.read(p[0], &got, got.len) < 0); // mode off: nothing
+    c.setFocused(true, 0);
+    c.stream.nextSlice("\x1b[?1004h");
+    c.setFocused(false, 0);
+    c.setFocused(false, 0);
+    c.setFocused(true, 0);
+    const n = sys.read(p[0], &got, got.len);
+    try std.testing.expectEqualStrings("\x1b[O\x1b[I", got[0..@intCast(n)]);
 }
 
 test "a modifier alone stays in the scrollback" {
@@ -5098,16 +6253,6 @@ test "the cursor shows on the second half of a wide character" {
         if (px == 0x010203) found = true;
     };
     try std.testing.expect(found);
-}
-
-test "copy mode goes by the letters printed on the keys" {
-    // German: the key in the US Y position types z, and the other way round.
-    try std.testing.expectEqual(@as(u16, 21), Console.copyCode(44, 'y'));
-    try std.testing.expectEqual(@as(u16, 0), Console.copyCode(21, 'z'));
-    // French: the key in the US Q position types a.
-    try std.testing.expectEqual(@as(u16, 0), Console.copyCode(16, 'a'));
-    try std.testing.expectEqual(@as(u16, 103), Console.copyCode(103, 0)); // arrows
-    try std.testing.expectEqual(@as(u16, 36), Console.copyCode(36, 0x43E)); // another script
 }
 
 test "pointer movement inside one cell reports once" {

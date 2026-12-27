@@ -7,8 +7,9 @@
 const std = @import("std");
 const vt = @import("ghostty-vt");
 const psf = @import("psf.zig");
+const symbols = @import("symbols.zig");
 const ttf = @import("ttf.zig");
-const drm = @import("drm.zig");
+const Canvas = @import("canvas.zig").Canvas;
 
 pub const Rgb = vt.color.RGB;
 
@@ -61,8 +62,11 @@ pub const Renderer = struct {
     }
 
     pub const Glyph = union(enum) {
-        bitmap: struct { font: *const psf.Font, bitmap: []const u8 },
+        /// `x` and `y` place a glyph of another size in the cell, in font pixels.
+        bitmap: struct { font: *const psf.Font, bitmap: []const u8, x: i32 = 0, y: i32 = 0, stretch: bool = false },
         coverage: []const u8,
+        /// No font has it: `symbols.zig` draws it.
+        drawn: u21,
     };
 
     pub fn glyphFor(self: *const Renderer, cp: u21, wide: bool, bold: bool) ?Glyph {
@@ -71,9 +75,16 @@ pub const Renderer = struct {
             if (self.faceGlyph(cp, wide, bold)) |g| return g;
             // A blank glyph in the main face (a space) has no coverage: not "missing".
             if (self.faces[0].has(cp)) return null;
-            return self.bitmapGlyph(cp);
+            return self.bitmapGlyph(cp) orelse self.lastGlyph(cp);
         }
-        return self.bitmapGlyph(cp) orelse self.faceGlyph(cp, wide, bold);
+        return self.bitmapGlyph(cp) orelse self.faceGlyph(cp, wide, bold) orelse self.lastGlyph(cp);
+    }
+
+    /// What no font of the cell's size has. Blocks are best drawn to measure; other marks are taken
+    /// from a font of about the size before being drawn here.
+    fn lastGlyph(self: *const Renderer, cp: u21) ?Glyph {
+        if (symbols.isCellShape(cp)) return .{ .drawn = cp };
+        return self.fittedGlyph(cp) orelse if (symbols.has(cp)) .{ .drawn = cp } else null;
     }
 
     fn faceGlyph(self: *const Renderer, cp: u21, wide: bool, bold: bool) ?Glyph {
@@ -86,6 +97,38 @@ pub const Renderer = struct {
             // Only fonts with the same cell size can share a grid.
             if (f.width * self.scale != self.cell_w or f.height * self.scale != self.cell_h) continue;
             if (f.lookup(cp)) |bm| return .{ .bitmap = .{ .font = f, .bitmap = bm } };
+        }
+        return null;
+    }
+
+    /// The last resort before the box: a glyph from a font of about the cell's size, such as the
+    /// built-in 8x16 for a font 14 pixels tall. It is centred, moved up or down to keep its accent
+    /// or tail if there is room for them, and cut where it still does not fit.
+    fn fittedGlyph(self: *const Renderer, cp: u21) ?Glyph {
+        const cell_w: i32 = @intCast(self.cell_w / self.scale);
+        const cell_h: i32 = @intCast(self.cell_h / self.scale);
+        for (self.fonts) |f| {
+            const w: i32 = @intCast(f.width);
+            const h: i32 = @intCast(f.height);
+            // More than a third over or under would be unreadable, or a speck.
+            if (w * 3 > cell_w * 4 or h * 3 > cell_h * 4 or w * 4 < cell_w * 3 or h * 4 < cell_h * 3) continue;
+            const bm = f.lookup(cp) orelse continue;
+            // Lines and blocks have to meet their neighbours: they are drawn to the cell's size.
+            if (cp >= 0x2500 and cp <= 0x259F) return .{ .bitmap = .{ .font = f, .bitmap = bm, .stretch = true } };
+            var first: i32 = h;
+            var last: i32 = -1;
+            var gy: u32 = 0;
+            while (gy < f.height) : (gy += 1) {
+                var gx: u32 = 0;
+                while (gx < f.width) : (gx += 1) if (f.pixel(bm, gx, gy)) {
+                    first = @min(first, @as(i32, @intCast(gy)));
+                    last = @intCast(gy);
+                    break;
+                };
+            }
+            var y = @divFloor(cell_h - h, 2);
+            if (last >= 0 and last - first < cell_h) y = std.math.clamp(y, -first, cell_h - 1 - last);
+            return .{ .bitmap = .{ .font = f, .bitmap = bm, .x = @divFloor(cell_w - w, 2), .y = y } };
         }
         return null;
     }
@@ -146,7 +189,7 @@ pub const Renderer = struct {
     }
 
     /// Fill a rectangle, clipped to the buffer.
-    pub fn fill(buf: *const drm.Buffer, x: u32, y: u32, w: u32, h: u32, color: u32) void {
+    pub fn fill(buf: *const Canvas, x: u32, y: u32, w: u32, h: u32, color: u32) void {
         if (x >= buf.width or y >= buf.height) return;
         const x1 = @min(buf.width, x + w);
         const y1 = @min(buf.height, y + h);
@@ -157,7 +200,7 @@ pub const Renderer = struct {
     /// Draw one cell (or the first of two, for a wide character) at pixel (px, py).
     fn drawCell(
         self: *const Renderer,
-        buf: *const drm.Buffer,
+        buf: *const Canvas,
         px: u32,
         py: u32,
         cp: u21,
@@ -174,8 +217,9 @@ pub const Renderer = struct {
         if (!is_blank) {
             if (self.glyphFor(cp, cells_wide > 1, flags.bold)) |g| {
                 switch (g) {
-                    .bitmap => |b| self.blit(buf, px, py, b.font, b.bitmap, fg, flags.bold),
+                    .bitmap => |b| if (b.stretch) self.blitStretched(buf, px, py, b.font, b.bitmap, fg, flags.bold) else self.blit(buf, px, py, b.font, b.bitmap, b.x, b.y, fg, flags.bold),
                     .coverage => |c| self.blend(buf, px, py, c, w, fg, bg),
+                    .drawn => |d| symbols.draw(buf, px, py, w, self.cell_h, self.scale, d, fg),
                 }
             } else if (!self.blank(cp)) self.box(buf, px, py, fg);
         }
@@ -187,18 +231,19 @@ pub const Renderer = struct {
 
     /// Draws a further code point of a cell, an accent for one, over what is
     /// there. One no font has is left out: a box would hide the letter.
-    fn drawMark(self: *const Renderer, buf: *const drm.Buffer, px: u32, py: u32, cp: u21, cells_wide: u32, fg: u32, bold: bool) void {
+    fn drawMark(self: *const Renderer, buf: *const Canvas, px: u32, py: u32, cp: u21, cells_wide: u32, fg: u32, bold: bool) void {
         const w = self.cell_w * cells_wide;
         const glyph = self.glyphFor(cp, cells_wide > 1, bold) orelse return;
         switch (glyph) {
-            .bitmap => |b| self.blit(buf, px, py, b.font, b.bitmap, fg, bold),
+            .bitmap => |b| if (b.stretch) self.blitStretched(buf, px, py, b.font, b.bitmap, fg, bold) else self.blit(buf, px, py, b.font, b.bitmap, b.x, b.y, fg, bold),
             .coverage => |c| self.blend(buf, px, py, c, w, fg, null),
+            .drawn => |d| symbols.draw(buf, px, py, w, self.cell_h, self.scale, d, fg),
         }
     }
 
     /// Mix `fg` over `bg` by an 8-bit coverage bitmap `w` pixels wide.
     /// A null `bg` mixes over the pixels already there.
-    fn blend(self: *const Renderer, buf: *const drm.Buffer, px: u32, py: u32, cov: []const u8, w: u32, fg: u32, bg: ?u32) void {
+    fn blend(self: *const Renderer, buf: *const Canvas, px: u32, py: u32, cov: []const u8, w: u32, fg: u32, bg: ?u32) void {
         var gy: u32 = 0;
         while (gy < self.cell_h) : (gy += 1) {
             const y = py + gy;
@@ -214,13 +259,38 @@ pub const Renderer = struct {
         }
     }
 
-    fn blit(self: *const Renderer, buf: *const drm.Buffer, px: u32, py: u32, f: *const psf.Font, bitmap: []const u8, fg: u32, bold: bool) void {
+    /// A glyph scaled to fill the cell. A pixel is lit if any of those it stands for is, so that a
+    /// line one pixel thick is never lost.
+    fn blitStretched(self: *const Renderer, buf: *const Canvas, px: u32, py: u32, f: *const psf.Font, bitmap: []const u8, fg: u32, bold: bool) void {
+        const s = self.scale;
+        const w = self.cell_w / s;
+        const h = self.cell_h / s;
+        for (0..h) |dy| {
+            const y0: u32 = @intCast(dy * f.height / h);
+            const y1: u32 = @max(y0 + 1, @as(u32, @intCast((dy + 1) * f.height / h)));
+            for (0..w) |dx| {
+                var x0: u32 = @intCast(dx * f.width / w);
+                const x1: u32 = @max(x0 + 1, @as(u32, @intCast((dx + 1) * f.width / w)));
+                if (bold) x0 -|= 1;
+                var on = false;
+                for (y0..y1) |gy| for (x0..x1) |gx| {
+                    on = on or f.pixel(bitmap, @intCast(gx), @intCast(gy));
+                };
+                if (on) fill(buf, px + @as(u32, @intCast(dx)) * s, py + @as(u32, @intCast(dy)) * s, s, s, fg);
+            }
+        }
+    }
+
+    fn blit(self: *const Renderer, buf: *const Canvas, px: u32, py: u32, f: *const psf.Font, bitmap: []const u8, at_x: i32, at_y: i32, fg: u32, bold: bool) void {
         const s = self.scale;
         var gy: u32 = 0;
         while (gy < f.height) : (gy += 1) {
+            // A glyph placed by `fittedGlyph` is cut at the cell's edges.
+            const down = @as(i32, @intCast(gy)) + at_y;
+            if (down < 0 or down >= self.cell_h / s) continue;
             var sy: u32 = 0;
             while (sy < s) : (sy += 1) {
-                const y = py + gy * s + sy;
+                const y = py + @as(u32, @intCast(down)) * s + sy;
                 if (y >= buf.height) return;
                 const row = buf.row(y);
                 var gx: u32 = 0;
@@ -229,9 +299,11 @@ pub const Renderer = struct {
                     // No bold font: smear the glyph one pixel to the right.
                     if (!on and bold and gx > 0) on = f.pixel(bitmap, gx - 1, gy);
                     if (!on) continue;
+                    const across = @as(i32, @intCast(gx)) + at_x;
+                    if (across < 0 or across >= self.cell_w / s) continue;
                     var sx: u32 = 0;
                     while (sx < s) : (sx += 1) {
-                        const x = px + gx * s + sx;
+                        const x = px + @as(u32, @intCast(across)) * s + sx;
                         if (x < buf.width) row[x] = fg;
                     }
                 }
@@ -240,7 +312,7 @@ pub const Renderer = struct {
     }
 
     /// The box drawn for a character no font has.
-    fn box(self: *const Renderer, buf: *const drm.Buffer, px: u32, py: u32, fg: u32) void {
+    fn box(self: *const Renderer, buf: *const Canvas, px: u32, py: u32, fg: u32) void {
         const s = self.scale;
         const x0 = px + s;
         const y0 = py + 2 * s;
@@ -260,7 +332,7 @@ pub const Renderer = struct {
 
     /// The page's background in a rectangle: the picture behind the text where there is one, else
     /// the colour.
-    fn page(self: *const Renderer, buf: *const drm.Buffer, x: u32, y: u32, w: u32, h: u32, color: u32) void {
+    fn page(self: *const Renderer, buf: *const Canvas, x: u32, y: u32, w: u32, h: u32, color: u32) void {
         const pixels = self.backdrop orelse return fill(buf, x, y, w, h, color);
         if (x >= buf.width or y >= buf.height) return;
         const x1 = @min(buf.width, x +| w);
@@ -275,19 +347,21 @@ pub const Renderer = struct {
     /// Draw row `y` completely: every cell, then the cursor if it is on this row.
     pub fn drawRow(
         self: *const Renderer,
-        buf: *const drm.Buffer,
+        buf: *const Canvas,
         origin_x: u32,
         origin_y: u32,
         state: *const vt.RenderState,
         y: usize,
         cursor: ?Cursor,
     ) void {
-        self.drawRowPass(buf, origin_x, origin_y, state, y, cursor, .all);
+        if (self.backdrop == null) return self.drawRowPass(buf, origin_x, origin_y, state, y, cursor, .all);
+        // Cells with no colour of their own show the picture: that takes the layers, one by one.
+        for ([_]Pass{ .base, .backgrounds, .text }) |pass| self.drawRowPass(buf, origin_x, origin_y, state, y, cursor, pass);
     }
 
     pub fn drawRowPass(
         self: *const Renderer,
-        buf: *const drm.Buffer,
+        buf: *const Canvas,
         origin_x: u32,
         origin_y: u32,
         state: *const vt.RenderState,
@@ -344,7 +418,7 @@ pub const Renderer = struct {
                 switch (cursor.?.style) {
                     .block => {},
                     .bar => fill(buf, cx, py, 2 * s, self.cell_h, cc),
-                    .underline => fill(buf, cx, py + self.cell_h - 2 * s, self.cell_w, 2 * s, cc),
+                    .underline => fill(buf, cx, py + (self.cell_h -| 2 * s), self.cell_w, 2 * s, cc),
                     .hollow => {
                         fill(buf, cx, py, self.cell_w, s, cc);
                         fill(buf, cx, py + self.cell_h - s, self.cell_w, s, cc);
@@ -361,7 +435,7 @@ pub const Renderer = struct {
     /// first of `cols` cells (starting at `origin_x`), `right` ending at the
     /// last, and the whole width of the screen in `bg`. Text that does not fit
     /// is cut off, `left` first.
-    pub fn drawBar(self: *const Renderer, buf: *const drm.Buffer, origin_x: u32, py: u32, cols: u32, left: []const u8, right: []const u8, fg: u32, bg: u32) void {
+    pub fn drawBar(self: *const Renderer, buf: *const Canvas, origin_x: u32, py: u32, cols: u32, left: []const u8, right: []const u8, fg: u32, bg: u32) void {
         fill(buf, 0, py, buf.width, self.cell_h, bg);
         // A cell of space at each end, so the host name and the AM/PM are not against the screen's edge.
         const pad: u32 = if (cols >= 8) 1 else 0;
@@ -373,7 +447,7 @@ pub const Renderer = struct {
     }
 
     /// `text` in single cells from column `first`, at most `room` of them.
-    pub fn drawText(self: *const Renderer, buf: *const drm.Buffer, origin_x: u32, py: u32, first: u32, room: u32, text: []const u8, fg: u32, bg: u32) void {
+    pub fn drawText(self: *const Renderer, buf: *const Canvas, origin_x: u32, py: u32, first: u32, room: u32, text: []const u8, fg: u32, bg: u32) void {
         var i: usize = 0;
         var n: u32 = 0;
         while (i < text.len and n < room) : (n += 1) {
@@ -385,7 +459,7 @@ pub const Renderer = struct {
     /// A box of text lines at cell (`col`, `row`) of the grid whose top-left pixel is (`origin_x`, `origin_y`),
     /// `cols` cells wide with a cell of space on each side: `bg` for the box and `fg` for the text. A line
     /// that does not fit is cut off.
-    pub fn drawPanel(self: *const Renderer, buf: *const drm.Buffer, origin_x: u32, origin_y: u32, col: u32, row: u32, cols: u32, lines: []const []const u8, fg: u32, bg: u32) void {
+    pub fn drawPanel(self: *const Renderer, buf: *const Canvas, origin_x: u32, origin_y: u32, col: u32, row: u32, cols: u32, lines: []const []const u8, fg: u32, bg: u32) void {
         const x = origin_x + col * self.cell_w;
         // One line of space above and below.
         fill(buf, x, origin_y + row * self.cell_h, cols * self.cell_w, (@as(u32, @intCast(lines.len)) + 2) * self.cell_h, bg);
@@ -394,7 +468,7 @@ pub const Renderer = struct {
         }
     }
 
-    pub fn drawMargins(self: *const Renderer, buf: *const drm.Buffer, origin_y: u32, rows: u32, bg: u32) void {
+    pub fn drawMargins(self: *const Renderer, buf: *const Canvas, origin_y: u32, rows: u32, bg: u32) void {
         self.page(buf, 0, 0, buf.width, origin_y, bg);
         const below = origin_y + rows * self.cell_h;
         if (below < buf.height) self.page(buf, 0, below, buf.width, buf.height - below, bg);
@@ -436,7 +510,7 @@ pub const Clip = struct { x: u32, y: u32, w: u32, h: u32 };
 /// `clip`: only what is inside is drawn. Nearest-pixel scaling, with transparency blended over
 /// what is there.
 pub fn drawImage(
-    buf: *const drm.Buffer,
+    buf: *const Canvas,
     clip: Clip,
     dx: i32,
     dy: i32,
@@ -574,12 +648,12 @@ pub fn rowAt(total: usize, len: usize, y: u32, track_h: u32) usize {
 }
 
 /// A scroll bar: a faint track with a brighter thumb on it.
-pub fn drawScrollbar(buf: *const drm.Buffer, x: u32, y: u32, w: u32, h: u32, thumb: Thumb, track_color: u32, thumb_color: u32) void {
+pub fn drawScrollbar(buf: *const Canvas, x: u32, y: u32, w: u32, h: u32, thumb: Thumb, track_color: u32, thumb_color: u32) void {
     Renderer.fill(buf, x, y, w, h, track_color);
     Renderer.fill(buf, x, y + thumb.y, w, thumb.h, thumb_color);
 }
 
-pub fn drawPointer(buf: *const drm.Buffer, x: u32, y: u32) void {
+pub fn drawPointer(buf: *const Canvas, x: u32, y: u32) void {
     for (pointer_rows, 0..) |bits, j| {
         const yy = y + @as(u32, @intCast(j));
         if (yy >= buf.height) break;
@@ -631,14 +705,78 @@ test "pointer position to history row" {
 }
 const termcore = @import("termcore");
 
+test "a letter the font lacks is fitted from a built-in font of nearly its size" {
+    const a = testing.allocator;
+    var spare = try psf.Font.parse(a, psf.builtin_data[0].data);
+    defer spare.deinit(a);
+    // A PSF1 font 14 tall, as CyrAsia-Terminus14 is, with no table: it has only code points 0 to 255.
+    var small: [4 + 256 * 14]u8 = @splat(0);
+    small[0..4].* = .{ 0x36, 0x04, 0, 14 };
+    var main = try psf.Font.parse(a, &small);
+    defer main.deinit(a);
+    const fonts = [_]*const psf.Font{ &main, &spare };
+    const r = Renderer.init(&fonts, 2);
+    const fitted = r.glyphFor(0x0160, false, false).?.bitmap;
+    try testing.expectEqual(@as(*const psf.Font, &spare), fitted.font);
+    // All of its ink is inside the 14 rows.
+    var gy: u32 = 0;
+    while (gy < 16) : (gy += 1) {
+        for (0..8) |gx| if (spare.pixel(fitted.bitmap, @intCast(gx), gy)) {
+            const down = @as(i32, @intCast(gy)) + fitted.y;
+            try testing.expect(down >= 0 and down < 14);
+        };
+    }
+    // A font twice the height of the cell is not squeezed in: that stays a box.
+    var tiny: [4 + 256 * 8]u8 = @splat(0);
+    tiny[0..4].* = .{ 0x36, 0x04, 0, 8 };
+    var eight = try psf.Font.parse(a, &tiny);
+    defer eight.deinit(a);
+    const low = [_]*const psf.Font{ &eight, &spare };
+    try testing.expect(Renderer.init(&low, 1).glyphFor(0x0160, false, false) == null);
+}
+
+test "borrowed lines meet each other, in a smaller cell and a taller one" {
+    const a = testing.allocator;
+    var spare = try psf.Font.parse(a, psf.builtin_data[0].data);
+    defer spare.deinit(a);
+    for ([_]u8{ 14, 18 }) |height| {
+        var data: [4 + 256 * 18]u8 = @splat(0);
+        data[0..4].* = .{ 0x36, 0x04, 0, height };
+        var main = try psf.Font.parse(a, data[0 .. 4 + 256 * @as(usize, height)]);
+        defer main.deinit(a);
+        const fonts = [_]*const psf.Font{ &main, &spare };
+        const r = Renderer.init(&fonts, 1);
+        var buf = try fakeBuffer(a, 8, height);
+        defer a.free(buf.pixels);
+        // The rows lit in the right-hand column are where the line to the right goes.
+        var joins: [4]u32 = @splat(0);
+        for ([_]u21{ 0x2500, 0x250C, 0x2514, 0x253C }, &joins) |cp, *rows| {
+            @memset(buf.pixels, 0);
+            const g = r.glyphFor(cp, false, false).?.bitmap;
+            try testing.expect(g.stretch);
+            r.blitStretched(&buf, 0, 0, g.font, g.bitmap, 0xffffff, false);
+            for (0..height) |y| if (buf.row(@intCast(y))[7] != 0) {
+                rows.* |= @as(u32, 1) << @intCast(y);
+            };
+            try testing.expect(rows.* != 0);
+        }
+        for (joins) |rows| try testing.expectEqual(joins[0], rows);
+        // An upright line reaches both edges of the cell.
+        @memset(buf.pixels, 0);
+        const upright = r.glyphFor(0x2502, false, false).?.bitmap;
+        r.blitStretched(&buf, 0, 0, upright.font, upright.bitmap, 0xffffff, false);
+        for ([_]u32{ 0, height - 1 }) |y| try testing.expect(std.mem.indexOfScalar(u32, buf.row(y), 0xffffff) != null);
+    }
+}
+
 /// A buffer in ordinary memory, for drawing without a display.
-fn fakeBuffer(a: std.mem.Allocator, w: u32, h: u32) !drm.Buffer {
-    const bytes = try a.alignedAlloc(u8, .fromByteUnits(4096), w * h * 4);
+fn fakeBuffer(a: std.mem.Allocator, w: u32, h: u32) !Canvas {
+    const bytes = try a.alignedAlloc(u8, .@"4", w * h * 4);
     @memset(bytes, 0);
     return .{ .handle = 0, .fb_id = 0, .pitch = w * 4, .size = bytes.len, .width = w, .height = h, .pixels = bytes };
 }
 
-fn drawScreen(a: std.mem.Allocator, input: []const u8, cols: u16, rows: u16, scale: u32) !struct { buf: drm.Buffer, r: Renderer, font: *psf.Font } {
+fn drawScreen(a: std.mem.Allocator, input: []const u8, cols: u16, rows: u16, scale: u32) !struct { buf: Canvas, r: Renderer, font: *psf.Font } {
     const font = try a.create(psf.Font);
     font.* = try psf.Font.parse(a, psf.builtin_data[0].data);
     const fonts = try a.alloc(*const psf.Font, 1);
@@ -665,7 +803,7 @@ fn drawScreen(a: std.mem.Allocator, input: []const u8, cols: u16, rows: u16, sca
     return .{ .buf = buf, .r = r, .font = font };
 }
 
-fn countPixels(buf: *const drm.Buffer, x0: u32, y0: u32, w: u32, h: u32, color: u32) u32 {
+fn countPixels(buf: *const Canvas, x0: u32, y0: u32, w: u32, h: u32, color: u32) u32 {
     var n: u32 = 0;
     var y = y0;
     while (y < y0 + h) : (y += 1) {

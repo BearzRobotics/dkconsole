@@ -47,14 +47,16 @@ pub fn main(init: std.process.Init.Minimal) !void {
         sys.print(1, "dkconsole {s}\n", .{@import("build_options").version});
         std.process.exit(0);
     }
-    if (args.items.len == 2 and std.mem.eql(u8, args.items[0], "--vt")) {
+    // `--screen` is the console's own, for the second monitor and on.
+    const screen = args.items.len == 3 and std.mem.eql(u8, args.items[2], "--screen");
+    if ((args.items.len == 2 or screen) and std.mem.eql(u8, args.items[0], "--vt")) {
         const n = std.fmt.parseInt(u32, args.items[1], 10) catch 0;
         // The console runs for months, reloading fonts and keymaps as it goes:
         // it needs an allocator that takes memory back. The arena above suits
         // the commands that run once and exit. Zig's own allocator, not libc's malloc: on a libc whose
         // malloc_usable_size faults on a valid pointer (the FenrirOS ISO's musl with mimalloc), growing
         // a buffer through c_allocator crashed the console at start.
-        if (n >= 1 and n <= 63) std.process.exit(console.run(std.heap.smp_allocator, .{ .vt = n }));
+        if (n >= 1 and n <= 63) std.process.exit(console.run(std.heap.smp_allocator, .{ .vt = n, .screen = screen }));
     }
     // Not understood: the same text, on stderr.
     _ = std.c.write(2, usage_text.ptr, usage_text.len);
@@ -65,11 +67,22 @@ test {
     // Only the files named here run their tests. `truetype.zig` is its own
     // module (see build.zig).
     _ = @import("binds.zig");
+    _ = @import("canvas.zig");
+    _ = @import("view.zig");
+    _ = @import("boxes.zig");
+    _ = @import("select.zig");
     _ = @import("commands.zig");
+    _ = @import("screens.zig");
     _ = @import("config.zig");
     _ = @import("userscheme.zig");
     _ = @import("terminfo.zig");
     _ = @import("status.zig");
+    _ = @import("symbols.zig");
+    _ = @import("wallpaper.zig");
+    _ = @import("clipboard.zig");
+    _ = @import("sensors.zig");
+    _ = @import("webcam.zig");
+    _ = @import("app.zig");
     _ = @import("keycompat.zig");
     _ = @import("tomlcfg.zig");
     _ = @import("sample.zig");
@@ -103,7 +116,7 @@ test "every file with tests is named above" {
     while (std.c.readdir(dir)) |entry| {
         const name = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&entry.name)), 0);
         // `truetype.zig` is a module of its own (build.zig), and this file is the root.
-        if (!std.mem.endsWith(u8, name, ".zig") or std.mem.eql(u8, name, "truetype.zig") or std.mem.eql(u8, name, "main.zig")) continue;
+        if (!std.mem.endsWith(u8, name, ".zig") or std.mem.eql(u8, name, "truetype.zig") or std.mem.eql(u8, name, "ui_test.zig") or std.mem.eql(u8, name, "main.zig")) continue;
         var pb: [128]u8 = undefined;
         const text = try sys.readFile(a, try std.fmt.bufPrint(&pb, "src/{s}", .{name}), 4 << 20);
         defer a.free(text);

@@ -176,6 +176,22 @@ pub const Uts = struct {
     }
 };
 
+/// The SGR parameter for an agetty `\e{name}` colour or attribute.
+fn sgrFor(name: []const u8) ?[]const u8 {
+    const table = [_]struct { []const u8, []const u8 }{
+        .{ "reset", "0" },        .{ "bold", "1" },        .{ "halfbright", "2" },
+        .{ "underline", "4" },    .{ "blink", "5" },       .{ "reverse", "7" },
+        .{ "black", "30" },       .{ "red", "31" },        .{ "green", "32" },
+        .{ "brown", "33" },       .{ "blue", "34" },       .{ "magenta", "35" },
+        .{ "cyan", "36" },        .{ "gray", "37" },       .{ "lightgray", "37" },
+        .{ "darkgray", "90" },    .{ "lightred", "91" },   .{ "lightgreen", "92" },
+        .{ "yellow", "93" },      .{ "lightblue", "94" },  .{ "lightmagenta", "95" },
+        .{ "lightcyan", "96" },   .{ "white", "97" },
+    };
+    for (table) |e| if (std.mem.eql(u8, e[0], name)) return e[1];
+    return null;
+}
+
 /// Expand `text` into `out`. Unknown escapes are copied as written, as
 /// agetty does. Newlines become CR LF because the console's pty is in raw
 /// output mode until `login` takes over.
@@ -201,7 +217,19 @@ pub fn expand(out: *std.Io.Writer, text: []const u8, sys: System) !void {
             'v' => try out.writeAll(sys.version),
             'd' => try out.writeAll(sys.date),
             't' => try out.writeAll(sys.time),
-            'e' => try out.writeByte(0x1b),
+            'e' => {
+                // `\e{name}` is util-linux's named colour or attribute; a bare `\e` is ESC.
+                if (i + 1 < text.len and text[i + 1] == '{') {
+                    if (std.mem.indexOfScalarPos(u8, text, i + 2, '}')) |end| {
+                        if (sgrFor(text[i + 2 .. end])) |code| {
+                            try out.print("\x1b[{s}m", .{code});
+                            i = end;
+                            continue;
+                        }
+                    }
+                }
+                try out.writeByte(0x1b);
+            },
             '4', '6' => {
                 const family: u8 = text[i] - '0';
                 var iface: []const u8 = "";
@@ -276,6 +304,12 @@ test "os-release falls back to the system name; escapes and \\e pass through" {
     const out = try run("\\S \\e[1m", .{});
     defer std.testing.allocator.free(out);
     try std.testing.expectEqualStrings("Linux \x1b[1m", out);
+}
+
+test "\\e{name} makes the colour; an unknown name keeps the bare ESC" {
+    const out = try run("\\e{lightcyan}x\\e{reset} \\e{nope}", .{});
+    defer std.testing.allocator.free(out);
+    try std.testing.expectEqualStrings("\x1b[96mx\x1b[0m \x1b{nope}", out);
 }
 
 test "user counting" {

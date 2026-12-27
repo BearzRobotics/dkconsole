@@ -66,6 +66,17 @@ pub fn setScrollLockLed(fd: c_int, on: bool) void {
     _ = sys.ioctl(fd, KDSKBLED, @as(c_ulong, wanted));
 }
 
+/// Tell the console on `fd` which lock keys are on. Its lamps follow; with the keyboard switched
+/// off the kernel does not work this out for itself.
+pub fn setLockLeds(fd: c_int, caps: bool, num: bool) void {
+    var flags: u8 = 0;
+    if (sys.ioctl(fd, KDGKBLED, &flags) != 0) return;
+    var wanted = flags & ~@as(u8, LED_CAP | LED_NUM);
+    if (caps) wanted |= LED_CAP;
+    if (num) wanted |= LED_NUM;
+    if (wanted != flags) _ = sys.ioctl(fd, KDSKBLED, @as(c_ulong, wanted));
+}
+
 /// A key the kernel's console acts on itself.
 pub const ConsoleKey = union(enum) { vt: u32, previous_vt, next_vt, hold, boot };
 
@@ -185,7 +196,7 @@ pub const Decoder = struct {
 
     /// The keymap table in force: the modifiers of `mask` that are held, with the locks, as the
     /// kernel combines them.
-    fn state(self: *const Decoder, mask: u8) u8 {
+    pub fn state(self: *const Decoder, mask: u8) u8 {
         var held: u8 = 0;
         inline for (0..8) |bit| {
             if (self.held[bit] > 0) held |= @as(u8, 1) << bit;

@@ -15,6 +15,7 @@ const termcore = @import("termcore");
 const config = @import("config.zig");
 const userscheme = @import("userscheme.zig");
 const commands = @import("commands.zig");
+const binds = @import("binds.zig");
 const configtool = @import("configtool.zig");
 const help = @import("settings_help.zig");
 const ini = @import("tomlcfg.zig");
@@ -36,9 +37,25 @@ pub const Input = union(enum) {
     delete,
     tab,
     char: u8,
+    /// The console will say which key is pressed next, and then which it was.
+    capture_ready,
+    captured: Captured,
     /// A key the menu has no use for.
     other,
 };
+
+/// A key's name as the console gives it; empty for one that cannot be bound.
+pub const Captured = struct {
+    buf: [48]u8 = undefined,
+    len: usize = 0,
+
+    pub fn text(self: *const Captured) []const u8 {
+        return self.buf[0..self.len];
+    }
+};
+
+const capture_on = "\x1b_dkconsole;capture\x1b\\";
+const capture_off = "\x1b_dkconsole;capture;off\x1b\\";
 
 /// The first key in `bytes` and how many bytes it took; null when `bytes` is empty or ends part way
 /// through a key.
@@ -46,6 +63,22 @@ pub fn parseInput(bytes: []const u8) ?struct { input: Input, len: usize } {
     if (bytes.len == 0) return null;
     const c = bytes[0];
     if (c == 0x1b) {
+        // The console's answers about a key being read.
+        if (bytes.len >= 3 and bytes[1] == '_' and bytes[2] == 'd') {
+            const end = std.mem.indexOf(u8, bytes, "\x1b\\") orelse return null;
+            const said = bytes[2..end];
+            var input: Input = .other;
+            if (std.mem.eql(u8, said, "dkconsole;capture;ready")) {
+                input = .capture_ready;
+            } else if (std.mem.startsWith(u8, said, "dkconsole;key;")) {
+                var key: Captured = .{};
+                const name = said["dkconsole;key;".len..];
+                key.len = @min(name.len, key.buf.len);
+                @memcpy(key.buf[0..key.len], name[0..key.len]);
+                input = .{ .captured = key };
+            }
+            return .{ .input = input, .len = end + 2 };
+        }
         // Escape alone, or before something that does not start a key sequence.
         if (bytes.len == 1 or (bytes[1] != '[' and bytes[1] != 'O')) return .{ .input = .esc, .len = 1 };
         // ESC [ parameters final, or ESC O final: taken whole, whatever it is.
@@ -100,6 +133,17 @@ pub const App = struct {
     /// The key of the command being edited, to take away if it moves to another.
     command_key: [64]u8 = undefined,
     command_key_len: usize = 0,
+    /// The command being made or changed. The text field in hand is in `buf`.
+    form: ?Form = null,
+    /// Something to tell the terminal after the next drawing.
+    tell: []const u8 = "",
+    /// The highlighted row while choosing which tty to edit: 0 is every tty.
+    tty_row: ?u32 = null,
+    /// util-terminal is installed, to show a picture before it is chosen.
+    viewer: bool = false,
+    /// The picture to show now.
+    preview_buf: [std.fs.max_path_bytes]u8 = undefined,
+    preview_len: usize = 0,
     buf: [4096]u8 = undefined,
     len: usize = 0,
     /// Where the cursor is in `buf` while editing.
@@ -142,6 +186,7 @@ pub const App = struct {
         }
         app.group = app.firstGroup();
         app.reload();
+        app.viewer = onPath("util-terminal");
         return app;
     }
 
@@ -317,7 +362,7 @@ pub const App = struct {
     }
 
     fn commandsRefused(self: *App) bool {
-        if (!self.user or !config.isLocked(&self.etc, commands.group)) return false;
+        if (!self.user or !config.isLockedFor(&self.etc, self.vt, commands.group)) return false;
         self.say(true, "the administrator has locked commands", .{});
         return true;
     }
@@ -326,14 +371,6 @@ pub const App = struct {
     fn commandLine(self: *const App, out: []u8) []const u8 {
         const row = self.commandRow(self.row) orelse return "";
         return std.fmt.bufPrint(out, "{s}: {s}", .{ row.key, row.value }) catch "";
-    }
-
-    fn editLine(self: *App, line: []const u8, cursor: usize) void {
-        self.len = @min(line.len, self.buf.len);
-        @memcpy(self.buf[0..self.len], line[0..self.len]);
-        self.at = @min(cursor, self.len);
-        self.editing = true;
-        self.message_len = 0;
     }
 
     /// Remembers which of the file's own commands is being replaced.
@@ -345,13 +382,258 @@ pub const App = struct {
         self.command_key_len = row.key.len;
     }
 
-    fn editCommand(self: *App) void {
+    const Field = enum { key, place, command };
+
+    const Form = struct {
+        field: Field = .key,
+        key: [64]u8 = undefined,
+        key_len: usize = 0,
+        command: [400]u8 = undefined,
+        command_len: usize = 0,
+        /// `.type` is the current shell, `.run` the background, `.app` the whole screen; nothing
+        /// until the user says.
+        place: ?commands.Kind = null,
+        /// The key has been typed in since the field was entered: Enter then moves on.
+        typed: bool = false,
+        capture: enum { off, asked, waiting } = .off,
+        /// A clash has been pointed out: Enter again saves all the same.
+        warned: bool = false,
+    };
+
+    /// A form for the selected command, or a new one. `command` replaces what it runs.
+    fn openForm(self: *App, command: ?[]const u8) void {
         if (self.commandsRefused()) return;
         self.noteCommandKey();
-        var line: [600]u8 = undefined;
-        const text = self.commandLine(&line);
-        // A new one: the cursor is where the key goes.
-        if (text.len == 0) self.editLine(": run ", 0) else self.editLine(text, text.len);
+        var f: Form = .{};
+        if (self.commandRow(self.row)) |row| {
+            f.key_len = @min(row.key.len, f.key.len);
+            @memcpy(f.key[0..f.key_len], row.key[0..f.key_len]);
+            const parsed = commands.parseEntry(row.key, row.value) catch null;
+            if (parsed) |c| {
+                f.place = c.kind;
+                f.command_len = @min(c.text.len, f.command.len);
+                @memcpy(f.command[0..f.command_len], c.text[0..f.command_len]);
+                f.field = .command;
+            }
+        }
+        if (command) |text| {
+            f.command_len = @min(text.len, f.command.len);
+            @memcpy(f.command[0..f.command_len], text[0..f.command_len]);
+            f.field = if (f.key_len == 0) .key else if (f.place == null) .place else .command;
+        }
+        self.form = f;
+        self.message_len = 0;
+        self.load();
+    }
+
+    /// The field in hand goes into `buf` to be edited, and back out when it is left.
+    fn load(self: *App) void {
+        const f = &self.form.?;
+        const text = switch (f.field) {
+            .key => f.key[0..f.key_len],
+            .command => f.command[0..f.command_len],
+            .place => "",
+        };
+        @memcpy(self.buf[0..text.len], text);
+        self.len = text.len;
+        self.at = text.len;
+        f.typed = false;
+    }
+
+    fn store(self: *App) void {
+        const f = &self.form.?;
+        switch (f.field) {
+            .key => {
+                f.key_len = @min(self.len, f.key.len);
+                @memcpy(f.key[0..f.key_len], self.buf[0..f.key_len]);
+            },
+            .command => {
+                f.command_len = @min(self.len, f.command.len);
+                @memcpy(f.command[0..f.command_len], self.buf[0..f.command_len]);
+            },
+            .place => {},
+        }
+    }
+
+    fn goTo(self: *App, field: Field) void {
+        self.store();
+        self.form.?.field = field;
+        self.load();
+    }
+
+    fn closeForm(self: *App) void {
+        if (self.form.?.capture != .off) self.tell = capture_off;
+        self.form = null;
+    }
+
+    fn startCapture(self: *App) void {
+        self.form.?.capture = .asked;
+        self.tell = capture_on;
+        self.message_len = 0;
+    }
+
+    /// What was pressed goes into the key field.
+    fn captured(self: *App, name: []const u8) void {
+        const f = &self.form.?;
+        f.capture = .off;
+        if (std.mem.eql(u8, name, "escape")) return self.say(false, "no key taken", .{});
+        _ = binds.parse(name) catch |e| return switch (e) {
+            error.NeedsModifier => self.say(true, "{s}: hold ctrl, alt or super with it (Enter: try again)", .{name}),
+            else => self.say(true, "that key cannot be used (Enter: try again)", .{}),
+        };
+        @memcpy(self.buf[0..name.len], name);
+        self.len = name.len;
+        self.at = name.len;
+        f.warned = false;
+        self.goTo(.place);
+        var why: [200]u8 = undefined;
+        if (self.clash(&why, name)) |c| self.say(true, "{s}", .{c.text}) else self.say(false, "{s} is free", .{name});
+    }
+
+    const Clash = struct {
+        text: []const u8,
+        /// Saving it would be no use.
+        refused: bool = false,
+    };
+
+    /// Who else has the key.
+    fn clash(self: *const App, out: []u8, name: []const u8) ?Clash {
+        const combo = binds.parse(name) catch return null;
+        const print = std.fmt.bufPrint;
+        switch (binds.kernel(combo)) {
+            .taken => return .{ .refused = true, .text = print(out, "{s} belongs to the kernel: a command there would never run", .{name}) catch return null },
+            .usually => return .{ .text = print(out, "{s} switches tty on most keyboards: the command may never run", .{name}) catch return null },
+            .free => {},
+        }
+        const own: *const ini.Document = if (self.mine) |*m| m else &self.etc;
+        const old: ?[]const u8 = if (self.command_key_len > 0) self.command_key[0..self.command_key_len] else null;
+        for (own.keyNames(commands.group)) |other| {
+            if (commands.sameKey(other, name) and !(old != null and commands.sameKey(other, old.?)))
+                return .{ .refused = true, .text = print(out, "{s} already has a command; edit that one", .{name}) catch return null };
+        }
+        if (config.actionOn(self.layers(), self.vt, combo, null)) |action|
+            return .{ .text = print(out, "{s} is also {s}: your command would take it", .{ name, binds.action_titles[@backingInt(action)] }) catch return null };
+        if (self.mine != null) for (self.etc.keyNames(commands.group)) |other| {
+            if (commands.sameKey(other, name))
+                return .{ .text = print(out, "{s} has a system command, which yours would replace", .{name}) catch return null };
+        };
+        return null;
+    }
+
+    fn handleForm(self: *App, input: Input) void {
+        const f = &self.form.?;
+        switch (f.capture) {
+            .off => {},
+            .asked => {
+                if (input == .capture_ready) {
+                    f.capture = .waiting;
+                    return;
+                }
+                // An ordinary key instead of the answer: nobody here reads keys for us.
+                f.capture = .off;
+                self.say(true, "this terminal cannot report keys: type the name, such as ctrl+alt+b", .{});
+                if (input == .enter) return;
+            },
+            .waiting => {
+                if (input == .captured) return self.captured(input.captured.text());
+                // The console stopped waiting (it does after a while).
+                f.capture = .off;
+                self.tell = capture_off;
+                self.message_len = 0;
+            },
+        }
+        switch (input) {
+            .capture_ready, .captured, .other => {},
+            .esc => {
+                self.closeForm();
+                self.say(false, "not changed", .{});
+            },
+            .up => self.goTo(switch (f.field) {
+                .key, .place => .key,
+                .command => .place,
+            }),
+            .down, .tab => self.goTo(switch (f.field) {
+                .key => .place,
+                .place, .command => .command,
+            }),
+            .enter => switch (f.field) {
+                .key => if (f.typed) self.leaveKey() else self.startCapture(),
+                .place => if (f.place == null) self.say(true, "choose where it runs with Left or Right", .{}) else self.goTo(.command),
+                .command => self.saveForm(),
+            },
+            else => switch (f.field) {
+                .place => {
+                    const choice: commands.Kind = switch (input) {
+                        .left => if (f.place == .app) .run else .type,
+                        .right => if (f.place == .run or f.place == .app) .app else .run,
+                        .char => |c| if (c != ' ') return else switch (f.place orelse .app) {
+                            .type => .run,
+                            .run => .app,
+                            .app => .type,
+                        },
+                        else => return,
+                    };
+                    f.place = choice;
+                    f.warned = false;
+                    self.message_len = 0;
+                },
+                .key, .command => {
+                    if (!self.editText(input)) return;
+                    f.typed = true;
+                    f.warned = false;
+                },
+            },
+        }
+    }
+
+    fn leaveKey(self: *App) void {
+        self.goTo(.place);
+        const f = &self.form.?;
+        var why: [200]u8 = undefined;
+        if (self.clash(&why, std.mem.trim(u8, f.key[0..f.key_len], " \t"))) |c| self.say(true, "{s}", .{c.text}) else self.message_len = 0;
+    }
+
+    fn saveForm(self: *App) void {
+        self.store();
+        const f = &self.form.?;
+        const key = std.mem.trim(u8, f.key[0..f.key_len], " \t");
+        const text = std.mem.trim(u8, f.command[0..f.command_len], " \t");
+        if (key.len == 0) {
+            self.goTo(.key);
+            return self.say(true, "it needs a key", .{});
+        }
+        _ = binds.parse(key) catch {
+            self.goTo(.key);
+            return self.say(true, "{s}", .{commands.explainRefusal(error.Key)});
+        };
+        const place = f.place orelse {
+            self.goTo(.place);
+            return self.say(true, "say where it runs: current shell, background or full screen (Left or Right)", .{});
+        };
+        if (text.len == 0) return self.say(true, "type the command to run", .{});
+        var value_buf: [420]u8 = undefined;
+        const value = std.fmt.bufPrint(&value_buf, "{s} {s}", .{ placeWord(place), text }) catch return;
+        _ = commands.parseEntry(key, value) catch |e| return self.say(true, "{s}", .{commands.explainRefusal(e)});
+        var why: [200]u8 = undefined;
+        if (self.clash(&why, key)) |c| {
+            if (c.refused) return self.say(true, "{s}", .{c.text});
+            if (!f.warned) {
+                f.warned = true;
+                return self.say(true, "{s}. Enter again to save", .{c.text});
+            }
+        }
+        var key_buf: [64]u8 = undefined;
+        @memcpy(key_buf[0..key.len], key);
+        const old: ?[]const u8 = if (self.command_key_len > 0) self.command_key[0..self.command_key_len] else null;
+        if (self.writeCommand(old, .{ .key = key_buf[0..key.len], .value = value })) self.form = null;
+    }
+
+    fn placeWord(kind: commands.Kind) []const u8 {
+        return switch (kind) {
+            .type => "shell",
+            .run => "background",
+            .app => "app",
+        };
     }
 
     fn writeCommand(self: *App, old: ?[]const u8, new: ?commands.Line) bool {
@@ -367,33 +649,6 @@ pub const App = struct {
         self.row = @min(self.row, self.commandCount() - 1);
         self.say(false, "Saved   (consoles read it again by themselves)", .{});
         return true;
-    }
-
-    /// Takes the line typed. What cannot be saved stays to be corrected.
-    fn saveCommand(self: *App) void {
-        var kept: [4096]u8 = undefined;
-        @memcpy(kept[0..self.len], self.buf[0..self.len]);
-        const text = std.mem.trim(u8, kept[0..self.len], " \t");
-        const old: ?[]const u8 = if (self.command_key_len > 0) self.command_key[0..self.command_key_len] else null;
-        self.editing = false;
-        // Emptied: the command goes.
-        if (text.len == 0 or std.mem.eql(u8, text, ": run")) {
-            if (old) |key| _ = self.writeCommand(key, null);
-            return;
-        }
-        const line = commands.split(text) catch |e| return self.keepEditing(commands.explainRefusal(e));
-        _ = commands.parseEntry(line.key, line.value) catch |e| return self.keepEditing(commands.explainRefusal(e));
-        const own: *const ini.Document = if (self.mine) |*m| m else &self.etc;
-        for (own.keyNames(commands.group)) |other| {
-            if (commands.sameKey(other, line.key) and !(old != null and commands.sameKey(other, old.?)))
-                return self.keepEditing("that key already has a command");
-        }
-        if (!self.writeCommand(old, line)) self.editing = true;
-    }
-
-    fn keepEditing(self: *App, why: []const u8) void {
-        self.editing = true;
-        self.say(true, "{s}", .{why});
     }
 
     /// Takes the selected command away; one of the system's is turned off in the user's file.
@@ -428,17 +683,128 @@ pub const App = struct {
         self.picker_open = true;
     }
 
-    /// The program browsed to goes into the command; a new one still needs its key.
+    /// The program browsed to goes into the form, with the arguments there were.
     fn commandChosen(self: *App, chosen: []const u8) void {
         var line: [600]u8 = undefined;
         var out: [std.fs.max_path_bytes + 700]u8 = undefined;
         const value = commandValue(&out, self.commandLine(&line), chosen) orelse return self.say(true, "a name with a quote in it cannot be used here", .{});
-        self.editLine(value, 0);
-        if (value[0] == ':') return self.say(false, "type the key in front, such as ctrl+alt+b, then Enter", .{});
-        self.saveCommand();
+        // After "KEY: word " comes what it runs.
+        const rest = std.mem.trimStart(u8, value[std.mem.indexOfScalar(u8, value, ':').? + 1 ..], " ");
+        const text = rest[if (std.mem.indexOfScalar(u8, rest, ' ')) |i| i + 1 else 0..];
+        self.openForm(text);
+    }
+
+    /// What may go in a shortcut, down the right of the screen.
+    const key_panel = [_][]const u8{
+        "KEYS FOR A SHORTCUT",
+        "Hold: ctrl alt shift super",
+        "joined with +, the key last",
+        "Work alone:",
+        " f1-f12 printscreen pause",
+        "Need any modifier:",
+        " insert delete home end",
+        " pageup pagedown",
+        " up down left right",
+        "Need ctrl, alt or super:",
+        " a-z 0-9 space enter tab",
+        " escape backspace",
+        "Such as:",
+        " ctrl+alt+b   super+enter",
+        " shift+f5     ctrl+shift+f9",
+        "The kernel's, not usable:",
+        " ctrl+alt+delete",
+        " ctrl+alt+f1-f12",
+        "Usually switch tty:",
+        " alt+f1-f12 alt+left/right",
+    };
+    const panel_w = 30;
+    /// The narrowest screen with room for the panel beside the list.
+    const panel_from = 84;
+
+    fn renderPanel(w: *std.Io.Writer, width: usize, height: usize) !void {
+        const column = width - panel_w + 1;
+        for (key_panel, 0..) |text, i| {
+            const row = 3 + i;
+            if (row + 5 > height) break;
+            const heading = text[0] != ' ';
+            try w.print("\x1b[{d};{d}H\x1b[0m\x1b[2m| \x1b[0m{s}{s}\x1b[0m", .{ row, column, if (heading) "\x1b[1m" else "", text });
+        }
+    }
+
+    /// The same, in three lines for a narrow screen.
+    const key_lines = [_][]const u8{
+        "Hold ctrl alt shift super, joined with +. Alone: f1-f12 printscreen pause",
+        "With a modifier: insert delete home end pageup pagedown up down left right",
+        "With ctrl/alt/super: a-z 0-9 space enter tab escape backspace",
+    };
+
+    fn renderForm(self: *const App, w: *std.Io.Writer, width: usize, height: usize) !void {
+        const f = &self.form.?;
+        const beside = width >= panel_from;
+        const left = if (beside) width - panel_w - 1 else width;
+        try w.print("  \x1b[1m{s}\x1b[0m\r\n\r\n", .{if (self.command_key_len > 0) "Change a command" else "New command"});
+        for ([_]Field{ .key, .place, .command }) |field| {
+            const here = f.field == field;
+            try w.writeAll(if (here) "> " else "  ");
+            try padded(w, switch (field) {
+                .key => "Key",
+                .place => "Runs in",
+                .command => "Command",
+            }, 10);
+            if (field == .place) {
+                for ([_]commands.Kind{ .type, .run, .app }) |kind| {
+                    if (here) try w.writeAll("\x1b[7m");
+                    try w.print("({s}) {s}", .{ if (f.place == kind) "*" else " ", switch (kind) {
+                        .type => "current shell",
+                        .run => "background",
+                        .app => "full screen",
+                    } });
+                    try w.writeAll("\x1b[0m ");
+                }
+            } else if (field == .key and f.capture != .off) {
+                try w.writeAll("\x1b[7m Press the keys now ... \x1b[0m  (Esc: stop)");
+            } else if (here) {
+                try w.writeAll("\x1b[7m");
+                try self.renderEdit(w, left -| 15);
+                try w.writeAll("\x1b[0m");
+            } else {
+                const text = if (field == .key) f.key[0..f.key_len] else f.command[0..f.command_len];
+                try oneLine(w, if (text.len == 0) "(empty)" else text, left -| 13);
+            }
+            try w.writeAll("\r\n");
+        }
+        if (beside) {
+            try renderPanel(w, width, height);
+        } else if (height >= 18) {
+            try w.writeAll("\r\n\x1b[2m");
+            for (key_lines) |text| {
+                try w.writeAll("  ");
+                try oneLine(w, text, width - 3);
+                try w.writeAll("\r\n");
+            }
+            try w.writeAll("\x1b[0m");
+        }
+        try w.print("\x1b[{d};1H\x1b[2m", .{height - 4});
+        try wrapped(w, switch (f.field) {
+            .key => "Press Enter, then the keys themselves. Or type their names, such as ctrl+alt+b.",
+            .place => "Current shell: typed into your shell and run there, as if by you. Background: a separate process whose output is not shown; a box appears if it fails. Full screen: a graphical program on a tty of its own, with dkde-run or cage.",
+            .command => "What to run, such as ~/bin/backup.sh. Enter saves.",
+        }, width - 2);
+        try w.writeAll("\x1b[0m");
+        try self.renderMessage(w, width, height);
+        const keys: []const u8 = switch (f.field) {
+            .key => " Enter: press the keys (or accept what you typed)   Up/Down: field   Esc: cancel",
+            .place => " Left/Right: choose   Enter: next   Up/Down: field   Esc: cancel",
+            .command => " Enter: save   Left/Right/Home/End: move   Up/Down: field   Esc: cancel",
+        };
+        try w.print("\x1b[{d};1H\x1b[7m", .{height});
+        try padded(w, keys, width);
+        try w.writeAll("\x1b[0m");
     }
 
     fn renderCommands(self: *const App, w: *std.Io.Writer, width: usize, height: usize) !void {
+        if (self.form != null) return self.renderForm(w, width, height);
+        const left = if (width >= panel_from) width - panel_w - 1 else width;
         const list_h = height - 8;
         const count = self.commandCount();
         const top = if (self.row < list_h) 0 else self.row - list_h + 1;
@@ -451,26 +817,28 @@ pub const App = struct {
             if (system) try w.writeAll("\x1b[2m");
             if (sel) try w.writeAll("\x1b[7m");
             try w.writeAll(if (sel) "> " else "  ");
-            if (sel and self.editing) {
-                try self.renderEdit(w, width -| 5);
-            } else if (row) |r| {
+            if (row) |r| {
                 try oneLine(w, r.key, name_w - 1);
                 for (@min(r.key.len, name_w - 1)..name_w) |_| try w.writeByte(' ');
                 const note: []const u8 = if (system) "  (system)" else "";
-                try oneLine(w, if (std.mem.eql(u8, r.value, "none")) "(turned off)" else r.value, width -| (name_w + 3 + note.len));
+                var shown_buf: [420]u8 = undefined;
+                const parsed = commands.parseEntry(r.key, r.value) catch null;
+                // The older words are shown as what they mean.
+                const value = if (parsed) |c|
+                    std.fmt.bufPrint(&shown_buf, "{s: <12}{s}", .{ placeWord(c.kind), c.text }) catch r.value
+                else if (std.mem.eql(u8, r.value, "none")) "(turned off)" else r.value;
+                try oneLine(w, value, left -| (name_w + 3 + note.len));
                 try w.writeAll(note);
             } else try w.writeAll("+ add a command");
             if (sel or system) try w.writeAll("\x1b[0m");
             try w.writeAll("\x1b[K\r\n");
         }
+        if (width >= panel_from) try renderPanel(w, width, height);
         try w.print("\x1b[{d};1H\x1b[2m", .{height - 4});
-        try wrapped(w, "A key that runs a command or types one: KEY: run COMMAND, or KEY: type TEXT. Such as ctrl+alt+b: run ~/bin/backup.sh", width - 2);
+        try wrapped(w, "A key of your own, for a command typed into your current shell or run in the background.", width - 2);
         try w.writeAll("\x1b[0m");
         try self.renderMessage(w, width, height);
-        const keys: [2][]const u8 = if (self.editing) .{
-            " type KEY: run COMMAND   Left/Right/Home/End: move   Enter: save   Esc: cancel",
-            " Enter: save   Esc: cancel   arrows, Home, End: move",
-        } else if (self.user) .{
+        const keys: [2][]const u8 = if (self.user) .{
             " Up/Down: move   Left/Right: group   Enter: edit   f: browse   d: delete   S: system settings (sudo)   q: quit",
             " Arrows: move  Enter: edit  f: browse  d: delete  S: system (sudo)  q: quit",
         } else .{
@@ -723,8 +1091,23 @@ pub const App = struct {
         return null;
     }
 
+    fn previews(self: *const App) bool {
+        return self.viewer and self.picker_kind == .picture;
+    }
+
+    /// Asks for the highlighted picture to be shown.
+    fn preview(self: *App) void {
+        if (!self.previews()) return;
+        const chosen = self.pickAt(self.pick_row) orelse return;
+        if (chosen.len == 0 or std.mem.endsWith(u8, chosen, "/")) return;
+        const sep: []const u8 = if (std.mem.eql(u8, self.browseDir(), "/")) "" else "/";
+        const p = std.fmt.bufPrint(&self.preview_buf, "{s}{s}{s}", .{ self.browseDir(), sep, chosen }) catch return;
+        self.preview_len = p.len;
+    }
+
     fn handlePicker(self: *App, input: Input) void {
         switch (input) {
+            .tab => self.preview(),
             .esc => self.picker_open = false,
             .up => self.pick_row -|= 1,
             .down => self.pick_row = @min(self.pick_row + 1, self.pickCount() -| 1),
@@ -874,7 +1257,7 @@ pub const App = struct {
         self.say(false, "Saving {s} ...", .{key.name});
         if (self.redraw) |f| f(self);
         var problem: configtool.Problem = .{};
-        if (self.user and config.isLocked(&self.etc, key.name)) {
+        if (self.user and config.isLockedFor(&self.etc, self.vt, key.name)) {
             self.say(true, "{s}: the administrator has locked this setting", .{key.name});
             return;
         }
@@ -882,6 +1265,8 @@ pub const App = struct {
             self.reload();
             self.saved = true;
             if (value) |v| self.say(false, "Saved: {s} = {s}   (consoles read it again by themselves)", .{ key.name, if (v.len == 0) "(empty)" else v }) else self.say(false, "Saved: {s} is back to its default", .{key.name});
+            var why: [240]u8 = undefined;
+            if (configtool.bindClash(&why, self.layers(), self.vt, key.name)) |text| self.say(true, "Saved, but {s}", .{text});
         } else self.say(true, "{s}: {s}", .{ key.name, problem.text() });
     }
 
@@ -894,7 +1279,7 @@ pub const App = struct {
     }
 
     fn locked(self: *const App) bool {
-        return self.user and config.isLocked(&self.etc, self.selected().name);
+        return self.user and config.isLockedFor(&self.etc, self.vt, self.selected().name);
     }
 
     /// Says why the selected setting cannot be changed from here, if it cannot.
@@ -952,8 +1337,6 @@ pub const App = struct {
         self.message_len = 0;
     }
 
-    /// Enter on a setting: a switch flips, a choice moves to the next one, and
-    /// anything else is typed.
     /// The next colour scheme: the built-in ones, then the scheme files there are (the system's, and
     /// the caller's own).
     fn cycleSchemes(self: *App, now: []const u8) void {
@@ -976,6 +1359,8 @@ pub const App = struct {
         return if (i < config.color_schemes.len) config.color_schemes[i] else files[i - config.color_schemes.len];
     }
 
+    /// Enter on a setting: a switch flips, a choice moves to the next one, and
+    /// anything else is typed.
     fn activate(self: *App) void {
         const key = self.selected();
         if (self.refused()) return;
@@ -998,6 +1383,30 @@ pub const App = struct {
         } else self.startEditing();
     }
 
+    /// A key in the text field in `buf`; false if it was not one for editing.
+    fn editText(self: *App, input: Input) bool {
+        switch (input) {
+            .left => self.at = self.before(self.at),
+            .right => self.at = self.after(self.at),
+            .page_up => self.at = 0, // Home
+            .page_down => self.at = self.len, // End
+            .backspace => {
+                const from = self.before(self.at);
+                self.cut(from, self.at);
+                self.at = from;
+            },
+            .delete => self.cut(self.at, self.after(self.at)),
+            .char => |c| if ((c >= 32 and c != 127) and self.len < self.buf.len) {
+                std.mem.copyBackwards(u8, self.buf[self.at + 1 .. self.len + 1], self.buf[self.at..self.len]);
+                self.buf[self.at] = c;
+                self.len += 1;
+                self.at += 1;
+            },
+            else => return false,
+        }
+        return true;
+    }
+
     pub fn handle(self: *App, input: Input) void {
         if (input == .other) return;
         if (self.audit_open) {
@@ -1013,10 +1422,11 @@ pub const App = struct {
             return;
         }
         if (self.picker_open) return self.handlePicker(input);
+        if (self.tty_row != null) return self.handleTtys(input);
+        if (self.form != null) return self.handleForm(input);
         if (self.editing) {
             switch (input) {
                 .enter => {
-                    if (self.inCommands()) return self.saveCommand();
                     self.editing = false;
                     self.apply(self.buf[0..self.len]);
                 },
@@ -1024,32 +1434,16 @@ pub const App = struct {
                     self.editing = false;
                     self.say(false, "not changed", .{});
                 },
-                .left => self.at = self.before(self.at),
-                .right => self.at = self.after(self.at),
-                .page_up => self.at = 0, // Home
-                .page_down => self.at = self.len, // End
-                .backspace => {
-                    const from = self.before(self.at);
-                    self.cut(from, self.at);
-                    self.at = from;
-                },
-                .delete => self.cut(self.at, self.after(self.at)),
-                .char => |c| if ((c >= 32 and c != 127) and self.len < self.buf.len) {
-                    std.mem.copyBackwards(u8, self.buf[self.at + 1 .. self.len + 1], self.buf[self.at..self.len]);
-                    self.buf[self.at] = c;
-                    self.len += 1;
-                    self.at += 1;
-                },
-                else => {},
+                else => _ = self.editText(input),
             }
             return;
         }
         // The Commands list is not made of settings: its own keys first.
         if (self.inCommands()) switch (input) {
-            .enter => return self.editCommand(),
+            .enter => return self.openForm(null),
             .delete => return self.deleteCommand(),
             .char => |c| switch (c) {
-                ' ', 'e' => return self.editCommand(),
+                ' ', 'e' => return self.openForm(null),
                 'r', 'd' => return self.deleteCommand(),
                 'f' => return self.browseCommand(),
                 else => {},
@@ -1065,7 +1459,7 @@ pub const App = struct {
             .right, .tab => self.moveGroup(true),
             .enter => self.activate(),
             .esc => self.requestQuit(),
-            .backspace, .delete, .other => {},
+            .backspace, .delete, .other, .capture_ready, .captured => {},
             .char => |c| switch (c) {
                 'q', 'Q' => self.requestQuit(),
                 'k' => self.handle(.up),
@@ -1076,6 +1470,7 @@ pub const App = struct {
                 'e' => if (self.selected().kind != .boolean and (self.selected().choices.len == 0 or self.selected().open_choices)) self.startEditing() else self.activate(),
                 'r', 'd' => self.apply(null),
                 'f' => self.openBrowser(),
+                't', 'T' => self.tty_row = self.vt,
                 's', 'S' => if (self.user) {
                     self.elevate = true;
                     self.quit = true;
@@ -1083,6 +1478,95 @@ pub const App = struct {
                 else => {},
             },
         }
+    }
+
+    /// The ttys offered. `--vt` reaches the rest.
+    const ttys = 12;
+
+    fn handleTtys(self: *App, input: Input) void {
+        const row = self.tty_row.?;
+        switch (input) {
+            .up => self.tty_row = row -| 1,
+            .down => self.tty_row = @min(row + 1, ttys),
+            .page_up => self.tty_row = 0,
+            .page_down => self.tty_row = ttys,
+            .esc => self.tty_row = null,
+            .enter => self.chooseTty(row),
+            .char => |c| switch (c) {
+                'k' => self.tty_row = row -| 1,
+                'j' => self.tty_row = @min(row + 1, ttys),
+                ' ' => self.chooseTty(row),
+                'q', 't' => self.tty_row = null,
+                else => {},
+            },
+            else => {},
+        }
+    }
+
+    fn chooseTty(self: *App, vt: u32) void {
+        self.tty_row = null;
+        self.vt = vt;
+        self.row = 0;
+        self.message_len = 0;
+        // Commands are for every tty: their page is not there for one.
+        if (self.groupSize(self.group) == 0) self.moveGroup(true);
+    }
+
+    /// The file this menu writes.
+    fn ownDoc(self: *const App) *const ini.Document {
+        return if (self.mine) |*m| m else &self.etc;
+    }
+
+    /// The value this file gives one tty alone.
+    fn ownForTty(self: *const App, vt: u32, name: []const u8) ?[]const u8 {
+        var buf: [24]u8 = undefined;
+        const g = std.fmt.bufPrint(&buf, "vt:{d}", .{vt}) catch return null;
+        return self.ownDoc().get(g, name);
+    }
+
+    /// "tty2, tty5": the ttys that have their own value of a setting.
+    fn ttysWithOwn(self: *const App, out: []u8, name: []const u8) []const u8 {
+        var w: std.Io.Writer = .fixed(out);
+        for (1..64) |vt| if (self.ownForTty(@intCast(vt), name) != null) {
+            w.print("{s}tty{d}", .{ if (w.end == 0) "" else ", ", vt }) catch break;
+        };
+        return w.buffered();
+    }
+
+    fn renderTtys(self: *const App, w: *std.Io.Writer, width: usize, height: usize) !void {
+        try w.writeAll("\x1b[7m");
+        try padded(w, " Which tty do the settings apply to?", width);
+        try w.writeAll("\x1b[0m\r\n\r\n");
+        // The tty the menu is running on, where the system says.
+        const here = std.fmt.parseInt(u32, sys.env("XDG_VTNR") orelse "", 10) catch 0;
+        const row = self.tty_row.?;
+        const list_h = height - 4;
+        const top: u32 = @intCast(if (row < list_h) 0 else row - list_h + 1);
+        var vt = top;
+        while (vt <= ttys and vt - top < list_h) : (vt += 1) {
+            var line: [512]u8 = undefined;
+            var l: std.Io.Writer = .fixed(&line);
+            if (vt == 0) {
+                l.writeAll("every tty") catch {};
+            } else {
+                l.print("tty{d}", .{vt}) catch {};
+                if (vt == here) l.writeAll(" (this one)") catch {};
+                var buf: [24]u8 = undefined;
+                const g = std.fmt.bufPrint(&buf, "vt:{d}", .{vt}) catch "";
+                for (self.ownDoc().keyNames(g), 0..) |name, i| {
+                    l.print("{s}{s}", .{ if (i == 0) "   its own: " else ", ", name }) catch break;
+                }
+            }
+            const sel = vt == row;
+            if (sel) try w.writeAll("\x1b[7m");
+            try w.writeAll(if (sel) "> " else "  ");
+            try oneLine(w, l.buffered(), width -| 3);
+            if (sel) try w.writeAll("\x1b[0m");
+            try w.writeAll("\x1b[K\r\n");
+        }
+        try w.print("\x1b[{d};1H\x1b[7m", .{height});
+        try padded(w, " Up/Down: move   Enter: choose   Esc: back", width);
+        try w.writeAll("\x1b[0m");
     }
 
     fn moveGroup(self: *App, forward: bool) void {
@@ -1157,7 +1641,9 @@ pub const App = struct {
             try w.print("\x1b[{d};1H\x1b[2m {d} shown\x1b[0m", .{ height - 1, count });
         } else try w.print("\x1b[{d};1H\x1b[2m {d} of {d}\x1b[0m", .{ height - 1, count, self.fonts.len });
         try w.print("\x1b[{d};1H\x1b[7m", .{height});
-        try padded(w, if (self.browsing()) " type: search  Up/Down: move  Right: open  Left: back  Enter: use  Esc: cancel" else " type: search   Up/Down: move   Enter: use this   Esc: cancel", width);
+        try padded(w, if (self.previews())
+            " type: search  Up/Down: move  Tab: preview  Right: open  Left: back  Enter: use"
+        else if (self.browsing()) " type: search  Up/Down: move  Right: open  Left: back  Enter: use  Esc: cancel" else " type: search   Up/Down: move   Enter: use this   Esc: cancel", width);
         try w.writeAll("\x1b[0m");
     }
 
@@ -1177,17 +1663,18 @@ pub const App = struct {
         try w.writeAll("\x1b[H\x1b[2J");
         if (self.audit_open) return self.renderAudit(w, width, height);
         if (self.picker_open) return self.renderPicker(w, width, height);
+        if (self.tty_row != null) return self.renderTtys(w, width, height);
         // Title.
         try w.writeAll("\x1b[7m");
         var title: [512]u8 = undefined;
         const whose = if (self.user) "your" else "the system's";
         const t = if (self.vt == 0)
-            std.fmt.bufPrint(&title, " dkconsole: {s} settings   {s}", .{ whose, self.path() }) catch ""
+            std.fmt.bufPrint(&title, " dkconsole: {s} settings, every tty (t: one)   {s}", .{ whose, self.path() }) catch ""
         else
-            std.fmt.bufPrint(&title, " dkconsole: {s} settings for tty{d}   {s}", .{ whose, self.vt, self.path() }) catch "";
+            std.fmt.bufPrint(&title, " dkconsole: {s} settings for tty{d} (t: change)   {s}", .{ whose, self.vt, self.path() }) catch "";
         try padded(w, t, width);
         try w.writeAll("\x1b[0m\r\n");
-        if (self.saved) try w.writeAll("\x1b[s\x1b[1;" ++ "1H\x1b[7;32m \u{2713} saved \x1b[0m\x1b[u");
+        if (self.saved) try w.writeAll("\x1b[s\x1b[1;" ++ "1H\x1b[7;32m saved \x1b[0m\x1b[u");
         // Groups.
         var first: usize = 0;
         while (first < self.group and self.tabsWidth(first, self.group) > width -| 2) first += 1;
@@ -1230,12 +1717,17 @@ pub const App = struct {
                 try self.renderEdit(w, width -| (name_w + 5));
             } else {
                 const shown_value = if (v.text.len == 0) emptyMeans(info.name) else v.text;
-                const mine = if (self.user) v.source == .user else (v.source == .etc or v.source == .vt);
-                const is_locked = self.user and config.isLocked(&self.etc, info.name);
+                // Looking at one tty, the mark is for what is set for it alone.
+                const mine = if (self.vt != 0) self.ownForTty(self.vt, info.name) != null else if (self.user) v.source == .user else (v.source == .etc or v.source == .vt);
+                const is_locked = self.user and config.isLockedFor(&self.etc, self.vt, info.name);
                 const lock_note = "  (locked by the administrator)";
-                const taken = 2 + name_w + (if (mine) @as(usize, 3) else 0) + (if (is_locked) lock_note.len else 0);
+                var others_buf: [64]u8 = undefined;
+                const others = if (self.vt == 0) self.ttysWithOwn(&others_buf, info.name) else "";
+                const others_len = if (others.len > 0) others.len + "  (own: )".len else 0;
+                const taken = 2 + name_w + (if (mine) @as(usize, 3) else 0) + (if (is_locked) lock_note.len else 0) + others_len;
                 try oneLine(w, shown_value, width -| taken -| 1);
                 if (mine) try w.writeAll("  *");
+                if (others.len > 0) try w.print("  (own: {s})", .{others});
                 if (is_locked) try w.writeAll(lock_note);
             }
             if (sel or grey) try w.writeAll("\x1b[0m");
@@ -1323,44 +1815,170 @@ test "the Commands list adds, edits and deletes, as many as you like" {
     app.path_len = file.len;
     app.group = App.commands_group;
     try testing.expectEqual(@as(usize, 1), app.rowCount());
+    const typed = struct {
+        fn in(to: *App, text: []const u8) void {
+            for (text) |ch| to.handle(.{ .char = ch });
+        }
+    }.in;
     var buf: [16384]u8 = undefined;
-    for ("abcdefghijkl", 0..) |letter, i| {
+    for ("abcdefgijklm", 0..) |letter, i| {
         app.row = app.rowCount() - 1;
         app.handle(.enter);
-        for ("ctrl+alt+") |ch| app.handle(.{ .char = ch });
+        typed(&app, "ctrl+alt+");
         app.handle(.{ .char = letter });
-        app.handle(.page_down);
-        for ("htop") |ch| app.handle(.{ .char = ch });
         app.handle(.enter);
-        try testing.expect(!app.editing);
+        app.handle(.left);
+        app.handle(.enter);
+        typed(&app, "htop");
+        app.handle(.enter);
+        try testing.expect(app.form == null);
         try testing.expectEqual(i + 2, app.rowCount());
     }
+    try testing.expectEqualStrings("shell htop", app.mine.?.get("commands", "ctrl+alt+a").?);
     var w: std.Io.Writer = .fixed(&buf);
     try app.render(&w, 80, 30);
-    try testing.expect(std.mem.indexOf(u8, w.buffered(), "ctrl+alt+l") != null);
+    try testing.expect(std.mem.indexOf(u8, w.buffered(), "ctrl+alt+m") != null);
     try testing.expect(std.mem.indexOf(u8, w.buffered(), "+ add a command") != null);
-    // A key in use is refused and the line kept.
+    try testing.expect(std.mem.indexOf(u8, w.buffered(), "KEYS FOR A SHORTCUT") == null);
+    w = .fixed(&buf);
+    try app.render(&w, 120, 30);
+    try testing.expect(std.mem.indexOf(u8, w.buffered(), "KEYS FOR A SHORTCUT") != null);
+
+    // Where it runs is never chosen for you, and a key in use is refused.
     app.row = app.rowCount() - 1;
     app.handle(.enter);
-    for ("ctrl+alt+a") |ch| app.handle(.{ .char = ch });
-    app.handle(.page_down);
-    app.handle(.{ .char = 'x' });
+    typed(&app, "ctrl+alt+a");
+    app.handle(.down);
+    app.handle(.down);
+    typed(&app, "x");
     app.handle(.enter);
-    try testing.expect(app.editing and app.message_bad);
+    try testing.expect(app.form != null and app.message_bad);
+    try testing.expectEqual(App.Field.place, app.form.?.field);
+    app.handle(.right);
+    app.handle(.enter);
+    app.handle(.enter);
+    try testing.expect(app.form != null and app.message_bad);
     app.handle(.esc);
-    // Editing one moves it; deleting takes it away.
+
+    // The kernel's keys are refused; one of the console's is pointed out and then allowed.
+    app.row = app.rowCount() - 1;
+    app.handle(.enter);
+    typed(&app, "ctrl+alt+f2");
+    app.handle(.enter);
+    try testing.expect(app.message_bad);
+    app.handle(.right);
+    app.handle(.enter);
+    typed(&app, "x");
+    app.handle(.enter);
+    try testing.expect(app.form != null);
+    app.handle(.up);
+    app.handle(.up);
+    for (0.."ctrl+alt+f2".len) |_| app.handle(.backspace);
+    typed(&app, "ctrl+shift+c");
+    app.handle(.down);
+    app.handle(.down);
+    app.handle(.enter);
+    try testing.expect(app.form != null and std.mem.indexOf(u8, app.message[0..app.message_len], "also Copy") != null);
+    app.handle(.enter);
+    try testing.expect(app.form == null);
+    try testing.expectEqualStrings("background x", app.mine.?.get("commands", "ctrl+shift+c").?);
+
+    // Pressing the keys fills them in; Esc pressed then takes none.
+    app.row = app.rowCount() - 1;
+    app.handle(.enter);
+    app.handle(.enter);
+    try testing.expectEqualStrings(capture_on, app.tell);
+    app.handle(.capture_ready);
+    app.handle(parseInput("\x1b_dkconsole;key;escape\x1b\\").?.input);
+    try testing.expect(app.form != null and app.form.?.field == .key);
+    app.handle(.enter);
+    app.handle(.capture_ready);
+    app.handle(parseInput("\x1b_dkconsole;key;super+enter\x1b\\").?.input);
+    try testing.expectEqualStrings("super+enter", app.form.?.key[0..app.form.?.key_len]);
+    try testing.expectEqual(App.Field.place, app.form.?.field);
+    app.handle(.esc);
+    // A terminal that does not answer: what is typed goes in.
+    app.row = app.rowCount() - 1;
+    app.handle(.enter);
+    app.handle(.enter);
+    typed(&app, "f9");
+    try testing.expectEqualStrings("f9", app.buf[0..app.len]);
+    app.handle(.esc);
+
+    // An older line is shown in the new words and moved to another key; deleting takes it away.
     app.row = 0;
     app.handle(.enter);
-    app.handle(.page_up);
-    for (0.."ctrl+alt+a".len) |_| app.handle(.delete);
-    for ("f9") |ch| app.handle(.{ .char = ch });
+    app.handle(.up);
+    app.handle(.up);
+    for (0.."ctrl+alt+a".len) |_| app.handle(.backspace);
+    typed(&app, "f9");
+    app.handle(.down);
+    app.handle(.down);
     app.handle(.enter);
-    try testing.expectEqualStrings("run htop", app.mine.?.get("commands", "f9").?);
+    try testing.expectEqualStrings("shell htop", app.mine.?.get("commands", "f9").?);
     try testing.expect(app.mine.?.get("commands", "ctrl+alt+a") == null);
-    try testing.expectEqual(@as(usize, 13), app.rowCount());
+    try testing.expectEqual(@as(usize, 14), app.rowCount());
     app.row = 0;
     app.handle(.{ .char = 'd' });
-    try testing.expectEqual(@as(usize, 12), app.rowCount());
+    try testing.expectEqual(@as(usize, 13), app.rowCount());
+}
+
+test "Tab asks to see the highlighted picture, when there is something to show it with" {
+    const a = testing.allocator;
+    var app: App = .{ .allocator = a, .vt = 0, .etc = ini.Document.init(a), .defaults = ini.Document.init(a) };
+    defer app.deinit();
+    var nb: [64]u8 = undefined;
+    const dir = sys.testPath(&nb, "pictures");
+    sys.makeDir(dir);
+    var fb: [96]u8 = undefined;
+    const file = try std.fmt.bufPrintSentinel(&fb, "{s}/a.png", .{dir}, 0);
+    const fd = sys.open(file.ptr, sys.O_RDWR | 0o100);
+    try testing.expect(fd >= 0);
+    _ = sys.close(fd);
+    defer {
+        _ = std.c.unlink(file.ptr);
+        _ = std.c.rmdir(dir.ptr);
+    }
+    app.picker_kind = .picture;
+    app.showDirectory(dir);
+    app.picker_open = true;
+    for (0..app.pickCount()) |i| if (std.mem.eql(u8, app.pickAt(i).?, "a.png")) {
+        app.pick_row = i;
+    };
+    app.handle(.tab);
+    try testing.expectEqual(@as(usize, 0), app.preview_len);
+    app.viewer = true;
+    app.handle(.tab);
+    try testing.expectEqualStrings(file, app.preview_buf[0..app.preview_len]);
+    var buf: [8192]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try app.render(&w, 100, 24);
+    try testing.expect(std.mem.indexOf(u8, w.buffered(), "Tab: preview") != null);
+    try testing.expect(app.picker_open);
+}
+
+test "one tty is chosen from a list, and the others with their own value are named" {
+    const a = testing.allocator;
+    var app: App = .{ .allocator = a, .vt = 0, .etc = try ini.Document.parse(a, "[vt.2]\nbackground-image = \"/p/city.jpg\"\n"), .defaults = ini.Document.init(a) };
+    defer app.deinit();
+    app.group = for (help.groups, 0..) |g, i| {
+        if (std.mem.eql(u8, g, "Colors")) break i;
+    } else unreachable;
+    var buf: [16384]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try app.render(&w, 100, 30);
+    try testing.expect(std.mem.indexOf(u8, w.buffered(), "(own: tty2)") != null);
+    app.handle(.{ .char = 't' });
+    w.end = 0;
+    try app.render(&w, 100, 30);
+    try testing.expect(std.mem.indexOf(u8, w.buffered(), "its own: background-image") != null);
+    app.handle(.down);
+    app.handle(.down);
+    app.handle(.enter);
+    try testing.expectEqual(@as(u32, 2), app.vt);
+    w.end = 0;
+    try app.render(&w, 100, 30);
+    try testing.expect(std.mem.indexOf(u8, w.buffered(), "/p/city.jpg  *") != null);
 }
 
 fn emptyMeans(name: []const u8) []const u8 {
@@ -1457,7 +2075,7 @@ fn session(allocator: std.mem.Allocator, vt: u32, user: bool) ?u8 {
     var app = App.init(allocator, vt, user);
     defer app.deinit();
     app.redraw = &drawNow;
-    var inbuf: [64]u8 = undefined;
+    var inbuf: [256]u8 = undefined;
     // The start of a key whose end has not arrived yet.
     var held: usize = 0;
     while (!app.quit) {
@@ -1465,6 +2083,13 @@ fn session(allocator: std.mem.Allocator, vt: u32, user: bool) ?u8 {
         const sz = size();
         app.render(&w, sz.cols, sz.rows) catch {};
         sys.writeAllFd(1, w.buffered()) catch return 1;
+        sys.writeAllFd(1, app.tell) catch return 1;
+        app.tell = "";
+        if (app.preview_len > 0) {
+            showPicture(app.preview_buf[0..app.preview_len]);
+            app.preview_len = 0;
+            continue;
+        }
         const n = sys.read(0, inbuf[held..].ptr, inbuf.len - held);
         if (n <= 0) break;
         var rest: []const u8 = inbuf[0 .. held + @as(usize, @intCast(n))];
@@ -1479,6 +2104,42 @@ fn session(allocator: std.mem.Allocator, vt: u32, user: bool) ?u8 {
 }
 
 extern "c" fn execvp(file: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) c_int;
+
+fn onPath(name: []const u8) bool {
+    var dirs = std.mem.tokenizeScalar(u8, sys.env("PATH") orelse return false, ':');
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    while (dirs.next()) |dir| {
+        const p = std.fmt.bufPrintSentinel(&buf, "{s}/{s}", .{ dir, name }, 0) catch continue;
+        if (access(p.ptr, 1) == 0) return true; // X_OK
+    }
+    return false;
+}
+
+/// Shows a picture over the menu until a key is pressed. `util-terminal icat`, by that name: other
+/// software has an `icat` of its own.
+fn showPicture(path: []const u8) void {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const file = std.fmt.bufPrintSentinel(&buf, "{s}", .{path}, 0) catch return;
+    sys.print(1, "\x1b[H\x1b[2J", .{});
+    const argv = [_:null]?[*:0]const u8{ "util-terminal", "icat", file.ptr };
+    const child = std.c.fork();
+    if (child == 0) {
+        _ = execvp("util-terminal", &argv);
+        std.c._exit(127);
+    }
+    var status: c_int = 1;
+    if (child > 0) {
+        while (std.c.waitpid(child, &status, 0) < 0) {
+            if (sys.errno() != sys.EINTR) break;
+        }
+    }
+    const name = if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| path[i + 1 ..] else path;
+    sys.print(1, "\r\x1b[7m {s}{s}   any key: back \x1b[0m", .{ name, if (status == 0) "" else ": cannot be shown" });
+    var key: [64]u8 = undefined;
+    _ = sys.read(0, &key, key.len);
+    // The picture goes with the page.
+    sys.print(1, "\x1b_Ga=d,d=A\x1b\\", .{});
+}
 
 pub fn run(allocator: std.mem.Allocator, vt: u32, user_flag: bool) u8 {
     // Without root only the user's own file can be changed.

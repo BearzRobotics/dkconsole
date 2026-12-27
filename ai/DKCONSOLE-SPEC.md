@@ -177,7 +177,7 @@ M1/M2 must pass headless and QEMU tests before real hardware deployment. M3 is g
 
 ### 16.1 Login presentation and authentication
 
-- DKConsole renders `/etc/issue` on its terminal before each fresh login. It supports the documented subset of traditional agetty escapes (`\n`, `\l`, `\s`, `\r`, `\m`), with unknown escapes treated safely. A missing `/etc/issue` is nonfatal. DKConsole **does not prompt for a username**.
+- DKConsole renders `/etc/issue` on its terminal before each fresh login. It supports the documented subset of traditional agetty escapes (`\n`, `\l`, `\s`, `\r`, `\m`, and `\e` with agetty's `\e{colour}` names), with unknown escapes treated safely. A missing `/etc/issue` is nonfatal. DKConsole **does not prompt for a username**.
 - DKConsole launches the system `login` program **without a pre-supplied username** on a correctly established PTY controlling terminal. `login` prints the username prompt, performs password authentication and policy checks, and starts the user's session and login shell. The selected implementation must be verified to support this invocation. Do not use `login -f`, `login -p`, or other authentication-bypassing flags.
 - DKConsole does not link PAM, read `/etc/shadow`, verify passwords, or manage accounts. A system login implementation may itself depend on PAM or a session manager; this is outside DKConsole's dependency contract.
 - After the login session ends, DKConsole reaps children, clears screen, scrollback and selection/clipboard buffers (including any password-adjacent state), displays `/etc/issue` again, and launches a fresh `login` process. Never print the issue banner twice; DKConsole owns it on the graphical path, while `agetty` owns it in fallback mode.

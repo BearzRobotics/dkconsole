@@ -5,6 +5,14 @@
 # checks a value before writing it. Changes apply to running consoles at once,
 # except `fallback`, which is read when a console starts.
 #
+# A value that is not valid for its setting (a wrong type, a number out of range, a
+# name that is not a choice) is skipped and the next layer's value applies, so a
+# typo never breaks the console; `dkconsole config check` lists them, and
+# `config set` refuses them. Order of layers, first that has the key: the user's
+# [vt.N], the user's [console] (only for settings a user may set and the
+# administrator has not locked), /etc [vt.N], /etc [console], this file, the built-in
+# default.
+#
 # A [vt.N] group overrides keys for one virtual terminal, for example:
 #   [vt.1]
 #   font-size = 32
@@ -22,15 +30,23 @@ fallback-fonts = ""
 # least 24, or 16 on a screen too small for 80x24 characters at 24. A PSF font (the ones in /usr/share/consolefonts) has a
 # fixed size of its own, so font-size does not change it: choose another font file for
 # another size (CyrSlav-Terminus20x10 is 20 pixels high, for example).
+# Range 0 to 128; a value out of range is ignored (`config set` refuses it).
 font-size = 0
 # 1, or 2 to double every pixel on very dense screens.
 scale = 1
 # Display mode, WIDTHxHEIGHT or WIDTHxHEIGHT@HZ, for example "1920x1080". Empty,
 # or a mode the display does not have: its preferred mode. Applies at once.
 mode = ""
-# The connector to use, by the kernel's name: HDMI-A-1, DP-2, eDP-1 and so on.
-# `dkconsole report` lists the names. Empty: the first connected display.
+# Empty: every connected monitor shows the console, mirrored. Screens of different
+# sizes use the smallest one's resolution where they have it, and otherwise show
+# the picture centred; a laptop's own panel is stretched to fill. To use one only,
+# name its connector (HDMI-A-1, DP-2, eDP-1); `dkconsole report` lists the names.
 display = ""
+# "mirror": every monitor shows the same console. "separate": each monitor has
+# its own terminal and login; super+tab (bind-next-screen) or pushing the mouse
+# off the side moves the keyboard between them. Only here and in [vt.N], not in a
+# user's file: changing it ends the logins on the other monitors.
+monitors = "mirror"
 # The program that asks for the user name and password. Empty: the first of
 # /bin/login, /usr/bin/login, /sbin/login, /usr/sbin/login that exists.
 login-program = ""
@@ -57,10 +73,14 @@ status-bar = "top"
 clock-overlay = "off"
 clock-overlay-text = "{date}  {time}"
 # What the bar shows at its left and right ends. {host} is the host name, {vt}
-# the VT number, {date} follows date-format, {time} is HH:MM (see clock-24h), and {help} is a reminder of the help key, Shift+F1. Anything
-# else is shown as written; each is 200 bytes at most.
-status-left = "{host}  tty{vt}  {help}"
-status-right = "{date}  {time}"
+# the VT number, {date} follows date-format, {time} is HH:MM (see clock-24h), {help} is a reminder of the help key, Shift+F1,
+# {battery} is the charge ("bat 87%", with + on mains, LOW at 15% and under) and {net} the link in use
+# (eth, wifi with signal bars, offline); both are empty on a machine without the hardware. {camera}
+# is CAM while the webcam is on. Anything
+# else is shown as written; each is 200 bytes at most. {title} is what is running after a login: the
+# title the program in front has set, else its name.
+status-left = "{host}  tty{vt}  {title}  {help}"
+status-right = "{camera}  {net}  {battery}  {date}  {time}"
 # {time} on a 24-hour clock (true), or 12-hour with AM/PM (false).
 clock-24h = false
 # Show seconds in {time}. The bar then wakes once a second, not once a minute.
@@ -90,16 +110,21 @@ background-image = ""
 background-opacity = 30
 # Bold text in the colours 0 to 7 is drawn in 8 to 15, as the Linux console does.
 bold-bright = true
-# Space kept clear around the text, in pixels, and the largest grid to use, in
-# characters (0: as large as fits; at least 20 columns and 5 rows otherwise). The
-# grid is centred in what is left. Useful on a TV that crops the screen edges.
+# Space kept clear around the text, in pixels (0 to 500; held back where it would
+# leave fewer than 20 columns or 5 rows), and the largest grid to use, in
+# characters (max-columns and max-rows, 0 to 1000; 0: as large as fits, and a
+# smaller number than 20 columns or 5 rows is taken as that). The grid is centred
+# in what is left. Useful on a TV that crops the screen edges.
 padding = 0
 max-columns = 0
 max-rows = 0
 # The banner shown before each login. \n \l \s \r \m \v \o \d \t \u \U \S \S{VAR}
 # and \e are expanded; a missing file shows nothing. Empty turns the banner off.
+# \e{name} sets a colour or attribute as in agetty (\e{lightcyan}text\e{reset}): reset, bold,
+# halfbright, underline, blink, reverse, black, red, green, brown, blue, magenta, cyan, gray,
+# lightgray, darkgray, lightred, lightgreen, yellow, lightblue, lightmagenta, lightcyan, white.
 issue-file = "/etc/issue"
-# The colours the text uses: a built-in scheme (linux, campbell, one-half-dark,
+# The colours the text uses: a built-in scheme (linux, the kernel console's own colours and the default; campbell, one-half-dark,
 # one-half-light, solarized-dark, solarized-light, tango-dark, tango-light,
 # breeze, xterm, dracula, gruvbox-dark, nord, monokai, tomorrow-night,
 # catppuccin-mocha), or the name of a scheme file, NAME.toml, in
@@ -108,10 +133,10 @@ issue-file = "/etc/issue"
 # built-in scheme replaces it. A file has background, foreground and ansi (16
 # colours as "#rrggbb"); see termcore-schemes(7). A user's file is read with the
 # user's rights, when that user is logged in. The older name `colors` still works.
-color-scheme = "campbell"
+color-scheme = "linux"
 # The cursor's shape unless a program chooses one: block, bar or underline.
 cursor-style = "block"
-# Lines kept for Shift+PageUp; 0 keeps none. History is dropped a block at a
+# Lines kept for Shift+PageUp, 0 to 100000; 0 keeps none. History is dropped a block at a
 # time, so the number kept can be a few hundred more or less.
 scrollback-lines = 2000
 # A strip at the right edge of the screen showing where it is in the scrollback:
@@ -134,21 +159,26 @@ fallback = "/sbin/agetty --noclear tty%N linux"
 # input devices, login), every problem and each VT switch (asked for, and
 # whether this console let go of its VT); debug adds each step behind them. Applies at once.
 log-level = "info"
-# The most image data (kitty graphics) the terminal stores, in megabytes; 0
+# The most image data (kitty graphics) the terminal stores, in megabytes, 0 to 4096; 0
 # turns the protocol off. A picture is stored decoded (4 bytes a pixel), so a
 # 12-megapixel photo needs 48; one over the limit is refused with ENOMEM.
 image-memory = 256
-# The largest picture (kitty graphics) the terminal will decode, in millions of pixels; a bigger
+# The largest picture (kitty graphics) the terminal will decode, in millions of pixels, 1 to 1000; a bigger
 # one is refused ("invalid data") from its header, before anything is allocated. 8K is 33, a phone's
 # photo 12 to 50. While a picture decodes the console waits (a 50-megapixel PNG takes a second or
 # so), and after a slow one the next pictures are refused for a while. A decoded picture also needs
 # 4 bytes a pixel of image-memory (50 megapixels: 200). Applies at once.
 image-max-megapixels = 50
+# Let a program send its pictures through shared memory (kitty graphics t=s), which is much
+# cheaper than base64 through the terminal for moving images such as a graphical program shown in
+# a console by dkde-run. The segment is opened with the logged-in user's file rights and removed by
+# the console once read; files (t=f, t=t) are never taken. Takes effect at once.
+image-shared-memory = true
 
 # Print Screen (or Shift+F3) saves a PNG of the screen here as
 # dkconsole-ttyN-YYYYMMDD-HHMMSS.png, readable by its owner only. The directory must exist.
 # Empty: the logged-in user's ~/Pictures (their home if there is none), written with their rights;
-# nothing saved with nobody logged in (or as root) unless a path is set here. A path, or ~/something
+# nothing saved with nobody logged in unless a path is set here. A path, or ~/something
 # for a user's own directory. At most one screenshot a second.
 screenshot-dir = ""
 
@@ -158,12 +188,17 @@ screenshot-dir = ""
 # home if there is none). Only inside a login; logging out ends it. A red REC at the top right shows
 # it is running. Nothing is recorded while another VT is shown or the screen is blank.
 record-dir = ""
-# A recording stops by itself after this many minutes.
+# A recording stops by itself after this many minutes, 0 to 1440 (0: no limit).
 record-max-minutes = 60
 
+# Record a microphone with the video. Empty: no sound. "default" is your usual input; or name one,
+# from `pactl list short sources` (with PulseAudio or PipeWire) or `arecord -L` (ALSA).
+# The mark reads REC+MIC while sound is being recorded.
+record-audio = ""
+
 # ---- Input -------------------------------------------------------------------
-# Key repeat on every keyboard: milliseconds before a held key repeats, and
-# repeats per second. 0 keeps the keyboard's own (the kernel's 250 ms and 33/s).
+# Key repeat on every keyboard: milliseconds before a held key repeats (0 to 2000), and
+# repeats per second (0 to 100). 0 keeps the keyboard's own (the kernel's 250 ms and 33/s).
 # Once set, a value put back to 0 takes a restart of the console to undo.
 key-repeat-delay = 0
 key-repeat-rate = 0
@@ -185,16 +220,41 @@ bind-help = "shift+f1, ctrl+alt+h"
 bind-blank = "shift+f2"
 bind-screenshot = "printscreen, shift+f3"
 bind-record = "shift+f4"
+# The screen as a webcam, for OBS or a browser, on and off. It needs the v4l2loopback kernel module,
+# which is not part of the Linux kernel: install it (a package, or dkms) for the running kernel, then
+# load it: modprobe v4l2loopback devices=4 exclusive_caps=1,1,1,1 card_label=dkconsole-1,dkconsole-2,dkconsole-3,dkconsole-4
+# (exclusive_caps=1 is what makes OBS list it). It goes on while another tty is shown,
+# and stops at logout. Whoever may open the device sees what is on the screen.
+bind-webcam = "shift+f5"
+# Show or hide a second terminal over the top of the screen, logged in as who is
+# logged in here, and how much of the screen it covers (20 to 90 percent).
+bind-drop-down = "f12"
+drop-down-height = 50
+# The device, such as /dev/video2; empty: the first loopback there is.
+webcam-device = ""
+# Start it at login.
+webcam-autostart = false
+# Load the v4l2loopback module (`modprobe v4l2loopback devices=4 exclusive_caps=1,1,1,1`) when
+# the webcam finds it is not loaded. Only this file may set it, not a user's own.
+webcam-load-module = false
 bind-scroll-up = "shift+pageup"
 bind-scroll-down = "shift+pagedown"
 bind-scroll-top = "shift+home"
 bind-scroll-bottom = "shift+end"
+# Move the keyboard to the next monitor, with monitors = "separate".
+bind-next-screen = "super+tab"
+
+# Text copied on one of your consoles can be pasted on the others you are logged
+# in on. false: each console keeps its own.
+shared-clipboard = true
 
 # ---- Power and bell ----------------------------------------------------------
-# Seconds without input before the screen goes black (0: never). Any key or
-# click wakes it and is not passed on; Shift+F2 blanks at once. The screen is
-# drawn black; the display itself is not switched off.
+# Seconds without input before the screen goes black, 0 to 86400 (0: never). Any key or
+# click wakes it and is not passed on; Shift+F2 blanks at once.
 blank-timeout = 0
+# Whether a blanked screen also puts the monitor to sleep. Off, it is only drawn
+# black and the monitor stays on.
+blank-power-off = false
 # Flash a frame around the screen when a program rings the bell (BEL).
 visual-bell = false
 
@@ -203,14 +263,15 @@ visual-bell = false
 # keys, a [console] table and [vt.N] tables); they apply while that user is logged
 # in on a console and are taken off at logout. This file stays the default. A user
 # may set only how the console looks and feels (the status bar and clock, colors,
-# cursor, scrollbar, padding, font-size, scale, visual-bell, blank-timeout, key
+# cursor, scrollbar, padding, font-size, scale, visual-bell, blank-timeout, blank-power-off, key
 # repeat, mouse, scrollback-lines, font, fallback-fonts, mode, display, osc52,
-# screenshot-dir, record-dir, record-max-minutes, background-image, background-opacity,
-# bind-*, clock-overlay*, and [commands]); a user's commands run with that user's rights only.
+# screenshot-dir, record-dir, record-max-minutes, record-audio, background-image, background-opacity,
+# bind-* except bind-next-screen, clock-overlay*, and [commands]); a user's commands run with that user's rights only.
 # Files a user names are read with that user's rights. `locked` takes settings
 # away from users as well:
 #   locked = "status-bar, blank-timeout"
-# `dkconsole config tui` run without sudo edits the user's own file.
+# `dkconsole config tui` run without sudo edits the user's own file; root edits its
+# own with --user.
 locked = ""
 # On by default. true: until someone has logged in, the console parses none of the files named
 # here: the font (and fallback-fonts), the background picture and colour scheme
@@ -224,13 +285,16 @@ minimal = true
 user-settings = true
 
 # ---- Commands ----------------------------------------------------------------
-# Keys of your own, as many as you like, in a table of their own: "KEY" = "run COMMAND" or
-# "type TEXT". A key is named as for bind-* above, and takes precedence over the console's own.
-# run: started with /bin/sh as the logged-in user, in their home, with its output thrown away; if it is
+# Keys of your own, as many as you like, in a table of their own: "KEY" = "shell COMMAND" or
+# "background COMMAND". A key is named as for bind-* above, and takes precedence over the console's own.
+# background: started with /bin/sh as the logged-in user, in their home, with its output thrown away; if it is
 # not found, not executable or fails, a box says so with the last line it printed. Logging out ends it.
-# type: sent to the terminal followed by Enter. Both only inside a login.
+# shell: typed into your current shell, followed by Enter. Both only inside a login.
+# ("run" and "type" are older words for background and shell.)
 # These apply to everyone. A user's own come first, "none" turning one of these off;
 # locked = "commands" in [console] keeps users from adding any.
 # [commands]
-# "ctrl+alt+b" = "run ~/bin/backup.sh"
-# "ctrl+alt+t" = "type htop"
+# "ctrl+alt+b" = "background ~/bin/backup.sh"
+# "ctrl+alt+t" = "shell htop"
+# A graphical program full screen on a tty of its own (needs dkde-run or cage):
+# "ctrl+alt+o" = "app obs"

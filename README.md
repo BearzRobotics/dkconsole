@@ -29,14 +29,30 @@ install prefix: dinit services `etc/dinit.d/dktty1` to `dktty9` and the systemd 
 a package that wants `/etc/dinit.d` with prefix `/usr`. For SysV init see
 `data/sysvinit/inittab-dkconsole`.
 
+The build makes service files for VT 1 to 9 only. For another VT (`--vt` takes 1 to 63) copy one and put the
+number in place of `@VT@` in `data/dinit.d/dktty.in` or `data/systemd/dktty.service.in`:
+`sed "s/@VT@/10/g" data/systemd/dktty.service.in | sudo tee /etc/systemd/system/dktty10.service`.
+
 Nothing is enabled by default. A distribution chooses which VTs get dkconsole, and leaves
 agetty on the rest:
 
 ```
 dinitctl stop tty5; dinitctl start dktty5       # dinit: dkconsole instead of agetty on VT 5
 dinitctl enable dktty5                          # ...and at every boot (disable tty5 first)
-systemctl disable getty@tty1; systemctl enable dktty1    # systemd
+systemctl disable getty@tty1; systemctl enable --now dktty1    # systemd; --now starts it at once
 ```
+
+Under systemd, only tty1 has a getty by default. On any other VT logind starts one (`autovt@ttyN`) when you
+switch to a VT nothing runs on. So enable `dktty<N>` for every VT you want dkconsole on (`enable --now`
+starts it now and at every boot), or `systemctl mask autovt@tty<N>` for a VT it should leave alone. A
+unit written to `/run/systemd/system` is gone at the next boot and cannot be enabled: use
+`/etc/systemd/system` (or the package's `/usr/lib/systemd/system`).
+
+On an SELinux system, a binary copied into place by hand gets a generic label, the service no longer runs as
+`getty_t`, and login cannot start a shell (the log shows an AVC denial for `transition`). Run
+`restorecon -v /usr/bin/dkconsole` after installing it by hand. On FenrirOS the `selinux-policy-targeted`
+package relabels what apk installs, through an apk trigger, and its policy labels `/usr/bin/dkconsole` as
+`getty_exec_t`; a file copied in by hand does not go through apk, so the trigger never sees it.
 
 Never run `dkttyN` and `ttyN` (or `getty@ttyN`) on the same VT. The dinit files come from
 `data/dinit.d/dktty.in` and the systemd units from `data/systemd/dktty.service.in`. Keep an independent rescue getty on another VT.
@@ -51,7 +67,7 @@ with `[console]` for every VT and `[vt.N]` to override keys for one. The shipped
 meaning of every key are in `data/config.example.toml` (installed to
 `share/dkconsole/config.example.toml`). Changes apply to running consoles at once, except
 `fallback`, which is read when a console starts. The ones people reach for first: `font`/`font-size`/`scale`, `mode` (a display
-resolution such as `1920x1080@60`), `display` (which connector), `issue-file` and `login-program`.
+resolution such as `1920x1080@60`), `display` (one monitor only; by default all are mirrored), `issue-file` and `login-program`.
 The default is the built-in Spleen font, sized for the screen: at least 24 pixels (32 or 64 on dense screens), and 16 only where 80x24 would not fit at 24. `font-size` sets the cell height for the built-in font and for TrueType fonts; a PSF font (`/usr/share/consolefonts`) has
 a fixed size of its own and ignores it, so pick another font file for another size.
 
@@ -80,7 +96,14 @@ with status 1. A running console keeps the settings it had; one that is starting
 defaults.
 
 `color-scheme`, `cursor-style`, `scrollback-lines` and `osc52` are the settings shared with
-DKTerm. `colors`, the earlier name of `color-scheme`, still works. `osc52` is `false` unless you
+DKTerm. `colors`, the earlier name of `color-scheme`, still works.
+
+`color-scheme` is `linux` unless you set it: the Linux kernel console's own VGA colours (background
+`000000`, text `AAAAAA`, red `AA0000`, bright white `FFFFFF`), so text looks as it did on the plain console.
+`campbell` (the default up to 0.7.0-rc6, softer: its black is `0C0C0C`, red `C50F1F`, white `CCCCCC`),
+`one-half-dark`, `solarized-dark` and `solarized-light` are also built in; a name that is none of these
+gives `linux`. `foreground`, `background`, `cursor-color` and `palette` replace single colours of the scheme.
+To keep the old look after updating: `sudo dkconsole config set color-scheme campbell`. `osc52` is `false` unless you `osc52` is `false` unless you
 set it, so only what you select with the mouse can be pasted.
 
 ## TERM and COLORTERM
@@ -113,9 +136,12 @@ act like a VT100.
 away at logout, so one user can have the status bar on and another off. A user may set how the
 console looks and feels (status bar and clock, colors, cursor, scroll bar, padding, font size and
 font, visual bell, blank timeout, key repeat, mouse, scrollback, display mode, where screenshots go).
+Root is a user like any other: `dkconsole config tui --user`, run as root, edits
+`/root/.config/dkconsole/config.toml`. Without `--user` root edits the system's file.
+
 A font the user names is read with the user's own file rights, as the settings file is, and a
 screenshot is saved with their rights. What runs a program or uses the console's own rights
-(`login-program`, `issue-file`, `fallback`, `term`, `image-memory`, `image-max-megapixels`, `log-level`) stays with the
+(`login-program`, `issue-file`, `fallback`, `term`, `image-memory`, `image-max-megapixels`, `image-shared-memory`, `log-level`) stays with the
 administrator, who can also take more away with `locked = "status-bar, ..."`. In the settings menu a
 user sees every setting, the administrator's greyed out, and `S` runs the menu again under sudo for the
 system's. `dkconsole config set --user KEY VALUE` does the same from the command line.
@@ -133,7 +159,8 @@ console has its own buffer, so nothing carries over to another tty. Hold Shift t
 program is using the mouse. Shift+F1 (or Ctrl+Alt+H) shows a box listing the console's keys (any key closes it);
 `{help}` in `status-left` or `status-right` adds a reminder of it to the status bar.
 The kernel console's own keys work as before: Alt+F1 to F12 (or Ctrl+Alt) switch tty, Alt+Left and Right
-go to the previous or next one, Scroll Lock holds the output and Ctrl+Alt+Del reboots.
+go to the previous or next one, Scroll Lock holds the output (until pressed again or something is typed; HELD is shown meanwhile) and
+Ctrl+Alt+Del reboots.
 
 ## Your own keys
 
@@ -147,45 +174,87 @@ bind-blank = "none"                         # no key
 ```
 
 The names are `bind-copy`, `bind-paste`, `bind-copy-mode`, `bind-help`, `bind-blank`,
-`bind-screenshot`, `bind-record`, `bind-scroll-up`, `bind-scroll-down`, `bind-scroll-top` and `bind-scroll-bottom`;
+`bind-screenshot`, `bind-record`, `bind-scroll-up`, `bind-scroll-down`, `bind-scroll-top`, `bind-scroll-bottom`,
+`bind-webcam` and `bind-next-screen` (the administrator's only);
 dkconsole.toml(5) lists the keys that can be named. A key that types needs Ctrl, Alt or Super.
 Switching tty, Scroll Lock and Ctrl+Alt+Del follow the kernel's keymap. Edits to a settings file take
 effect when it is saved; there is nothing to reload.
 
 ## Your own commands
 
-Keys of your own can run a script, or type a command into the terminal. As many as you like, one line each:
+Keys of your own can type a command into your current shell, or run it in the background. As many as you
+like, one line each:
 
 ```toml
 [commands]
-"ctrl+alt+b" = "run ~/bin/backup.sh"   # in the background
-"ctrl+alt+t" = "type htop"             # typed, then Enter
+"ctrl+alt+b" = "background ~/bin/backup.sh"
+"ctrl+alt+t" = "shell htop"                    # typed into your shell, then Enter
+"ctrl+alt+o" = "app obs"                       # full screen on a tty of its own (dkde-run or cage)
 ```
 
-- `run` starts it with `/bin/sh`, as the logged-in user, in their home. Its output is not shown. If it is
+- `background` starts it with `/bin/sh`, as the logged-in user, in their home. Its output is not shown. If it is
   not found, not executable or exits with an error, a box says so with the last line it printed
   (Esc or Enter closes it). Logging out ends what it started.
-- `type` is for what you want to see. It goes to whatever has the terminal, so inside an editor it is
+- `shell` is for what you want to see. It goes to whatever has the terminal, so inside an editor it is
   typed into the editor.
+- `run` and `type`, the words of 0.6.0, mean the same as `background` and `shell` and still work.
 - Both work only inside a login. A command's key takes precedence over the console's own.
 - The system's commands apply to everyone; your own come first, and `"none"` turns one of the system's
   off. `locked = "commands"` keeps users from adding any.
 
-The menu has them under Commands (Enter edits, `f` browses for the program, `d` deletes), and the help
-box lists them. From a shell: `dkconsole config set --user commands.ctrl+alt+b "run ~/bin/backup.sh"`.
+In a key's name, `ctrl`, `alt`, `shift` and `super` are joined with `+` and the key comes last:
+
+| Keys | Need |
+|---|---|
+| `f1`-`f12` `printscreen` `pause` | nothing |
+| `insert` `delete` `home` `end` `pageup` `pagedown` `up` `down` `left` `right` | any modifier |
+| `a`-`z` `0`-`9` `space` `enter` `tab` `escape` `backspace` | `ctrl`, `alt` or `super` |
+
+Ctrl+Alt+Del and Ctrl+Alt+F1-F12 are the kernel's and cannot be used; on most keyboards Alt+F1-F12 and
+Alt+Left/Right switch tty too.
+
+The menu has your commands under Commands (Enter edits, `f` browses for the program, `d` deletes), with
+the key names beside them. On a `dkconsole` terminal, press Enter on the Key field and then the keys
+themselves; elsewhere, type their names. It says when a key is already in use. The help box lists your
+commands. From a shell: `dkconsole config set --user commands.ctrl+alt+b "background ~/bin/backup.sh"`.
+
+## More than one monitor
+
+By default every monitor on the graphics card shows the same console. A monitor plugged in appears by
+itself. `display = "HDMI-A-1"` uses that one only.
+
+With `monitors = "separate"` (`sudo dkconsole config set monitors separate`) each monitor has its own
+terminal and login:
+
+- **Super+Tab** moves the keyboard to the next one; so does pushing the mouse off the side. The screen
+  without the keyboard shows a hollow cursor.
+- Ctrl+Alt+F1-F12 switches the whole display: all the screens leave and come back together.
+- Unplug a monitor and its login keeps running; Super+Tab shows it on the one that is left.
+- If the screen you are typing at ends, nothing you type goes anywhere until you press Super+Tab or
+  click, so a half-typed password cannot land in someone else's shell.
+- Only the administrator can change the key (`bind-next-screen`), and in this mode `display`, `mode`
+  and `mouse` too: two people may be sharing the keyboard.
+
+Monitors on a second graphics card are not used.
 
 ## Screenshots and pictures
 
 Print Screen (or Shift+F3) saves a PNG of the screen, with the status bar and any pictures, to
 `screenshot-dir` as `dkconsole-ttyN-YYYYMMDD-HHMMSS.png`, readable by its owner only. By default the
 picture goes to the logged-in user's `~/Pictures` (or their home if there is none), written with that
-user's rights and owned by them. With nobody logged in (the login prompt, or a root login) nothing is
+user's rights and owned by them. With nobody logged in (the login prompt) nothing is
 saved unless `screenshot-dir` names a directory. At most one is saved a second.
 Programs that use the kitty graphics protocol, such as `icat`, can show pictures: they are drawn
 above the text, scaled to fit, and scroll with it. Only the first frame of an animation is shown.
 A picture is decoded by a helper that has no rights and no open files, is limited to `image-max-megapixels` (default 50: an 8K
 screen is 33), 5 seconds of CPU and a bounded amount of memory; after a slow one the next pictures are refused for
 a while, so a program cannot keep the console busy with them.
+A picture may also come through POSIX shared memory (kitty graphics `t=s`), which is much cheaper
+than base64 for moving images; this is how dkde-run shows a graphical program in a console. The console
+opens the segment with the logged-in user's file rights and removes its name once read (so a program can
+remove any segment its own user can open); `image-shared-memory = false` turns it off, and files (`t=f`, `t=t`)
+are never taken. A program that set focus reporting (mode 1004) gets `ESC [ I` and `ESC [ O` when the keyboard
+comes and goes, a VT switch included.
 
 ## Recording
 
@@ -195,10 +264,33 @@ readable by you only. A red REC at the top right shows it is running; the mark i
 
 - It works only inside a login, and ffmpeg runs with that user's rights. Logging out ends it.
 - Switching to another tty or blanking the screen pauses the picture; the video holds the last frame.
-- It stops after `record-max-minutes` (60).
+- It stops after `record-max-minutes` (60). The limit keeps a forgotten recording from filling the disk; 0 turns it off.
+- No sound unless `record-audio` is set: `default` records your usual microphone, and the mark
+  reads REC+MIC.
 - There is no sound. Passwords that are not shown on screen are not in the video.
 
 Without ffmpeg the key says so and nothing else changes.
+
+## Webcam
+
+Shift+F5 sends the screen to a v4l2loopback device, which OBS, a browser or ffmpeg read like a camera. The
+module is not part of the kernel: install it for the running kernel (a package, or dkms). To have it at
+boot:
+
+```
+echo v4l2loopback | sudo tee /etc/modules-load.d/v4l2loopback.conf
+echo 'options v4l2loopback devices=4 exclusive_caps=1,1,1,1 card_label=dkconsole-1,dkconsole-2,dkconsole-3,dkconsole-4' | sudo tee /etc/modprobe.d/v4l2loopback.conf
+```
+
+Each console (`dktty8`, `dktty9`, ...) takes the first loopback device no other console has open, so with
+several devices each tty shows up in OBS as its own camera. One device is enough for one tty at a time; the
+second console to ask says every device is in use. Name a device with `webcam-device` to pin a tty to it.
+
+- With `exclusive_caps=1` the device is a camera only while dkconsole holds it open: start the webcam, then
+  restart OBS or add the source again.
+- `webcam-autostart` starts it at login. `webcam-load-module` (administrator's only, off by default) makes the
+  console run `modprobe v4l2loopback devices=4 ...` (the options above) itself when the module is not
+  loaded. A failed start is logged.
 
 ## Background picture
 
@@ -211,6 +303,20 @@ background-opacity = 30    # percent of the picture that shows; higher is bright
 PNG or JPEG, scaled to fill the screen. It can go in `/etc/dkconsole/config.toml` (also shown at the
 login prompt; give a full path there) or in a user's own file. Text and coloured areas stay solid.
 
+In `dkconsole config tui`, `f` on `background-image` browses for the picture. With
+[util-terminal](https://github.com/BearzRobotics/util-terminal) installed, Tab shows it first.
+
+One picture serves every tty unless a tty is given its own:
+
+```sh
+dkconsole config set --user background-image ~/Pictures/forest.jpg          # every tty
+dkconsole config set --user --vt 2 background-image ~/Pictures/city.jpg     # tty2 only
+```
+
+In the menu, `t` chooses which tty you are editing; this works for any setting. `*` marks what is
+set for that tty alone, and `r` takes it back to the value for every tty. Your own picture, even the
+one for every tty, wins over the system's.
+
 Cost: one screen-sized copy of the picture (about 8 MB at 1920x1080) for each console that has been
 shown, and decoding it once, under half a second for a 3840x2160 JPEG. Repainting is no slower
 (measured on a Ryzen 7600X, without the display).
@@ -218,7 +324,7 @@ shown, and decoding it once, under half a second for a 3840x2160 JPEG. Repaintin
 ## Status bar
 
 The status bar is on by default, at the top, with a 12-hour clock and US dates. `status-bar = "top"` or `"bottom"` reserves one row for a line of text: host and VT on the left,
-date and time on the right by default (`status-left`, `status-right`, `clock-24h`, `date-format`). The terminal
+network, battery charge, date and time on the right by default (`status-left`, `status-right`, `clock-24h`, `date-format`). The terminal
 and the login's window size are one row smaller, so programs never write under it. It costs
 one wake-up a minute while its VT is on screen, and nothing otherwise. `status-bar = "off"` removes it.
 
@@ -275,6 +381,10 @@ falling back because something did not work. Stopping or restarting the service 
 After the third failure within 60 s every start on that VT goes to the fallback getty until
 reboot or `recovery reset`.
 `/etc/issue` escapes: `\n \l \s \r \m \v \o \O \d \t \u \U \S \S{VAR} \4 \4{if} \6 \6{if} \e`.
+`\e` alone is the ESC byte (`\e[1m`). `\e{name}` is agetty's named colour or attribute: `reset`, `bold`, `halfbright`,
+`underline`, `blink`, `reverse`, and the colours `black red green brown blue magenta cyan gray lightgray darkgray
+lightred lightgreen yellow lightblue lightmagenta lightcyan white`. A name not in that list is not a colour: it is
+dropped with the ESC byte and the rest shows as text. Put `\e{reset}` after every colour.
 See `docs/HARDWARE-TESTING.md` before trying it on real hardware.
 
 ## Testing in QEMU
@@ -306,7 +416,7 @@ See the spec's open questions: launching a Wayland session from the console
 
 ## Status
 
-0.6.0 (see `CHANGELOG.md`). It has run on real hardware under systemd and dinit; there
+0.7.0 (see `CHANGELOG.md`). It has run on real hardware under systemd and dinit; there
 is also a QEMU test (`scripts/qemu-console-test/run`). To try it on your machine, start with
 `docs/HARDWARE-TESTING.md`.
 
@@ -323,5 +433,5 @@ any later version (`GPL-2.0-or-later`). It comes with no warranty. See `LICENSE`
 to 0.3.0 were published under the MIT License.
 
 What is built into the program keeps its own license: DKTermCore (dkterm) is
-`LGPL-2.0-or-later`, toml-zig and libghostty-vt are MIT, and the Spleen font (BSD-2-Clause)'s license is in
+`LGPL-2.1-or-later WITH Simple-Library-Usage-exception`, toml-zig and libghostty-vt are MIT, and the Spleen font (BSD-2-Clause)'s license is in
 `third_party/spleen`.

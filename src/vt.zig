@@ -143,6 +143,20 @@ pub const Vt = struct {
         return openNeighbour(st.v_state, self.num, forward);
     }
 
+    /// The VT on screen.
+    pub fn activeNum(self: *const Vt) ?u32 {
+        var st: VtState = undefined;
+        if (sys.ioctl(self.fd, VT_GETSTATE, &st) != 0) return null;
+        return st.v_active;
+    }
+
+    /// A VT nothing has open, for a program that is to have the screen to itself.
+    pub fn spare(self: *const Vt) ?u32 {
+        var st: VtState = undefined;
+        if (sys.ioctl(self.fd, VT_GETSTATE, &st) != 0) return null;
+        return firstSpare(st.v_state);
+    }
+
     pub fn activate(self: *const Vt, n: u32) void {
         // The active VT is logged too: a switch that "does nothing" is then visible as a request the
         // kernel accepted (it may still be waiting for another VT's process to let go) or refused.
@@ -165,6 +179,19 @@ fn openNeighbour(open: u16, current: u32, forward: bool) ?u32 {
         if (open & (@as(u16, 1) << @intCast(n)) != 0) return n;
     }
     return null;
+}
+
+/// From 7 up: logind starts a getty on a lower one as soon as it is switched to.
+fn firstSpare(open: u16) ?u32 {
+    var n: u5 = 7;
+    while (n <= 15) : (n += 1) if (open & (@as(u16, 1) << @intCast(n)) == 0) return n;
+    return null;
+}
+
+test "a spare VT is the first closed one from 7" {
+    try std.testing.expectEqual(@as(?u32, 7), firstSpare(0b0111111));
+    try std.testing.expectEqual(@as(?u32, 9), firstSpare((1 << 7) | (1 << 8)));
+    try std.testing.expectEqual(@as(?u32, null), firstSpare(0xffff));
 }
 
 test "Alt+Left and Right go to the next open VT, wrapping" {

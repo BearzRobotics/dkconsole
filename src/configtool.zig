@@ -10,6 +10,7 @@ const toml = @import("toml");
 const ini = @import("tomlcfg.zig");
 const config = @import("config.zig");
 const commands = @import("commands.zig");
+const binds = @import("binds.zig");
 const psf = @import("psf.zig");
 const fontscan = @import("fontscan.zig");
 const terminfo = @import("terminfo.zig");
@@ -41,12 +42,25 @@ pub fn userPath(buf: []u8) ?[]const u8 {
     return std.fmt.bufPrint(buf, "{s}/.config/dkconsole/config.toml", .{home}) catch null;
 }
 
+extern fn umask(mask: c_uint) c_uint;
+
+/// Whether `HOME` is a directory of someone other than root.
+fn othersHome() bool {
+    var b: [std.fs.max_path_bytes]u8 = undefined;
+    const z = sys.pathZ(&b, sys.env("HOME") orelse return false) orelse return false;
+    const linux = std.os.linux;
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(linux.AT.FDCWD, z.ptr, 0, .{ .UID = true }, &st)) != .SUCCESS) return false;
+    return st.uid != 0;
+}
+
 /// Why a user may not set `name` in their own file, or null when they may.
-pub fn userRefusal(etc: *const ini.Document, given: []const u8) ?[]const u8 {
+pub fn userRefusal(etc: *const ini.Document, vt: u32, given: []const u8) ?[]const u8 {
     const name = if (config.find(given)) |k| k.name else given;
     if (!config.userMay(name)) return "users may not set this one; it is for the administrator";
-    if (config.isLocked(etc, name)) return "the administrator has locked this setting";
-    if (etc.get(config.group, "user-settings")) |v| if (ini.parseBool(v) == false)
+    if (config.isLockedFor(etc, vt, name)) return "the administrator has locked this setting";
+    // Looked up as the console does: `[vt.N]` first, then `[console]`.
+    if (!config.Settings.resolve(.{ .etc = etc }, vt).user_settings)
         return "the administrator has turned off users' own settings (user-settings = false); this would have no effect";
     return null;
 }
@@ -151,6 +165,15 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) u8 {
         } else break;
     }
 
+    // Under `sudo -E` the home is still the caller's: root would leave files there that they
+    // cannot manage, wherever their links point.
+    if (user and sys.geteuid() == 0 and othersHome()) {
+        sys.print(err_fd, "dkconsole: --user is for your own settings; run it without sudo\n", .{});
+        return 1;
+    }
+    // The system's settings are for everyone to read, whatever root's umask says.
+    if (!user) _ = umask(0o022);
+
     if (std.mem.eql(u8, cmd, "tui") and rest.len == 0) return tui.run(allocator, vt, user);
     var upbuf: [std.fs.max_path_bytes]u8 = undefined;
     const scope_path: []const u8 = if (user) (userPath(&upbuf) orelse {
@@ -190,7 +213,7 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) u8 {
     const target: *ini.Document = if (user) &mine else &etc;
 
     if (user and changes and rest.len >= 1) {
-        if (config.find(rest[0])) |_| if (userRefusal(&etc, rest[0])) |why| {
+        if (config.find(rest[0])) |_| if (userRefusal(&etc, vt, rest[0])) |why| {
             sys.print(err_fd, "dkconsole: {s}: {s}\n", .{ rest[0], why });
             return 1;
         };
@@ -202,7 +225,7 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) u8 {
             sys.print(err_fd, "dkconsole: commands are for every console; leave --vt out\n", .{});
             return 2;
         }
-        if (user and changes) if (userRefusal(&etc, commands.group)) |why| {
+        if (user and changes) if (userRefusal(&etc, vt, commands.group)) |why| {
             sys.print(err_fd, "dkconsole: {s}: {s}\n", .{ rest[0], why });
             return 1;
         };
@@ -217,9 +240,18 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) u8 {
             return 1;
         }
         if (std.mem.eql(u8, cmd, "set") and rest.len == 2) {
-            _ = commands.parseEntry(key, rest[1]) catch |e| {
+            const entry = commands.parseEntry(key, rest[1]) catch |e| {
                 sys.print(err_fd, "dkconsole: {s}: '{s}' refused: {s}\n", .{ rest[0], rest[1], commands.explainRefusal(e) });
                 return 1;
+            };
+            if (entry) |command| switch (binds.kernel(command.combo)) {
+                .taken => {
+                    sys.print(err_fd, "dkconsole: {s}: the kernel's key; a command there would never run\n", .{key});
+                    return 1;
+                },
+                .usually => sys.print(err_fd, "dkconsole: note: {s} switches tty on most keyboards\n", .{key}),
+                .free => if (config.actionOn(layers, 0, command.combo, null)) |action|
+                    sys.print(err_fd, "dkconsole: note: {s} is also {s}; your command takes it\n", .{ key, binds.action_titles[@backingInt(action)] }),
             };
             const changed = assignCommand(target, key, rest[1]) catch {
                 sys.print(err_fd, "dkconsole: {s}: [commands] is not a table there; nothing was changed\n", .{scope_path});
@@ -237,7 +269,12 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) u8 {
     // With an unreadable file these show what is left, and fail.
     if (std.mem.eql(u8, cmd, "list") and rest.len == 0) return @max(list(layers, vt, user), @intFromBool(broken));
     if (std.mem.eql(u8, cmd, "get") and rest.len == 1) return @max(get(layers, vt, rest[0]), @intFromBool(broken));
-    if (std.mem.eql(u8, cmd, "set") and rest.len == 2) return set(allocator, target, scope_path, vt, user, rest[0], rest[1]);
+    if (std.mem.eql(u8, cmd, "set") and rest.len == 2) {
+        const status = set(allocator, target, scope_path, vt, user, rest[0], rest[1]);
+        var why: [240]u8 = undefined;
+        if (status == 0) if (bindClash(&why, layers, vt, rest[0])) |text| sys.print(err_fd, "dkconsole: note: {s}\n", .{text});
+        return status;
+    }
     if (std.mem.eql(u8, cmd, "reset") and rest.len == 1) return reset(allocator, target, scope_path, vt, rest[0]);
     if (std.mem.eql(u8, cmd, "check") and rest.len == 0) return check(allocator, scope_path, user);
     if (std.mem.eql(u8, cmd, "fonts") and rest.len == 0) return fonts(allocator);
@@ -401,7 +438,7 @@ pub fn audit(allocator: std.mem.Allocator, path: []const u8, user: bool, w: *std
             n += 1;
         }
     }
-    if (user and keys.len > 0) if (userRefusal(&etc_doc, commands.group)) |why| {
+    if (user and keys.len > 0) if (userRefusal(&etc_doc, 0, commands.group)) |why| {
         w.print("[commands]: ignored, {s}\n", .{why}) catch {};
         n += 1;
     };
@@ -443,7 +480,7 @@ pub fn audit(allocator: std.mem.Allocator, path: []const u8, user: bool, w: *std
                 w.print("[{s}] {s} = {s}: {s}\n", .{ g, written, text, why }) catch {};
                 n += 1;
             }
-            if (user) if (userRefusal(&etc_doc, k.name)) |why| {
+            if (user) if (userRefusal(&etc_doc, vt, k.name)) |why| {
                 w.print("[{s}] {s}: ignored, {s}\n", .{ g, written, why }) catch {};
                 n += 1;
             };
@@ -554,7 +591,7 @@ pub fn change(allocator: std.mem.Allocator, path: []const u8, user: bool, vt: u3
         problem.set("'{s}' refused: {s}", .{ v, why });
         return false;
     };
-    if (user and !userAllowed(allocator, name, problem)) return false;
+    if (user and !userAllowed(allocator, vt, name, problem)) return false;
     const lock = lockForChange(path, user);
     defer if (lock) |fd| {
         _ = sys.close(fd);
@@ -574,7 +611,7 @@ pub fn change(allocator: std.mem.Allocator, path: []const u8, user: bool, vt: u3
 }
 
 /// Whether a user may change `name` in their own file just now.
-fn userAllowed(allocator: std.mem.Allocator, name: []const u8, problem: *Problem) bool {
+fn userAllowed(allocator: std.mem.Allocator, vt: u32, name: []const u8, problem: *Problem) bool {
     var etc_doc = loadDoc(allocator, etcPath(), problem) catch {
         var keep: [200]u8 = undefined;
         const why = std.fmt.bufPrint(&keep, "{s}", .{problem.text()}) catch "";
@@ -582,7 +619,7 @@ fn userAllowed(allocator: std.mem.Allocator, name: []const u8, problem: *Problem
         return false;
     };
     defer etc_doc.deinit();
-    if (userRefusal(&etc_doc, name)) |why| {
+    if (userRefusal(&etc_doc, vt, name)) |why| {
         problem.set("{s}", .{why});
         return false;
     }
@@ -629,7 +666,7 @@ pub fn changeCommand(allocator: std.mem.Allocator, path: []const u8, user: bool,
         problem.set("{s}", .{commands.explainRefusal(e)});
         return false;
     };
-    if (user and !userAllowed(allocator, commands.group, problem)) return false;
+    if (user and !userAllowed(allocator, 0, commands.group, problem)) return false;
     const lock = lockForChange(path, user);
     defer if (lock) |fd| {
         _ = sys.close(fd);
@@ -646,6 +683,29 @@ pub fn changeCommand(allocator: std.mem.Allocator, path: []const u8, user: bool,
     }) or changed;
     if (!changed) return true;
     return saveDoc(allocator, &doc, path, problem);
+}
+
+/// What else has one of the keys a `bind-*` setting names; null for any other setting.
+pub fn bindClash(out: []u8, layers: config.Layers, vt: u32, name: []const u8) ?[]const u8 {
+    const mine: binds.Action = for (binds.setting_names, 0..) |setting, i| {
+        if (std.mem.eql(u8, setting, name)) break @fromBackingInt(@intCast(i));
+    } else return null;
+    const table = config.Settings.resolve(layers, vt).commands;
+    var it = std.mem.splitScalar(u8, config.lookup(layers, vt, config.find(name).?).text, ',');
+    while (it.next()) |one| {
+        const written = std.mem.trim(u8, one, " \t");
+        const combo = binds.parse(written) catch continue;
+        switch (binds.kernel(combo)) {
+            .taken => return std.fmt.bufPrint(out, "{s} belongs to the kernel and will never reach the console", .{written}) catch null,
+            .usually => return std.fmt.bufPrint(out, "{s} switches tty on most keyboards", .{written}) catch null,
+            .free => {},
+        }
+        if (table.match(combo.code, 0, combo.ctrl, combo.shift, combo.alt, combo.super) != null)
+            return std.fmt.bufPrint(out, "{s} also runs one of your commands, which takes it", .{written}) catch null;
+        if (config.actionOn(layers, vt, combo, mine)) |other|
+            return std.fmt.bufPrint(out, "{s} is also {s}", .{ written, binds.action_titles[@backingInt(other)] }) catch null;
+    }
+    return null;
 }
 
 /// Sets `key` under its present name, in place of its older one. False when
@@ -806,5 +866,14 @@ test "a file broken in these ways is not passed, and an older name is a user's t
     _ = sys.unlink(path);
     var etc = ini.Document.init(a);
     defer etc.deinit();
-    try std.testing.expect(userRefusal(&etc, "colors") == null);
+    try std.testing.expect(userRefusal(&etc, 0, "colors") == null);
+}
+
+test "user-settings off for one VT refuses a user's write there and only there" {
+    const a = std.testing.allocator;
+    var etc = ini.Document.init(a);
+    defer etc.deinit();
+    _ = try etc.set("vt:3", "user-settings", "false");
+    try std.testing.expect(userRefusal(&etc, 3, "color-scheme") != null);
+    try std.testing.expect(userRefusal(&etc, 2, "color-scheme") == null);
 }

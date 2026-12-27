@@ -37,11 +37,11 @@ from the layer below applies. A file that cannot be read at all (not TOML) leave
 read from it in effect.
 .PP
 Users may set only how the console looks and feels (status bar and clock, colours, cursor, scrollbar,
-padding, font\-size, scale, visual\-bell, blank\-timeout, key repeat, mouse, scrollback\-lines, font,
-fallback\-fonts, mode, display, osc52, screenshot\-dir, record\-dir, record\-max\-minutes, background\-image, background\-opacity, bind\-*, clock\-overlay*, and [commands]). A user's commands run with that user's rights. Files a user
+padding, font\-size, scale, visual\-bell, blank\-timeout, blank\-power\-off, key repeat, mouse, shared\-clipboard, drop\-down\-height, scrollback\-lines, font,
+fallback\-fonts, mode, display, osc52, screenshot\-dir, record\-dir, record\-max\-minutes, record\-audio, background\-image, background\-opacity, bind\-* except bind\-next\-screen, clock\-overlay*, and [commands]). A user's commands run with that user's rights. Files a user
 names (fonts, a background picture) are read with that user's rights. Settings that choose a program run
 or a file read with the console's rights
-(login\-program, issue\-file, term, colorterm, fallback, locked, image\-memory, image\-max\-megapixels, log\-level,
+(login\-program, issue\-file, term, colorterm, fallback, locked, image\-memory, image\-max\-megapixels, image\-shared\-memory, log\-level,
 login\-preserve\-env, user\-settings, minimal) are the administrator's. The key
 .B locked
 takes further settings away from users, for example
@@ -80,7 +80,7 @@ Font files (PSF or TrueType), separated by commas or spaces, for characters the 
 .B font\-size
 (default 0)
 .br
-Height of a character cell in pixels. The built\-in font comes in 16, 24, 32 and 64; a TrueType font takes any size. 0 chooses from the screen's physical size: at least 24, or 16 on a screen too small for 80x24 characters at 24. A PSF font (the ones in /usr/share/consolefonts) has a fixed size of its own, so font\-size does not change it: choose another font file for another size (CyrSlav\-Terminus20x10 is 20 pixels high, for example).
+Height of a character cell in pixels, 0 to 128. The built\-in font comes in 16, 24, 32 and 64; a TrueType font takes any size. 0 chooses from the screen's physical size: at least 24, or 16 on a screen too small for 80x24 characters at 24. A PSF font (the ones in /usr/share/consolefonts) has a fixed size of its own, so font\-size does not change it: choose another font file for another size (CyrSlav\-Terminus20x10 is 20 pixels high, for example).
 .TP
 .B scale
 (default 1)
@@ -95,7 +95,12 @@ Display mode, WIDTHxHEIGHT or WIDTHxHEIGHT@HZ, for example "1920x1080". Empty, o
 .B display
 (default (empty))
 .br
-The connector to use, by the kernel's name: HDMI\-A\-1, DP\-2, eDP\-1 and so on. `dkconsole report` lists the names. Empty: the first connected display.
+Empty: every connected monitor shows the console, mirrored. Screens of different sizes use the smallest one's resolution where they have it, and otherwise show the picture centred. A laptop's own panel is stretched to fill instead of leaving a border. To use one only, name its connector (HDMI\-A\-1, DP\-2, eDP\-1); `dkconsole report` lists the names.
+.TP
+.B monitors
+(default mirror)
+.br
+mirror: every monitor shows the same console. separate: each monitor has its own terminal and login; super+tab (bind\-next\-screen), or pushing the mouse off the side, moves the keyboard between them, and the screen without it shows a hollow cursor. Switching tty takes all of them at once. If a monitor is unplugged its login keeps running, and the same key shows it on the one left. Not for a user's own file: changing it ends the logins on the other monitors. In this mode a user's display, mode and mouse are ignored: they are for the whole machine.
 .TP
 .B login\-program
 (default (empty))
@@ -118,14 +123,14 @@ COLORTERM for the login: "truecolor" or "24bit" tell programs they may send 24\-
 A line of text on the top or bottom row of the screen, outside the terminal's rows (programs see one row fewer): off, top or bottom. It follows the terminal's colours, swapped, and is redrawn once a minute, only while its VT is on screen; off, the console never wakes for it.
 .TP
 .B status\-left
-(default {host}  tty{vt}  {help})
+(default {host}  tty{vt}  {title}  {help})
 .br
-What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} follows date\-format, {time} is HH:MM (see clock\-24h), and {help} is a reminder of the help key, Shift+F1. Anything else is shown as written; each is 200 bytes at most, and a longer one is refused.
+What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} follows date\-format, {time} is HH:MM (see clock\-24h), {help} is a reminder of the help key, Shift+F1, {battery} is the charge (+ on mains, LOW at 15% and under) and {net} the link in use (eth, wifi with signal bars, offline), both empty without the hardware, and {camera} is CAM while the webcam is on. {title} is what is running after a login: the title the program in front has set (up to 48 characters), else its name; nothing at the login prompt. While the bar or corner clock is on, a warning is also shown when the battery falls to 15% and to 5%. Anything else is shown as written; each is 200 bytes at most, and a longer one is refused.
 .TP
 .B status\-right
-(default {date}  {time})
+(default {camera}  {net}  {battery}  {date}  {time})
 .br
-What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} follows date\-format, {time} is HH:MM (see clock\-24h), and {help} is a reminder of the help key, Shift+F1. Anything else is shown as written; each is 200 bytes at most, and a longer one is refused.
+What the bar shows at its left and right ends. {host} is the host name, {vt} the VT number, {date} follows date\-format, {time} is HH:MM (see clock\-24h), {help} is a reminder of the help key, Shift+F1, {battery} is the charge (+ on mains, LOW at 15% and under) and {net} the link in use (eth, wifi with signal bars, offline), both empty without the hardware, and {camera} is CAM while the webcam is on. {title} is what is running after a login: the title the program in front has set (up to 48 characters), else its name; nothing at the login prompt. While the bar or corner clock is on, a warning is also shown when the battery falls to 15% and to 5%. Anything else is shown as written; each is 200 bytes at most, and a longer one is refused.
 .TP
 .B clock\-24h
 (default false)
@@ -195,27 +200,27 @@ Bold text in the colours 0 to 7 is drawn in 8 to 15, as the Linux console does.
 .B padding
 (default 0)
 .br
-Space kept clear around the text, in pixels, and the largest grid to use, in characters (0: as large as fits; at least 20 columns and 5 rows otherwise). The grid is centred in what is left. Useful on a TV that crops the screen edges.
+Space kept clear around the text on every side, in pixels, 0 to 500. A padding that would leave fewer than 20 columns or 5 rows is held back. The grid is centred in what is left. Useful on a TV that crops the screen edges. See max\-columns and max\-rows for the other way to keep text off the edges.
 .TP
 .B max\-columns
 (default 0)
 .br
-Space kept clear around the text, in pixels, and the largest grid to use, in characters (0: as large as fits; at least 20 columns and 5 rows otherwise). The grid is centred in what is left. Useful on a TV that crops the screen edges.
+The most columns of text to use, 0 to 1000 (0: as many as fit; a smaller number than 20 is taken as 20). The grid is centred in what is left.
 .TP
 .B max\-rows
 (default 0)
 .br
-Space kept clear around the text, in pixels, and the largest grid to use, in characters (0: as large as fits; at least 20 columns and 5 rows otherwise). The grid is centred in what is left. Useful on a TV that crops the screen edges.
+The most rows of text to use, 0 to 1000 (0: as many as fit; a smaller number than 5 is taken as 5). The grid is centred in what is left.
 .TP
 .B issue\-file
 (default /etc/issue)
 .br
-The banner shown before each login. \en \el \es \er \em \ev \eo \ed \et \eu \eU \eS \eS{VAR} and \ee are expanded; a missing file shows nothing. Empty turns the banner off.
+The banner shown before each login. \en \el \es \er \em \ev \eo \ed \et \eu \eU \eS \eS{VAR} and \ee are expanded; a missing file shows nothing. \ee alone is the ESC byte, so \ee[1m works. \ee{name} sets a colour or attribute as in agetty: reset, bold, halfbright, underline, blink, reverse, black, red, green, brown, blue, magenta, cyan, gray, lightgray, darkgray, lightred, lightgreen, yellow, lightblue, lightmagenta, lightcyan, white (for example \ee{lightcyan}sudo\ee{reset}). Put \ee{reset} after each colour. A name that is not listed is not a colour: it is dropped with the ESC byte and the rest is shown as text. Empty turns the banner off.
 .TP
 .B color\-scheme
-(default campbell)
+(default linux)
 .br
-The colours the text uses: a built\-in scheme (linux, campbell, one\-half\-dark, one\-half\-light, solarized\-dark, solarized\-light, tango\-dark, tango\-light, breeze, xterm, dracula, gruvbox\-dark, nord, monokai, tomorrow\-night, catppuccin\-mocha), or the name of a scheme file, NAME.toml, in ~/.config/dkterm/schemes (the logged\-in user's own, read with that user's rights), /etc/dkterm/schemes or /usr/share/dkterm/schemes. The first found wins, in that order, and a file named like a built\-in scheme replaces it. A file has background, foreground and ansi (16 colours, each "#rrggbb"); a file that is too large or wrong is passed over and logged. A name that is neither gives the default. The scheme is read when the settings are, so a changed file applies at the next login or settings change. The older name `colors` still works.
+The colours the text uses: a built\-in scheme (linux, campbell, one\-half\-dark, one\-half\-light, solarized\-dark, solarized\-light, tango\-dark, tango\-light, breeze, xterm, dracula, gruvbox\-dark, nord, monokai, tomorrow\-night, catppuccin\-mocha), or the name of a scheme file, NAME.toml, in ~/.config/dkterm/schemes (the logged\-in user's own, read with that user's rights), /etc/dkterm/schemes or /usr/share/dkterm/schemes. The first found wins, in that order, and a file named like a built\-in scheme replaces it. A file has background, foreground and ansi (16 colours, each "#rrggbb"); a file that is too large or wrong is passed over and logged. A name that is neither gives linux. A changed scheme file applies at once. linux is the Linux kernel console's own VGA palette (black 000000, red AA0000, white AAAAAA, bright white FFFFFF; background 000000, foreground AAAAAA); campbell is the softer Windows Terminal palette, which was the default up to 0.7.0\-rc6. foreground, background, cursor\-color and palette replace single colours of the scheme. The older name `colors` still works.
 .TP
 .B cursor\-style
 (default block)
@@ -225,7 +230,7 @@ The cursor's shape unless a program chooses one: block, bar or underline.
 .B scrollback\-lines
 (default 2000)
 .br
-Lines kept for Shift+PageUp; 0 keeps none. History is dropped a block at a time, so the number kept can be a few hundred more or less.
+Lines kept for Shift+PageUp, 0 to 100000; 0 keeps none. History is dropped a block at a time, so the number kept can be a few hundred more or less.
 .TP
 .B scrollbar
 (default auto)
@@ -255,27 +260,37 @@ How much the console writes to standard error, where the init system collects it
 .B image\-memory
 (default 256)
 .br
-The most image data (kitty graphics) the terminal stores, in megabytes; 0 turns the protocol off. A picture is stored decoded (4 bytes a pixel), so a 12\-megapixel photo needs 48; one over the limit is refused with ENOMEM.
+The most image data (kitty graphics) the terminal stores, in megabytes, 0 to 4096; 0 turns the protocol off. A picture is stored decoded (4 bytes a pixel), so a 12\-megapixel photo needs 48; one over the limit is refused with ENOMEM.
 .TP
 .B image\-max\-megapixels
 (default 50)
 .br
-The largest picture (kitty graphics) the terminal will decode, in millions of pixels; a bigger one is refused ("invalid data") from its header, before anything is allocated. 8K is 33, a phone's photo 12 to 50. While a picture decodes the console waits (a 50\-megapixel PNG takes a second or so), and after a slow one the next pictures are refused for a while. A decoded picture also needs 4 bytes a pixel of image\-memory (50 megapixels: 200). Applies at once.
+The largest picture (kitty graphics) the terminal will decode, in millions of pixels, 1 to 1000; a bigger one is refused ("invalid data") from its header, before anything is allocated. 8K is 33, a phone's photo 12 to 50. While a picture decodes the console waits (a 50\-megapixel PNG takes a second or so), and after a slow one the next pictures are refused for a while. A decoded picture also needs 4 bytes a pixel of image\-memory (50 megapixels: 200). Applies at once.
+.TP
+.B image\-shared\-memory
+(default true)
+.br
+Let a program send its pictures through POSIX shared memory (kitty graphics t=s), which avoids the base64 text and the pipe; this is how dkde\-run shows a graphical program in a console. The console opens the segment with the logged\-in user's file rights (nobody's at the login prompt), copies it, and removes the name, as the protocol requires, so a program can remove any segment its own user can open. Files (t=f, t=t) are never taken. Applies at once; not a user setting.
 .TP
 .B screenshot\-dir
 (default (empty))
 .br
-Print Screen (or Shift+F3) saves a PNG of the screen here as dkconsole\-ttyN\-YYYYMMDD\-HHMMSS.png, readable by its owner only. The directory must exist. Empty: the logged\-in user's ~/Pictures (their home if there is none), written with their rights; nothing saved with nobody logged in (or as root) unless a path is set here. A path, or ~/something for a user's own directory. At most one screenshot a second.
+Print Screen (or Shift+F3) saves a PNG of the screen here as dkconsole\-ttyN\-YYYYMMDD\-HHMMSS.png, readable by its owner only. The directory must exist. Empty: the logged\-in user's ~/Pictures (their home if there is none), written with their rights; nothing saved with nobody logged in unless a path is set here. A path, or ~/something for a user's own directory. At most one screenshot a second.
 .TP
 .B record\-dir
 (default (empty))
 .br
 Shift+F4 starts and stops a video of the screen, if ffmpeg is installed (/usr/bin, /usr/local/bin or /bin). It is saved here as dkconsole\-ttyN\-YYYYMMDD\-HHMMSS.mkv, readable by its owner only, and ffmpeg runs with that user's rights. The directory must exist. Empty: the user's ~/Videos (their home if there is none). Only inside a login; logging out ends it. A red REC at the top right shows it is running. Nothing is recorded while another VT is shown or the screen is blank.
 .TP
+.B record\-audio
+(default (empty))
+.br
+Record a microphone with the video. Empty (the default): no sound. "default", or the name of a source from \fBpactl list short sources\fR (PulseAudio or PipeWire) or \fBarecord \-L\fR (ALSA, used where the user runs no sound server). The mark reads REC+MIC while sound is recorded.
+.TP
 .B record\-max\-minutes
 (default 60)
 .br
-A recording stops by itself after this many minutes.
+A recording stops by itself after this many minutes, 0 to 1440. 0 records without a limit; the limit exists so that a forgotten recording does not fill the disk.
 .TP
 .B clock\-overlay
 (default off)
@@ -285,22 +300,27 @@ A clock in a corner, with or without the status bar: off, top\-left, top\-right,
 .B clock\-overlay\-text
 (default {date}  {time})
 .br
-What the corner clock says; {host} {vt} {date} {time} are filled in. Colours and formats are the status bar's.
+What the corner clock says; {host} {vt} {date} {time} {battery} {net} are filled in. Colours and formats are the status bar's.
 .TP
 .B key\-repeat\-delay
 (default 0)
 .br
-Key repeat on every keyboard: milliseconds before a held key repeats, and repeats per second. 0 keeps the keyboard's own (the kernel's 250 ms and 33/s). Once set, a value put back to 0 takes a restart of the console to undo.
+Milliseconds a key is held before it repeats, 0 to 2000, on every keyboard. 0 keeps the keyboard's own (the kernel's 250 ms). Once set, a value put back to 0 takes a restart of the console to undo. See key\-repeat\-rate.
 .TP
 .B key\-repeat\-rate
 (default 0)
 .br
-Key repeat on every keyboard: milliseconds before a held key repeats, and repeats per second. 0 keeps the keyboard's own (the kernel's 250 ms and 33/s). Once set, a value put back to 0 takes a restart of the console to undo.
+Repeats per second of a held key, 0 to 100, on every keyboard. 0 keeps the keyboard's own (the kernel's 33/s). Once set, a value put back to 0 takes a restart of the console to undo. See key\-repeat\-delay.
 .TP
 .B mouse
 (default true)
 .br
 false ignores mice and touchpads: no pointer, no selecting, no wheel.
+.TP
+.B shared\-clipboard
+(default true)
+.br
+Text selected, or set by a program (osc52), on one console can be pasted on the other consoles the same user is logged in on. Nothing is shared at the login prompt or between users. The text is kept in /run/dkconsole, readable by root only, and removed when the user's last session ends. Off, this console keeps its own.
 .TP
 .B bind\-copy
 (default ctrl+shift+c)
@@ -357,10 +377,20 @@ Go to the oldest line kept. See bind\-copy for how keys are written.
 .br
 Go to the newest line. See bind\-copy for how keys are written.
 .TP
+.B bind\-next\-screen
+(default super+tab)
+.br
+Move the keyboard to the next monitor, with monitors = separate. With one screen the key goes to the program.
+.TP
 .B blank\-timeout
 (default 0)
 .br
-Seconds without input before the screen goes black (0: never). Any key or click wakes it and is not passed on; Shift+F2 blanks at once. The screen is drawn black; the display itself is not switched off.
+Seconds without input before the screen goes black, 0 to 86400 (0: never). Any key or click wakes it and is not passed on; Shift+F2 blanks at once. The screen is drawn black; see blank\-power\-off to put the monitor to sleep as well.
+.TP
+.B blank\-power\-off
+(default false)
+.br
+A blanked screen also puts the monitor to sleep, after blank\-timeout or on bind\-blank. Off, the screen is only drawn black and the monitor stays on. A sleeping monitor takes a few seconds to wake.
 .TP
 .B visual\-bell
 (default false)
@@ -380,7 +410,7 @@ false: the console reads nothing of a user's: not ~/.config/dkconsole/config.tom
 .B locked
 (default (empty))
 .br
-Every user may keep their own settings in ~/.config/dkconsole/config.toml (same keys, a [console] table and [vt.N] tables); they apply while that user is logged in on a console and are taken off at logout. This file stays the default. A user may set only how the console looks and feels (the status bar and clock, colors, cursor, scrollbar, padding, font\-size, scale, visual\-bell, blank\-timeout, key repeat, mouse, scrollback\-lines, font, fallback\-fonts, mode, display, osc52, screenshot\-dir, record\-dir, record\-max\-minutes, background\-image, background\-opacity, bind\-*, clock\-overlay*, and [commands]); a user's commands run with that user's rights only. `locked` takes settings away from users as well: locked = "status\-bar, blank\-timeout" `dkconsole config tui` run without sudo edits the user's own file.
+Every user may keep their own settings in ~/.config/dkconsole/config.toml (same keys, a [console] table and [vt.N] tables); they apply while that user is logged in on a console and are taken off at logout. This file stays the default. A user may set only how the console looks and feels (the status bar and clock, colors, cursor, scrollbar, padding, max\-columns, max\-rows, font\-size, scale, visual\-bell, blank\-timeout, blank\-power\-off, key repeat, mouse, shared\-clipboard, drop\-down\-height, scrollback\-lines, font, fallback\-fonts, mode, display, osc52, screenshot\-dir, record\-dir, record\-max\-minutes, record\-audio, webcam\-autostart, background\-image, background\-opacity, bind\-* except bind\-next\-screen, clock\-overlay*, and [commands]); a user's commands run with that user's rights only. `locked` takes settings away from users as well: locked = "status\-bar, blank\-timeout" `dkconsole config tui` run without sudo edits the user's own file; root edits its own with \-\-user.
 .SH FILES
 .TP
 .I /etc/dkconsole/config.toml
@@ -391,23 +421,62 @@ a user's own settings
 .TP
 .I /usr/share/dkconsole/config.example.toml
 every setting with its default and a longer description
+.SH WEBCAM
+.B bind\-webcam
+(shift+f5) turns the console into a webcam for OBS, a browser or ffmpeg, through the v4l2loopback module. That module is not part of the Linux kernel: install it for the running kernel (a package, or dkms), then
+.br
+.B modprobe v4l2loopback devices=4 exclusive_caps=1,1,1,1 card_label=dkconsole\-1,dkconsole\-2,dkconsole\-3,dkconsole\-4
+makes four devices (at boot: a line v4l2loopback in /etc/modules\-load.d/ and the same options in /etc/modprobe.d/). Each console takes the first loopback device that no other console has open (it holds a lock on it), so with several devices every tty is a camera of its own in OBS; with one device the second console to ask says every device is in use. With exclusive_caps=1 the device is a camera only while dkconsole holds it open: start the webcam, then restart OBS or add the source again.
+.B webcam\-device
+pins the console to one device instead (for /etc only; empty: the first free one).
+.B webcam\-autostart
+(false) starts it at login. It goes on while another tty is shown, shows the first monitor only, stops at logout or when the screen changes size, and costs nothing while off. Whoever may open the device sees what is on the screen.
+.B webcam\-load\-module
+(false; for /etc only) lets the console, when the webcam finds v4l2loopback not loaded, run
+.B modprobe v4l2loopback devices=4 exclusive_caps=1,1,1,1 card_label=dkconsole-1,...
+itself and try again. Nothing from any settings file goes into that command. A failure is logged.
 .SH COMMANDS
 Keys of your own, any number of them, in a table of their own:
 .PP
 .nf
 [commands]
-"ctrl+alt+b" = "run ~/bin/backup.sh"
-"ctrl+alt+t" = "type htop"
+"ctrl+alt+b" = "background ~/bin/backup.sh"
+"ctrl+alt+t" = "shell htop"
 .fi
 .PP
 A key is named as for bind\-*, and takes precedence over the console's own.
-.B run
+.B background
 starts the command with /bin/sh as the logged\-in user, in their home, with its output thrown away; if it is not found, not executable or fails, a box says so with the last line it printed (Esc or Enter closes it), and logging out ends it.
+.B shell
+sends the text to the terminal followed by Enter, so it runs in the current shell. Both work only inside a login.
+.B run
+and
 .B type
-sends the text to the terminal followed by Enter. Both work only inside a login.
+are older words for the same two.
+.PP
+In a key's name, ctrl, alt, shift and super are joined with + and the key comes last. f1\-f12, printscreen and pause need no modifier; insert, delete, home, end, pageup, pagedown, up, down, left and right need one; a\-z, 0\-9, space, enter, tab, escape and backspace need ctrl, alt or super. Ctrl+Alt+Del and Ctrl+Alt+F1\-F12 are the kernel's; most keymaps switch tty with Alt+F1\-F12 and Alt+Left/Right too.
 .PP
 The system file's commands apply to everyone. A user's own come first, and "none" turns one of the system's off. locked = "commands" keeps users from adding any. From a shell:
 .B dkconsole config set commands.ctrl+alt+b
-"run ~/bin/backup.sh".
+"background ~/bin/backup.sh".
+.PP
+"ctrl+alt+o" = "app obs" opens a graphical program full screen, for those without a desktop. It runs as the logged\-in user on a free tty from 7 up, and the console comes back when it exits; Ctrl+Alt+Fn switches between the two meanwhile, and the key again returns to the program. It is drawn by
+.B dkde\-run
+if installed, and otherwise by
+.BR cage .
+One at a time; it ends with the login. Needs the console to run as root and
+.BR su (1)
+to open a session, and on a second screen of its own (monitors = separate) it cannot be started.
+
 .SH SEE ALSO
 .BR dkconsole (1)
+.TP
+.B bind\-drop\-down
+(default f12)
+.br
+Show or hide the drop\-down terminal: a second terminal over the top of the screen, logged in (login \-f, no password) as who is logged in on this console, with what runs underneath going on. It takes the keyboard while shown. Copy, paste and scrollback work in it. It is started when first asked for, keeps its shell while hidden, and ends with its shell or at logout. Nothing happens at the login prompt. none: no key, so no drop\-down.
+.TP
+.B drop\-down\-height
+(default 50)
+.br
+How much of the terminal's rows the drop\-down covers, in percent, 20 to 90.

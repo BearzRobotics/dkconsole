@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
 ### New
 
@@ -8,6 +8,158 @@
   A changed scheme file applies at once. In `config tui`, Enter on `color-scheme` cycles through the built-in schemes and the scheme files there are.
 - **`minimal`** (the administrator's, **on by default**): until someone has logged in, the console uses only its built-in font and colour schemes and shows no background picture, so it parses no font, picture or scheme file before the login. The issue file is still shown. Logging in applies the settings as usual; logging out goes back. **A change for a system that sets `font`, `fallback-fonts`, `background-image` or a scheme file in `/etc/dkconsole/config.toml`:** they now show only after a login; set `minimal = false` for the old behaviour.
 - **`user-settings = false`** (the administrator's, in `/etc/dkconsole/config.toml`) stops the console reading anything of a user's: their settings file, their colour schemes, and the fonts, pictures and commands those name. `config set --user` then says it would have no effect.
+
+### Fixed
+
+- A font the administrator names is read by a child process that is given up on after 3 seconds, as a
+  user's already was. A font on a drive that hangs (a network mount, a stuck disk) no longer holds the
+  console, and with it every VT switch.
+
+## 0.7.0-rc12
+
+- `/etc/issue` colours: `\e{lightcyan}`, `\e{yellow}`, `\e{reset}` and the other names agetty knows now draw
+  in colour (bold, underline and the rest too). They were shown as text (`lightcyan}`, `reset}`).
+
+## 0.7.0-rc11
+
+- A drop-down terminal: F12 (`bind-drop-down`) shows or hides a second terminal over the top of the screen,
+  logged in as who is logged in there, while the program underneath goes on. `drop-down-height` sets how much
+  it covers. It is started when first asked for and ends with the session.
+
+## 0.7.0-rc10
+
+- A console held with Scroll Lock no longer looks hung: it says HELD at the top right, and typing lets the
+  output go on, as pressing Scroll Lock again does.
+
+## 0.7.0-rc9
+
+- `shared-clipboard` (on by default): text copied on one console can be pasted on the others the same user is
+  logged in on. It is kept in `/run/dkconsole`, readable by root only, until the user's last session ends.
+- `blank-power-off` (off by default): a blanked screen also puts the monitor to sleep.
+- A `background-image` on a slow disk (one mounted on first use, say) no longer holds up the login prompt and
+  the keyboard: it is read in a process of its own and appears when ready.
+- Letter shortcuts work on layouts that put letters on punctuation keys: on Dvorak, Ctrl+Shift+V did not paste.
+- A keyboard that went away while another device appeared no longer leaves Shift, Ctrl, Alt or a mouse button
+  held, nor does one unplugged with keys that were already down when the console came to the front.
+- The Caps Lock and Num Lock lamps follow the keys.
+- A command that ignores the signal it gets at logout is killed 3 seconds later, instead of running on and
+  keeping one of the four command places.
+- An ffmpeg that stops by itself during a recording is noticed at once and its error logged, and a stalled
+  one no longer puts off `record-max-minutes`.
+- A screenshot with a long directory path saves, or says why not.
+- With separate screens and no screen holding the keyboard, moving the mouse no longer hands it to another.
+- `~/Pictures` and `~/Videos` are found in a home that root cannot look into (NFS with root squashed).
+- The console no longer watches a home directory that has just failed to answer, live settings reload keeps
+  working after `/etc/dkconsole` is replaced, and pasted text is wiped from memory.
+- A `locked` list that cannot be read (an array) locks every setting instead of none, and `config` and the
+  menu honour a `[vt.N] locked`.
+- A one-pixel-high font with the underline cursor no longer crashes the console.
+- `config --user` is refused under `sudo` with your own home, system settings are readable by everyone
+  whatever root's umask is, and a held lock on the settings directory delays a save by 5 seconds instead of
+  for ever.
+- `report` strips control codes from device names, and console fonts are listed once.
+- The status bar names what is running: the new `{title}` field is the title the program in front has set
+  (OSC 0 or 2), else its name; it is empty at the login prompt. The default `status-left` is now
+  `{host}  tty{vt}  {title}  {help}`. A config that sets `status-left` needs `{title}` added.
+- Characters no font has are drawn by the console instead of as a box: block and quadrant elements,
+  shades, braille, and the prompt, bullet, spinner and check marks terminal programs use. With a console
+  font such as Terminus, Claude Code and similar programs now show correctly.
+
+## 0.7.0-rc8
+
+- `dkconsole recovery status` exits 1, not 0, when the crash records are there but the caller may not read them
+  (it says to use sudo). A script can now tell "nothing to report" from "could not look".
+
+Documentation audit (the manual pages, the example config and the README now match the code; the audit standard is
+in `ai/DOCUMENTATION.md`):
+
+- `dkconsole(1)`: `--screen`, `recovery status [--vt N]`, Shift+F5 (webcam) and Super+Tab, the settings menu's keys,
+  the log and crash-record files, `DKCONSOLE_CONFIG`, `DKCONSOLE_DATA_DIR` and `NO_COLOR`, a DIAGNOSTICS section
+  (fallback, the SELinux label), and exit status 0 for `report`.
+- `dkconsole.toml(5)` and `config.example.toml`: the range of every number setting (`font-size`, `padding`,
+  `max-columns`, `max-rows`, `scrollback-lines`, `key-repeat-*`, `blank-timeout`, `record-max-minutes`, `image-*`),
+  what a value that is out of range does, the order of the layers, `record-max-minutes = 0`, the rc6 webcam
+  behaviour (several devices, one per tty), `webcam-autostart` among the settings a user may set, and separate
+  descriptions for `padding`, `max-columns`, `max-rows`, `key-repeat-delay` and `key-repeat-rate`.
+- README: `bind-webcam` and `bind-next-screen` in the list of key names, and how to make service files for a VT
+  above 9.
+
+## 0.7.0-rc7
+
+- New colour scheme `linux`, the Linux kernel console's VGA palette (background `000000`, text `AAAAAA`,
+  red `AA0000`, bright white `FFFFFF`), and it is the **default** `color-scheme`. Campbell's colours read as
+  grey, pink and cream next to the plain console. A config that sets no `color-scheme` changes look on
+  update; `color-scheme = "campbell"` keeps the old one. A name that is not a scheme now gives `linux`.
+  Comes with dkterm 0.4.0.
+- Documentation: the README's status and the license of dkterm were out of date; the settings menu help,
+  `dkconsole.toml(5)` and `config.example.toml` list the new scheme.
+
+## 0.7.0-rc6
+
+- `record-max-minutes = 0` records without a time limit.
+- New setting `webcam-load-module` (default false, administrator's only): load v4l2loopback with modprobe when
+  the webcam finds it missing. A webcam that did not start is now logged.
+- Each console takes a loopback device no other console has open (`flock`), so several ttys can be webcams at
+  once, each its own camera in OBS (load the module with `devices=4`).
+- The tests no longer start the real user's webcam (they read the user's settings).
+- The reboot key logs the key code and keymap table when it fires.
+
+## 0.7.0-rc5
+
+- Pictures by shared memory (kitty graphics `t=s`) are taken, as well as direct ones. The segment is
+  opened with the logged-in user's file rights and removed by the console once read. Files (`t=f`,
+  `t=t`) stay refused.
+- A program that set mode 1004 is told with `ESC [ I` and `ESC [ O` when the keyboard comes to the
+  console and leaves it, a switch to another VT included. Nothing is sent when the mode is turned on.
+- New setting `image-shared-memory` (default true, administrator's only) turns the shared-memory
+  pictures off.
+
+## 0.7.0-rc4
+
+- The webcam, screenshot and recording keys now say on screen why they did nothing: v4l2loopback not
+  loaded, no device, the wrong or an unreadable device; no permission or no room for a screenshot; a
+  full disk, a missing directory or a sound server that is not running for a recording. Before, most
+  of these were in the log only.
+
+## 0.7.0-rc3
+
+- Shift+F5 turns the console into a webcam (needs the out-of-tree v4l2loopback module, installed and
+  loaded with `exclusive_caps=1`), so OBS and the like can record or
+  stream it; it goes on while another tty is shown. `CAM` in the status bar says it is on.
+- A console that is not allowed to open any keyboard (a security policy, as a rule) hands its tty to
+  the plain getty, instead of showing a cursor that takes no keys.
+- `app obs` in `[commands]` (or "full screen" in the shortcut form) opens one graphical program on a
+  tty of its own and comes back when it exits. Needs dkde-run or cage.
+- Mirrored onto a smaller monitor, a laptop's panel is now stretched to fill, with no black border.
+- The status bar shows the network link and the battery charge: `{net}` and `{battery}`, in the default
+  `status-right`. A warning is shown when the battery falls to 15% and to 5%. A config that sets
+  `status-right` itself needs the two names added.
+
+## 0.7.0-rc2
+
+- Every monitor connected to the graphics card now shows the console, mirrored; before, only the first
+  did. `display` still picks one. A monitor plugged in or out is noticed as it happens.
+- `monitors = "separate"` gives each monitor its own terminal and login. Super+Tab (`bind-next-screen`)
+  moves the keyboard between them.
+- Making a shortcut in the menu is a small form: the key (press it, on a `dkconsole` terminal), whether
+  it runs in the current shell or in the background, and the command. The key names are listed beside it.
+- The menu and `config set` say when a key is already in use, by the console or a command, and refuse the
+  kernel's.
+- Commands are written `shell ...` and `background ...`. `type` and `run` still work.
+- `record-audio` records a microphone with the video. Off by default.
+- A root login is a session like any other: Print Screen and recording save under `/root`, and root's
+  own settings are `/root/.config/dkconsole/config.toml`.
+- In the menu, `t` chooses one tty to give settings of its own, such as a background picture.
+- With util-terminal installed, Tab in the menu's picture browser shows the picture before it is chosen.
+
+## 0.7.0-rc1
+
+- The screen layout, status bar, corner clock, scroll bar, background, key help, command popup, selection
+  and copy mode are now a module, `dkconsole-ui`, that other programs can use. The console should look
+  and behave as it did.
+- Letters a font lacks are no longer boxes when the font is not the size of a built-in one (such as 14
+  pixels tall): the built-in letter is fitted into the cell.
+- A command stopped just as it starts, by logging out, no longer keeps running.
 
 ## 0.6.0
 

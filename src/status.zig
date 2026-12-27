@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! The text of the status bar: a template with `{host}`, `{vt}`, `{date}` and
-//! `{time}` filled in. Pure apart from `now`, which reads the clock.
+//! The text of the status bar: a template with `{host}`, `{vt}`, `{date}`,
+//! `{time}` and so on filled in. Pure apart from `now`, which reads the clock.
 
 const std = @import("std");
 
@@ -63,6 +63,13 @@ pub const Fields = struct {
     style: Style = .{},
     /// What `{help}` says; the console puts the bound keys here.
     help: []const u8 = "Shift+F1 or Ctrl+Alt+H: help",
+    /// What `{camera}` says: that the screen is being sent to a webcam, or nothing.
+    camera: []const u8 = "",
+    /// What `{battery}` and `{net}` say; empty on a machine with neither.
+    battery: []const u8 = "",
+    net: []const u8 = "",
+    /// What `{title}` says: what is running, by the title it set or its name.
+    title: []const u8 = "",
 };
 
 /// The host name goes into `host_buf`; the time is the local time.
@@ -111,20 +118,36 @@ fn expandTo(w: *std.Io.Writer, template: []const u8, f: Fields) !void {
             return;
         };
         const name = template[i + 1 .. end];
+        const before = w.end;
         if (std.mem.eql(u8, name, "host")) {
             try w.writeAll(f.host);
         } else if (std.mem.eql(u8, name, "vt")) {
-            try w.print("{d}", .{f.vt});
+            // 0 is no virtual terminal, as in a window: "tty{vt}" then says nothing at all.
+            if (f.vt != 0) try w.print("{d}", .{f.vt}) else if (std.mem.endsWith(u8, w.buffered(), "tty")) {
+                w.end -= 3;
+            }
         } else if (std.mem.eql(u8, name, "help")) {
             try w.writeAll(f.help);
         } else if (std.mem.eql(u8, name, "date")) {
             try writeDate(w, f);
         } else if (std.mem.eql(u8, name, "time")) {
             try writeTime(w, f);
+        } else if (std.mem.eql(u8, name, "battery")) {
+            try w.writeAll(f.battery);
+        } else if (std.mem.eql(u8, name, "camera")) {
+            try w.writeAll(f.camera);
+        } else if (std.mem.eql(u8, name, "net")) {
+            try w.writeAll(f.net);
+        } else if (std.mem.eql(u8, name, "title")) {
+            try w.writeAll(f.title);
         } else {
             try w.writeAll(template[i .. end + 1]);
         }
         i = end + 1;
+        // A field with nothing to say leaves no gap behind it.
+        if (w.end == before and (std.mem.eql(u8, name, "battery") or std.mem.eql(u8, name, "net") or std.mem.eql(u8, name, "camera") or std.mem.eql(u8, name, "title"))) {
+            while (i < template.len and template[i] == ' ') i += 1;
+        }
     }
 }
 
@@ -157,6 +180,52 @@ test "fields fill in" {
     var buf: [64]u8 = undefined;
     try testing.expectEqualStrings("bearz  tty3", expand(&buf, "{host}  tty{vt}", sample));
     try testing.expectEqualStrings("2026-12-05  13:07", expand(&buf, "{date}  {time}", sample));
+}
+
+test "{battery} and {net}, and no gap when there is neither" {
+    var buf: [64]u8 = undefined;
+    var f = sample;
+    try testing.expectEqualStrings("13:07", expand(&buf, "{net}  {battery}  {time}", f));
+    f.battery = "bat 50%";
+    try testing.expectEqualStrings("bat 50%  13:07", expand(&buf, "{net}  {battery}  {time}", f));
+}
+
+test "{title}, and no gap when nothing runs" {
+    var buf: [64]u8 = undefined;
+    var f = sample;
+    try testing.expectEqualStrings("tty3  help", expand(&buf, "tty{vt}  {title}  help", f));
+    f.title = "vim";
+    try testing.expectEqualStrings("tty3  vim  help", expand(&buf, "tty{vt}  {title}  help", f));
+}
+
+/// A program's title or name, fit for the bar: whole characters, no control codes, and at most
+/// `max_title_chars` of them.
+pub fn cleanTitle(out: []u8, text: []const u8) []const u8 {
+    var view = std.unicode.Utf8View.init(text) catch return "";
+    var it = view.iterator();
+    var len: usize = 0;
+    var chars: usize = 0;
+    while (it.nextCodepointSlice()) |piece| {
+        const cp = std.unicode.utf8Decode(piece) catch break;
+        if (cp < 0x20 or (cp >= 0x7F and cp < 0xA0)) continue;
+        if (chars == max_title_chars or len + piece.len > out.len) break;
+        @memcpy(out[len..][0..piece.len], piece);
+        len += piece.len;
+        chars += 1;
+    }
+    return std.mem.trim(u8, out[0..len], " ");
+}
+
+pub const max_title_chars = 48;
+
+test "a title is cut to whole characters and loses control codes" {
+    var buf: [192]u8 = undefined;
+    try testing.expectEqualStrings("ab", cleanTitle(&buf, " a\x1b\nb "));
+    try testing.expectEqualStrings("", cleanTitle(&buf, "\xff\xfe"));
+    const long: [100]u8 = @splat('x');
+    try testing.expectEqual(@as(usize, max_title_chars), cleanTitle(&buf, &long).len);
+    var small: [4]u8 = undefined;
+    try testing.expectEqualStrings("\u{2733}", cleanTitle(&small, "\u{2733}\u{2733}"));
 }
 
 test "{help} reminds of the help key" {
@@ -217,4 +286,11 @@ test "now reads a plausible clock and host name" {
     try testing.expect(f.month >= 1 and f.month <= 12);
     try testing.expect(f.weekday <= 6 and f.second <= 59);
     try testing.expect(f.host.len > 0);
+}
+
+test "with no virtual terminal, the tty is not named" {
+    var out: [64]u8 = undefined;
+    var f = sample;
+    f.vt = 0;
+    try std.testing.expectEqualStrings("bearz  /", expand(&out, "{host} tty{vt} /{vt}", f));
 }

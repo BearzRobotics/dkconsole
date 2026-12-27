@@ -109,6 +109,9 @@ const FbCmd2 = extern struct {
     modifier: [4]u64 = @splat(0),
 };
 const PageFlip = extern struct { crtc_id: u32, fb_id: u32, flags: u32, reserved: u32 = 0, user_data: u64 = 0 };
+const ObjProperties = extern struct { props_ptr: u64 = 0, values_ptr: u64 = 0, count: u32 = 0, obj_id: u32, obj_type: u32 };
+const Property = extern struct { values_ptr: u64 = 0, blobs_ptr: u64 = 0, prop_id: u32, flags: u32 = 0, name: [32]u8 = @splat(0), count_values: u32 = 0, count_blobs: u32 = 0 };
+const SetConnectorProperty = extern struct { value: u64, prop_id: u32, connector_id: u32 };
 const Version = extern struct {
     major: c_int = 0,
     minor: c_int = 0,
@@ -121,6 +124,8 @@ const Version = extern struct {
     desc: usize = 0,
 };
 const GetCap = extern struct { capability: u64, value: u64 = 0 };
+const CreateLease = extern struct { object_ids: u64, object_count: u32, flags: u32, lessee_id: u32 = 0, fd: u32 = 0 };
+const RevokeLease = extern struct { lessee_id: u32 };
 const Event = extern struct { type: u32, length: u32 };
 
 /// How many of the events in `bytes` say that the flip numbered `wanted` is done. Flips queued before
@@ -154,9 +159,16 @@ const IOCTL_CREATE_DUMB = iowr(0xB2, CreateDumb);
 const IOCTL_MAP_DUMB = iowr(0xB3, MapDumb);
 const IOCTL_DESTROY_DUMB = iowr(0xB4, DestroyDumb);
 const IOCTL_ADDFB2 = iowr(0xB8, FbCmd2);
+const IOCTL_SETPROPERTY = iowr(0xAB, SetConnectorProperty);
+const IOCTL_GETPROPERTY = iowr(0xAA, Property);
+const IOCTL_OBJ_GETPROPERTIES = iowr(0xB9, ObjProperties);
+const IOCTL_CREATE_LEASE = iowr(0xC6, CreateLease);
+const IOCTL_REVOKE_LEASE = iowr(0xC9, RevokeLease);
 
 const DRM_CAP_DUMB_BUFFER = 1;
 const DRM_MODE_CONNECTED = 1;
+const DRM_MODE_OBJECT_CONNECTOR = 0xc0c0c0c0;
+const DRM_MODE_SCALE_FULLSCREEN = 1;
 const DRM_MODE_TYPE_PREFERRED = 1 << 3;
 const DRM_MODE_FLAG_INTERLACE = 1 << 4;
 const DRM_MODE_FLAG_DBLSCAN = 1 << 5;
@@ -190,6 +202,8 @@ pub const Output = struct {
     mm_height: u32,
     connector_type: u32 = 0,
     connector_type_id: u32 = 0,
+    /// A built-in panel given a smaller mode than its own, to be stretched over all of it.
+    stretched: bool = false,
 
     pub fn width(self: Output) u32 {
         return self.mode.hdisplay;
@@ -199,26 +213,84 @@ pub const Output = struct {
     }
 };
 
-pub const Buffer = struct {
-    handle: u32,
-    fb_id: u32,
-    pitch: u32,
-    size: usize,
-    width: u32,
-    height: u32,
-    pixels: []align(4096) u8,
+pub const Buffer = @import("canvas.zig").Canvas;
 
-    pub fn row(self: *const Buffer, y: u32) []u32 {
-        const bytes = self.pixels[@as(usize, y) * self.pitch ..][0 .. self.width * 4];
-        return @alignCast(std.mem.bytesAsSlice(u32, bytes));
+/// More screens than this on one card are left alone.
+pub const max_screens = 4;
+
+pub const Screen = struct {
+    out: Output,
+    /// Where in the frame buffer this screen starts reading.
+    x: u32 = 0,
+    y: u32 = 0,
+    /// False once its mode could not be set.
+    live: bool = true,
+};
+
+/// The screens showing the console, mirrored: one picture in one frame buffer, which each screen
+/// reads from where the picture comes out centred. The picture fits the smallest of them.
+pub const Screens = struct {
+    list: [max_screens]Screen = undefined,
+    len: usize = 0,
+    /// The picture's size, and where it is in the frame buffer.
+    w: u32 = 0,
+    h: u32 = 0,
+    x: u32 = 0,
+    y: u32 = 0,
+    fb_w: u32 = 0,
+    fb_h: u32 = 0,
+    /// How tall the picture is on the first screen, for choosing a font.
+    mm_height: u32 = 0,
+
+    pub fn width(self: *const Screens) u32 {
+        return self.w;
+    }
+    pub fn height(self: *const Screens) u32 {
+        return self.h;
+    }
+
+    pub fn slice(self: *Screens) []Screen {
+        return self.list[0..self.len];
+    }
+
+    /// `outputs` is not empty, and no longer than `max_screens`.
+    pub fn arrange(outputs: []const Output) Screens {
+        var s: Screens = .{ .len = outputs.len, .w = outputs[0].width(), .h = outputs[0].height() };
+        for (outputs) |o| {
+            s.w = @min(s.w, o.width());
+            s.h = @min(s.h, o.height());
+            s.fb_w = @max(s.fb_w, o.width());
+            s.fb_h = @max(s.fb_h, o.height());
+        }
+        s.x = (s.fb_w - s.w) / 2;
+        s.y = (s.fb_h - s.h) / 2;
+        for (outputs, 0..) |o, i| s.list[i] = .{ .out = o, .x = (s.fb_w - o.width()) / 2, .y = (s.fb_h - o.height()) / 2 };
+        const first = outputs[0];
+        s.mm_height = if (first.height() == 0) 0 else @intCast(@as(u64, first.mm_height) * s.h / first.height());
+        return s;
+    }
+
+    /// The part of a frame buffer the picture is drawn in.
+    pub fn picture(self: *const Screens, b: Buffer) Buffer {
+        var p = b;
+        p.width = self.w;
+        p.height = self.h;
+        p.pixels = @alignCast(b.pixels[@as(usize, self.y) * b.pitch + @as(usize, self.x) * 4 ..]);
+        return p;
     }
 };
 
 pub const Device = struct {
     fd: c_int,
     master: bool = false,
+    /// errno of the last failed mode set, for the log.
+    last_errno: c_int = 0,
     /// The mode `probe` looks for first (the `mode` setting).
     want: ModeRequest = .{},
+    /// Each screen is to have its own picture, so each keeps its own resolution.
+    separate: bool = false,
+    /// Set once a panel would not stretch: it keeps its own mode, with the picture centred.
+    no_stretch: bool = false,
     /// The connector name asked for (`display` setting); empty means the first connected one.
     display: [24]u8 = undefined,
     display_len: u8 = 0,
@@ -273,6 +345,9 @@ pub const Device = struct {
 
     pub fn setMaster(self: *Device) void {
         self.master = call(self.fd, IOCTL_SET_MASTER, null);
+        // Without it a mode set fails (EACCES or EBUSY) while another program, such as a compositor
+        // that was not told to let go of the card, still holds it.
+        if (!self.master) log.warn("cannot become the master of the display device (errno {d}); another program holds it", .{sys.errno()});
     }
 
     pub fn dropMaster(self: *Device) void {
@@ -387,18 +462,78 @@ pub const Device = struct {
         return error.NoOutput;
     }
 
-    /// Find the wanted (`display`) or else first connected connector, its mode
-    /// and a CRTC for it. A name that matches nothing, a typo or an unplugged
-    /// monitor, must not leave the console without a screen.
-    pub fn probe(self: *Device, allocator: std.mem.Allocator) Error!Output {
+    /// The screens to show the console on: the one the `display` setting names, or else every
+    /// connected one. A name that matches nothing, a typo or an unplugged monitor, must not leave
+    /// the console without a screen.
+    pub fn probe(self: *Device, allocator: std.mem.Allocator) Error!Screens {
         const want = self.wantedDisplay();
         if (want.len > 0) {
-            if (self.probeNamed(allocator, want)) |out| return out else |e| {
+            if (self.probeNamed(allocator, want)) |out| return .arrange(&.{out}) else |e| {
                 if (e != error.NoOutput) return e;
-                log.warn("no connected display is named {s} (see `dkconsole report` for the names); using the first one", .{want});
+                log.warn("no connected display is named {s} (see `dkconsole report` for the names); showing on every display", .{want});
             }
         }
-        return self.probeNamed(allocator, "");
+        var found: [max_screens]Output = undefined;
+        const n = try self.probeAll(allocator, &found);
+        return .arrange(found[0..n]);
+    }
+
+    /// Every connected connector that can have a CRTC of its own.
+    fn probeAll(self: *Device, allocator: std.mem.Allocator, found: *[max_screens]Output) Error!usize {
+        const res = try self.readResources(allocator);
+        defer res.deinit(allocator);
+
+        // Screens of different sizes all take the smallest one's resolution, where they have it, so
+        // that the picture fills them.
+        var common: ModeRequest = self.want;
+        // That mode's timings, for a panel that does not list it.
+        var shared: ?ModeInfo = null;
+        var connected: usize = 0;
+        if (common.w == 0 and !self.separate) {
+            var smallest: u32 = std.math.maxInt(u32);
+            for (res.connectors[0..res.connector_count]) |cid| {
+                const conn = self.readConnector(allocator, cid) orelse continue;
+                defer conn.deinit(allocator);
+                if (conn.info.connection != DRM_MODE_CONNECTED) continue;
+                const m = pickMode(conn.modes[0..conn.mode_count]) orelse continue;
+                const area = @as(u32, m.hdisplay) * m.vdisplay;
+                if (area < smallest) {
+                    smallest = area;
+                    common = .{ .w = m.hdisplay, .h = m.vdisplay };
+                }
+            }
+        }
+        if (common.w != 0 and !self.separate) {
+            for (res.connectors[0..res.connector_count]) |cid| {
+                const conn = self.readConnector(allocator, cid) orelse continue;
+                defer conn.deinit(allocator);
+                if (conn.info.connection != DRM_MODE_CONNECTED) continue;
+                connected += 1;
+                if (shared == null) shared = findMode(conn.modes[0..conn.mode_count], common);
+            }
+        }
+
+        var n: usize = 0;
+        for (res.connectors[0..res.connector_count]) |cid| {
+            if (n == max_screens) break;
+            const conn = self.readConnector(allocator, cid) orelse continue;
+            defer conn.deinit(allocator);
+            const c = conn.info;
+            if (c.connection != DRM_MODE_CONNECTED or conn.mode_count == 0) continue;
+            const modes = conn.modes[0..conn.mode_count];
+            const fill: ?ModeInfo = if (connected > 1 and !self.no_stretch and isPanel(c.connector_type)) stretchMode(modes, shared) else null;
+            const mode = fill orelse findMode(modes, common) orelse pickModeFor(modes, self.want) orelse continue;
+            var taken: [max_screens]u32 = undefined;
+            for (found[0..n], 0..) |o, i| taken[i] = o.crtc_id;
+            const crtc = self.pickCrtc(c.encoder_id, conn.encoders[0..conn.encoder_count], res.crtcs[0..res.crtc_count], taken[0..n]) orelse {
+                var nb: [32]u8 = undefined;
+                log.warn("{s}: the card has no CRTC left for this display", .{connectorName(&nb, c.connector_type, c.connector_type_id)});
+                continue;
+            };
+            found[n] = .{ .connector_id = cid, .crtc_id = crtc, .mode = mode, .mm_width = c.mm_width, .mm_height = c.mm_height, .connector_type = c.connector_type, .connector_type_id = c.connector_type_id, .stretched = fill != null };
+            n += 1;
+        }
+        return if (n == 0) error.NoOutput else n;
     }
 
     /// The first connected connector named `want_name`, or any when empty.
@@ -416,7 +551,7 @@ pub const Device = struct {
                 if (!std.mem.eql(u8, connectorName(&nb, c.connector_type, c.connector_type_id), want_name)) continue;
             }
             const mode = pickModeFor(conn.modes[0..conn.mode_count], self.want) orelse continue;
-            const crtc = self.pickCrtc(c.encoder_id, conn.encoders[0..conn.encoder_count], res.crtcs[0..res.crtc_count]) orelse continue;
+            const crtc = self.pickCrtc(c.encoder_id, conn.encoders[0..conn.encoder_count], res.crtcs[0..res.crtc_count], &.{}) orelse continue;
             return .{ .connector_id = cid, .crtc_id = crtc, .mode = mode, .mm_width = c.mm_width, .mm_height = c.mm_height, .connector_type = c.connector_type, .connector_type_id = c.connector_type_id };
         }
         return error.NoOutput;
@@ -492,20 +627,38 @@ pub const Device = struct {
         }
     }
 
-    fn pickCrtc(self: *Device, current_encoder: u32, conn_encoders: []const u32, crtcs: []const u32) ?u32 {
+    fn pickCrtc(self: *Device, current_encoder: u32, conn_encoders: []const u32, crtcs: []const u32, taken: []const u32) ?u32 {
         // The CRTC already driving the connector keeps it, so there is no flicker.
         if (current_encoder != 0) {
             var e: GetEncoder = .{ .encoder_id = current_encoder };
-            if (call(self.fd, IOCTL_GETENCODER, &e) and e.crtc_id != 0) return e.crtc_id;
+            if (call(self.fd, IOCTL_GETENCODER, &e) and e.crtc_id != 0 and std.mem.indexOfScalar(u32, taken, e.crtc_id) == null) return e.crtc_id;
         }
         for (conn_encoders) |eid| {
             var e: GetEncoder = .{ .encoder_id = eid };
             if (!call(self.fd, IOCTL_GETENCODER, &e)) continue;
             for (crtcs, 0..) |cid, i| {
-                if (i < 32 and e.possible_crtcs & (@as(u32, 1) << @intCast(i)) != 0) return cid;
+                if (i < 32 and e.possible_crtcs & (@as(u32, 1) << @intCast(i)) != 0 and std.mem.indexOfScalar(u32, taken, cid) == null) return cid;
             }
         }
         return null;
+    }
+
+    /// A monitor lent to another process: `fd` drives its connector and CRTC and nothing else.
+    pub const Lease = struct { fd: i32, id: u32 };
+
+    pub fn lease(self: *Device, out: *const Output) ?Lease {
+        const objects = [2]u32{ out.connector_id, out.crtc_id };
+        var l: CreateLease = .{ .object_ids = @intFromPtr(&objects), .object_count = objects.len, .flags = sys.O_CLOEXEC };
+        if (!call(self.fd, IOCTL_CREATE_LEASE, &l)) {
+            log.warn("cannot lend connector {d} (errno {d})", .{ out.connector_id, sys.errno() });
+            return null;
+        }
+        return .{ .fd = @intCast(l.fd), .id = l.lessee_id };
+    }
+
+    pub fn revoke(self: *Device, id: u32) void {
+        // Fails when the borrower has already let go, which is as good.
+        _ = call(self.fd, IOCTL_REVOKE_LEASE, &RevokeLease{ .lessee_id = id });
     }
 
     pub fn createBuffer(self: *Device, width: u32, height: u32) Error!Buffer {
@@ -540,24 +693,62 @@ pub const Device = struct {
     }
 
     pub fn destroyBuffer(self: *Device, b: *Buffer) void {
-        _ = munmap(@ptrCast(b.pixels.ptr), b.size);
+        _ = munmap(@ptrCast(@alignCast(b.pixels.ptr)), b.size);
         var id: c_uint = b.fb_id;
         _ = call(self.fd, IOCTL_RMFB, &id);
         _ = call(self.fd, IOCTL_DESTROY_DUMB, &DestroyDumb{ .handle = b.handle });
     }
 
-    /// Show `fb` on the output with a full mode set.
-    pub fn setMode(self: *Device, out: *const Output, b: *const Buffer) Error!void {
+    /// The id of the connector's property of this name, if the driver offers it.
+    fn connectorProperty(self: *Device, connector_id: u32, name: []const u8) ?u32 {
+        var ids: [64]u32 = undefined;
+        var values: [64]u64 = undefined;
+        var list: ObjProperties = .{ .props_ptr = @intFromPtr(&ids), .values_ptr = @intFromPtr(&values), .count = ids.len, .obj_id = connector_id, .obj_type = DRM_MODE_OBJECT_CONNECTOR };
+        if (!call(self.fd, IOCTL_OBJ_GETPROPERTIES, &list) or list.count > ids.len) return null;
+        for (ids[0..list.count]) |id| {
+            var property: Property = .{ .prop_id = id };
+            if (!call(self.fd, IOCTL_GETPROPERTY, &property)) continue;
+            if (std.mem.eql(u8, std.mem.sliceTo(&property.name, 0), name)) return id;
+        }
+        return null;
+    }
+
+    /// Has a panel scale a smaller mode over the whole of itself; drivers otherwise tend to keep
+    /// its shape and leave bars. Not every driver offers the choice.
+    fn fillPanel(self: *Device, connector_id: u32) void {
+        const id = self.connectorProperty(connector_id, "scaling mode") orelse return;
+        var set: SetConnectorProperty = .{ .value = DRM_MODE_SCALE_FULLSCREEN, .prop_id = id, .connector_id = connector_id };
+        if (!call(self.fd, IOCTL_SETPROPERTY, &set)) log.info("the panel keeps its shape when scaling (errno {d})", .{sys.errno()});
+    }
+
+    /// Switches the monitor on a connector off (it sleeps) or back on.
+    pub fn setPower(self: *Device, connector_id: u32, on: bool) bool {
+        const id = self.connectorProperty(connector_id, "DPMS") orelse return false;
+        var set: SetConnectorProperty = .{ .value = if (on) 0 else 3, .prop_id = id, .connector_id = connector_id };
+        if (call(self.fd, IOCTL_SETPROPERTY, &set)) return true;
+        self.last_errno = sys.errno();
+        return false;
+    }
+
+    /// Show `fb` on the screen with a full mode set.
+    pub fn setMode(self: *Device, screen: *const Screen, b: *const Buffer) Error!void {
+        const out = &screen.out;
         var conn = out.connector_id;
+        if (out.stretched) self.fillPanel(conn);
         var crtc: Crtc = .{
             .set_connectors_ptr = @intFromPtr(&conn),
             .count_connectors = 1,
             .crtc_id = out.crtc_id,
             .fb_id = b.fb_id,
+            .x = screen.x,
+            .y = screen.y,
             .mode_valid = 1,
             .mode = out.mode,
         };
-        if (!call(self.fd, IOCTL_SETCRTC, &crtc)) return error.ModeSetFailed;
+        if (!call(self.fd, IOCTL_SETCRTC, &crtc)) {
+            self.last_errno = sys.errno();
+            return error.ModeSetFailed;
+        }
     }
 
     /// Queue a flip to `b`; completion arrives as an event on the fd, carrying `number`.
@@ -584,35 +775,42 @@ pub fn connectorName(buf: []u8, connector_type: u32, type_id: u32) []const u8 {
 
 /// A mode the administrator asked for: `1920x1080` or `1920x1080@60`.
 /// Zero fields mean "any".
-pub const ModeRequest = struct {
-    w: u16 = 0,
-    h: u16 = 0,
-    hz: u32 = 0,
-
-    pub fn parse(text: []const u8) ?ModeRequest {
-        if (text.len == 0) return .{};
-        const x = std.mem.indexOfScalar(u8, text, 'x') orelse return null;
-        const at = std.mem.indexOfScalar(u8, text, '@');
-        if (at != null and at.? < x) return null;
-        const w = std.fmt.parseInt(u16, text[0..x], 10) catch return null;
-        const h = std.fmt.parseInt(u16, text[x + 1 .. at orelse text.len], 10) catch return null;
-        const hz: u32 = if (at) |a| (std.fmt.parseInt(u32, text[a + 1 ..], 10) catch return null) else 0;
-        if (w == 0 or h == 0) return null;
-        return .{ .w = w, .h = h, .hz = hz };
-    }
-};
+pub const ModeRequest = @import("modes.zig").ModeRequest;
 
 /// The requested mode if the display has it, else the preferred mode, else
 /// the largest progressive one.
 pub fn pickModeFor(modes: []const ModeInfo, want: ModeRequest) ?ModeInfo {
     if (want.w != 0) {
-        for (modes) |m| {
-            if (m.flags & (DRM_MODE_FLAG_INTERLACE | DRM_MODE_FLAG_DBLSCAN) != 0) continue;
-            if (m.hdisplay == want.w and m.vdisplay == want.h and (want.hz == 0 or m.vrefresh == want.hz)) return m;
-        }
+        if (findMode(modes, want)) |m| return m;
         log.warn("display has no {d}x{d} (refresh {d}, 0 = any) mode; using the default one", .{ want.w, want.h, want.hz });
     }
     return pickMode(modes);
+}
+
+/// LVDS, eDP and DSI: screens built into the machine, whose driver can scale.
+fn isPanel(connector_type: u32) bool {
+    return connector_type == 7 or connector_type == 14 or connector_type == 16;
+}
+
+/// `shared`, if a panel with these modes can be stretched over with it: smaller than its own mode
+/// in one direction and larger in neither.
+fn stretchMode(modes: []const ModeInfo, shared: ?ModeInfo) ?ModeInfo {
+    var m = shared orelse return null;
+    const own = pickMode(modes) orelse return null;
+    if (m.hdisplay > own.hdisplay or m.vdisplay > own.vdisplay) return null;
+    if (m.hdisplay == own.hdisplay and m.vdisplay == own.vdisplay) return null;
+    // It is not one of this panel's preferred modes.
+    m.type &= ~@as(u32, DRM_MODE_TYPE_PREFERRED);
+    return m;
+}
+
+/// The progressive mode asked for, if there is one.
+fn findMode(modes: []const ModeInfo, want: ModeRequest) ?ModeInfo {
+    for (modes) |m| {
+        if (m.flags & (DRM_MODE_FLAG_INTERLACE | DRM_MODE_FLAG_DBLSCAN) != 0) continue;
+        if (m.hdisplay == want.w and m.vdisplay == want.h and (want.hz == 0 or m.vrefresh == want.hz)) return m;
+    }
+    return null;
 }
 
 /// The preferred mode, else the largest progressive one.
@@ -666,6 +864,8 @@ test "ioctl numbers match the kernel headers" {
     // Values computed from drm.h: DRM_IOWR(0xA0, struct drm_mode_card_res) etc.
     try testing.expectEqual(@as(c_ulong, 0xC04064A0), IOCTL_GETRESOURCES);
     try testing.expectEqual(@as(c_ulong, 0xC05064A7), IOCTL_GETCONNECTOR);
+    try testing.expectEqual(@as(c_ulong, 0xC01864C6), IOCTL_CREATE_LEASE);
+    try testing.expectEqual(@as(c_ulong, 0xC00464C9), IOCTL_REVOKE_LEASE);
     try testing.expectEqual(@as(c_ulong, 0xC02064B2), IOCTL_CREATE_DUMB);
     try testing.expectEqual(@as(c_ulong, 0x0000641E), IOCTL_SET_MASTER);
     try testing.expectEqual(@as(c_ulong, 0xC01864B0), IOCTL_PAGE_FLIP);
@@ -756,4 +956,60 @@ test "only the flip asked about counts as done" {
     }
     try std.testing.expectEqual(@as(u32, 1), flipsDone(&bytes, 7));
     try std.testing.expectEqual(@as(u32, 0), flipsDone(bytes[0..32], 7));
+}
+
+fn testOutput(w: u16, h: u16, mm_height: u32) Output {
+    var mode = std.mem.zeroes(ModeInfo);
+    mode.hdisplay = w;
+    mode.vdisplay = h;
+    return .{ .connector_id = 0, .crtc_id = 0, .mode = mode, .mm_width = 0, .mm_height = mm_height };
+}
+
+test "a panel is stretched only over a mode it can hold" {
+    var native = testOutput(2560, 1600, 0).mode;
+    native.type = DRM_MODE_TYPE_PREFERRED;
+    const tv = testOutput(1920, 1080, 0).mode;
+    const modes = [_]ModeInfo{native};
+    try testing.expectEqual(@as(u16, 1920), stretchMode(&modes, tv).?.hdisplay);
+    try testing.expect(stretchMode(&modes, native) == null);
+    try testing.expect(stretchMode(&modes, testOutput(3840, 1080, 0).mode) == null);
+    try testing.expect(stretchMode(&modes, null) == null);
+    try testing.expect(isPanel(14) and !isPanel(11));
+}
+
+test "mirrored screens show the whole picture, centred, whatever their sizes" {
+    const sets = [_][]const Output{
+        &.{testOutput(1920, 1080, 300)},
+        &.{ testOutput(1920, 1080, 300), testOutput(1920, 1080, 300) },
+        &.{ testOutput(1366, 768, 200), testOutput(1920, 1080, 300) },
+        // Neither holds the other: wider against taller.
+        &.{ testOutput(1920, 1080, 300), testOutput(1280, 1024, 300), testOutput(1025, 767, 0) },
+    };
+    for (sets) |outputs| {
+        var s: Screens = .arrange(outputs);
+        for (s.slice()) |screen| {
+            // What the screen reads is inside the frame buffer, and the picture inside that.
+            try testing.expect(screen.x + screen.out.width() <= s.fb_w and screen.y + screen.out.height() <= s.fb_h);
+            try testing.expect(s.x >= screen.x and s.x + s.w <= screen.x + screen.out.width());
+            try testing.expect(s.y >= screen.y and s.y + s.h <= screen.y + screen.out.height());
+        }
+    }
+    const two: Screens = .arrange(sets[2]);
+    try testing.expectEqual(@as(u32, 1366), two.width());
+    try testing.expectEqual(@as(u32, 768), two.height());
+    try testing.expectEqual(@as(u32, 277), two.x);
+    try testing.expectEqual(@as(u32, 200), two.mm_height);
+    const one: Screens = .arrange(sets[0]);
+    try testing.expectEqual(@as(u32, 0), one.x + one.y + one.list[0].x + one.list[0].y);
+    try testing.expectEqual(@as(u32, 300), one.mm_height);
+}
+
+test "the picture is drawn in the middle of the frame buffer" {
+    var memory: [8 * 4 * 6]u8 align(4) = @splat(0);
+    const s: Screens = .arrange(&.{ testOutput(8, 6, 0), testOutput(4, 2, 0) });
+    const p = s.picture(.{ .pitch = 8 * 4, .width = 8, .height = 6, .pixels = &memory });
+    p.row(0)[0] = 0xff;
+    p.row(1)[3] = 0xff00;
+    try testing.expectEqual(@as(u8, 0xff), memory[2 * 32 + 2 * 4]);
+    try testing.expectEqual(@as(u8, 0xff), memory[3 * 32 + 5 * 4 + 1]);
 }
