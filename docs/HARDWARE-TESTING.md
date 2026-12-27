@@ -30,6 +30,9 @@ on a real machine without risking being locked out, and what to send back.
 
 ## First run: one VT, started by hand
 
+Build with `zig build -Doptimize=ReleaseSafe`. A plain `zig build` is a Debug build, which draws a
+full screen at a frame or so a second and will look broken even though it is only slow.
+
 Use a VT you are not on, so a failure cannot take your session with it. From an SSH session, or
 from a root shell on another VT:
 

@@ -17,6 +17,10 @@ zig build test -Dtarget=x86_64-linux-musl  # the same, in the build that release
 scripts/qemu-console-test/run               # boots it in QEMU
 ```
 
+A plain `zig build` is a Debug build: fine for `zig build test`, but far too slow to run on a real
+screen (a full-screen frame takes about a second). Anything you put on a display, to try or to keep,
+should be built `-Doptimize=ReleaseSafe`, which keeps the safety checks and turns optimization on.
+
 ## Running
 
 `dkconsole --vt N` runs one console on VT N. `zig build` installs the service files too, under the
