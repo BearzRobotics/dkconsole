@@ -179,14 +179,14 @@ pub const Uts = struct {
 /// The SGR parameter for an agetty `\e{name}` colour or attribute.
 fn sgrFor(name: []const u8) ?[]const u8 {
     const table = [_]struct { []const u8, []const u8 }{
-        .{ "reset", "0" },        .{ "bold", "1" },        .{ "halfbright", "2" },
-        .{ "underline", "4" },    .{ "blink", "5" },       .{ "reverse", "7" },
-        .{ "black", "30" },       .{ "red", "31" },        .{ "green", "32" },
-        .{ "brown", "33" },       .{ "blue", "34" },       .{ "magenta", "35" },
-        .{ "cyan", "36" },        .{ "gray", "37" },       .{ "lightgray", "37" },
-        .{ "darkgray", "90" },    .{ "lightred", "91" },   .{ "lightgreen", "92" },
-        .{ "yellow", "93" },      .{ "lightblue", "94" },  .{ "lightmagenta", "95" },
-        .{ "lightcyan", "96" },   .{ "white", "97" },
+        .{ "reset", "0" },      .{ "bold", "1" },       .{ "halfbright", "2" },
+        .{ "underline", "4" },  .{ "blink", "5" },      .{ "reverse", "7" },
+        .{ "black", "30" },     .{ "red", "31" },       .{ "green", "32" },
+        .{ "brown", "33" },     .{ "blue", "34" },      .{ "magenta", "35" },
+        .{ "cyan", "36" },      .{ "gray", "37" },      .{ "lightgray", "37" },
+        .{ "darkgray", "90" },  .{ "lightred", "91" },  .{ "lightgreen", "92" },
+        .{ "yellow", "93" },    .{ "lightblue", "94" }, .{ "lightmagenta", "95" },
+        .{ "lightcyan", "96" }, .{ "white", "97" },
     };
     for (table) |e| if (std.mem.eql(u8, e[0], name)) return e[1];
     return null;
@@ -347,4 +347,25 @@ test "ipv6 formatting" {
     var c: [16]u8 = @splat(0);
     c[15] = 1;
     try std.testing.expectEqualStrings("::1", formatIp6(&b, c));
+}
+
+test "every colour and attribute name scripts/tty12-test puts in its banner is known" {
+    const names = [_][]const u8{
+        "bold",       "halfbright", "underline", "blink",        "reverse",   "reset", "black",    "red",
+        "green",      "brown",      "blue",      "magenta",      "cyan",      "gray",  "darkgray", "lightred",
+        "lightgreen", "yellow",     "lightblue", "lightmagenta", "lightcyan", "white",
+    };
+    for (names) |n| try std.testing.expect(sgrFor(n) != null);
+    const script = try @import("sys.zig").readFile(std.testing.allocator, "scripts/tty12-test", 1 << 20);
+    defer std.testing.allocator.free(script);
+    // Each \e{name} in the script's banner (the here-document) is one the console knows.
+    const from = std.mem.indexOf(u8, script, "<<'ISSUE'") orelse return error.TestUnexpectedResult;
+    const banner = script[from .. std.mem.indexOfPos(u8, script, from, "\nISSUE\n") orelse return error.TestUnexpectedResult];
+    var i: usize = 0;
+    while (std.mem.indexOfPos(u8, banner, i, "\\e{")) |at| {
+        const end = std.mem.indexOfScalarPos(u8, banner, at, '}') orelse break;
+        const name = banner[at + 3 .. end];
+        if (!std.mem.eql(u8, name, "nope")) try std.testing.expect(sgrFor(name) != null);
+        i = end;
+    }
 }

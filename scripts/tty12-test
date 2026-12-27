@@ -23,7 +23,8 @@ getty on another VT, or SSH.
 
 What `start` sets up
   - /run/dkconsole-test/config.toml: the test console's settings, which are the administrator's.
-    `minimal = true` (on by default anyway) and `log-level = "debug"`. No `color-scheme`: the console
+    `minimal = true` (on by default anyway), `log-level = "debug"`, and `issue-file` pointing at
+    /run/dkconsole-test/issue, a banner that shows every \e{colour} name and some raw escapes. No `color-scheme`: the console
     uses its default, linux. With FONT and a picture (below), `font` and `background-image` too.
     It also installs a purple scheme file, /etc/dkterm/schemes/dkconsole-test-system.toml, to try:
     `sudo scripts/tty12-test set color-scheme dkconsole-test-system`.
@@ -52,7 +53,9 @@ or in the session:  DKCONSOLE_CONFIG=/run/dkconsole-test/config.toml dkconsole c
 What to try, on tty12 (Ctrl+Alt+F12)
   1. At the login prompt: the built-in font, no picture, and the default linux colours.
      `minimal` is on, so no font, picture or scheme file has been read. The banner (issue file) shows.
-     The log says "minimal: until a login ...".
+     The log says "minimal: until a login ...". The banner is the colour test: each name in its own
+     colour (black, red ... white, bold, underline, reverse), the raw `\e[...m` lines, and the unknown
+     `\e{nope}` shown as plain text. Check each word is in the colour it names.
   2. Log in as yourself, and as root. The font and the picture appear for both, the colours stay linux
      (your own file may name another picture, which wins for you).
   3. Log out. Everything goes back to the plain look.
@@ -115,6 +118,19 @@ ansi = [
 EOF
 }
 
+# The banner of the test console: every `\e{name}` agetty knows, then raw escapes. Read as text, so the
+# backslashes stay as they are.
+write_issue() {
+    cat > "$1" <<'ISSUE'
+dkconsole colour test on tty\l  (\S, \m)
+\e{bold}bold\e{reset} \e{halfbright}halfbright\e{reset} \e{underline}underline\e{reset} \e{blink}blink\e{reset} \e{reverse}reverse\e{reset}
+\e{black}black\e{reset} \e{red}red\e{reset} \e{green}green\e{reset} \e{brown}brown\e{reset} \e{blue}blue\e{reset} \e{magenta}magenta\e{reset} \e{cyan}cyan\e{reset} \e{gray}gray\e{reset}
+\e{darkgray}darkgray\e{reset} \e{lightred}lightred\e{reset} \e{lightgreen}lightgreen\e{reset} \e{yellow}yellow\e{reset} \e{lightblue}lightblue\e{reset} \e{lightmagenta}lightmagenta\e{reset} \e{lightcyan}lightcyan\e{reset} \e{white}white\e{reset}
+raw escapes: \e[1;31mbold red\e[0m  \e[4;32munderlined green\e[0m  \e[38;5;208m256-colour orange\e[0m  \e[38;2;255;105;180mtrue-colour pink\e[0m
+an unknown name, \e{nope}, should show as ESC and the text {nope}
+ISSUE
+}
+
 toml_esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 
 write_files() {
@@ -131,11 +147,12 @@ write_files() {
         h=$(user_home "$tester")
         image=$(find "$h/Pictures" -maxdepth 2 -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' \) -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 1 | cut -d' ' -f2-)
     fi
+    [ -n "$dry" ] || write_issue "$dir/issue"
     out="$dir/config.toml.new"
     [ -z "$dry" ] || out=/dev/stdout   # a dry run shows the config and writes nothing
     {
         printf '# The test console on tty12; written by scripts/tty12-test.\n[console]\n'
-        printf 'minimal = true\nlog-level = "debug"\n'
+        printf 'minimal = true\nlog-level = "debug"\nissue-file = "%s"\n' "$(toml_esc "$dir/issue")"
         printf 'fallback = "/sbin/agetty --noclear tty%%N linux"\n'
         if [ -n "$font" ]; then printf 'font = "%s"\n' "$(toml_esc "$font")"; fi
         if [ -n "$image" ]; then printf 'background-image = "%s"\n' "$(toml_esc "$image")"; fi
