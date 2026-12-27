@@ -34,9 +34,9 @@ What 0.7.0 added to what 0.6.0 had, besides the multi-monitor work (see `CHANGEL
   stopped working once; it came back after logging in as root and running `chvt 2`. The code review found no
   defect and the symptom fits a pending switch that one VT never acknowledged. The log lines above exist so the
   next occurrence can be diagnosed: look for a `release requested` with no `release acknowledged` after it.
-- **dkde-term has not been told** about dkterm 0.5.0 and `termcore.schemefiles`. It still has its own list of
-  extra schemes in `src/term/schemes.zig` and could drop it. This is for the dkde session to do; nothing has
-  been sent to it.
+- **dkde-term was told** about dkterm 0.5.0 and `termcore.schemefiles` by message on 2026-12-26. It still had its
+  own list of extra schemes in `src/term/schemes.zig` and can drop it; whether it has is for the dkde session
+  to say.
 - **Not tested on a screen:** several monitors with the 0.7.0 scheme and `minimal` changes; a user's scheme
   directory that hangs (the probe in `watchSchemes` was written from the code and tested only for the ordinary
   cases); the static musl binary as an installed `/usr/bin/dkconsole`.
@@ -63,7 +63,9 @@ What 0.7.0 added to what 0.6.0 had, besides the multi-monitor work (see `CHANGEL
 ## Trying it on a real machine
 
 `sudo scripts/tty12-test start` runs a throwaway dkconsole on tty12 with its own config (`/run/dkconsole-test`),
-a scheme file of the system's and one of the user's, and a picture. Keep a getty or SSH open on another VT.
+a scheme file of the system's and one of the user's, a picture, and an issue file that shows every `\e{colour}`
+name and some raw escapes, so the colours can be checked by eye (done on real hardware 2026-12-26: all drew
+correctly). Keep a getty or SSH open on another VT.
 `stop`, `status`, `log` and `set KEY VALUE` do what they say. The session's own `dkconsole config ...` edits the
 real `/etc/dkconsole/config.toml`, not the test config (the login environment has no `DKCONSOLE_CONFIG`); use
 `sudo scripts/tty12-test set` instead. See `docs/HARDWARE-TESTING.md`.
