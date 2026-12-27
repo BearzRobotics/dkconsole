@@ -32,10 +32,19 @@ What `start` sets up
     /run/dkconsole/tty12.log).
 
 environment
-  DKCONSOLE   the binary. Default: zig-out/bin/dkconsole in this repository.
+  DKCONSOLE   the binary. Default: zig-out-safe/bin/dkconsole in this repository if there is one,
+              else zig-out/bin/dkconsole. Build the first with
+                  zig build -Doptimize=ReleaseSafe --prefix zig-out-safe
+              A plain `zig build` is a Debug build and is very slow on a full screen.
   FONT        a TrueType font file to put in the test config. Default: DejaVu Sans Mono if there is one.
   IMAGE       a PNG or JPEG to put in the config as the background picture. Default: none.
   TEST_DIR    where the test config and log go. Default: /run/dkconsole-test.
+
+The test console reads its own config, not /etc/dkconsole/config.toml, but a program run inside the
+tty12 session does not know that: `dkconsole config set ...` there changes the REAL /etc config. To
+change the test console's settings, from any VT or SSH:  sudo scripts/tty12-test set KEY VALUE
+or in the session:  DKCONSOLE_CONFIG=/run/dkconsole-test/config.toml dkconsole config set KEY VALUE
+(`config tui` and `config list` likewise).
 
 What to try, on tty12 (Ctrl+Alt+F12)
   1. At the login prompt: the built-in font, no picture, and a built-in colour scheme, not purple.
@@ -59,7 +68,11 @@ USAGE
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo=$(dirname -- "$here")
-bin=${DKCONSOLE:-$repo/zig-out/bin/dkconsole}
+# A Debug build (plain `zig build`) draws a 1920x1080 screen at a few frames a second; test with the
+# optimized one: zig build -Doptimize=ReleaseSafe --prefix zig-out-safe
+if [ -n "${DKCONSOLE:-}" ]; then bin=$DKCONSOLE
+elif [ -x "$repo/zig-out-safe/bin/dkconsole" ]; then bin=$repo/zig-out-safe/bin/dkconsole
+else bin=$repo/zig-out/bin/dkconsole; fi
 dir=${TEST_DIR:-/run/dkconsole-test}
 cfg=$dir/config.toml
 pidfile=$dir/pid
@@ -167,6 +180,8 @@ case $cmd in
         sleep 1
         running || { tail -n 20 "$logfile" >&2; die "it did not stay running; see $logfile"; }
         say "dkconsole is running on tty12 (pid $(cat "$pidfile"))."
+        say "binary: $bin"
+        say "Settings of this console: sudo $0 set KEY VALUE  (not 'dkconsole config' in the session: that edits /etc/dkconsole)"
         say "Switch to it with Ctrl+Alt+F12. Back with Ctrl+Alt+F1. Stop it: sudo $0 stop"
         say "What to try: $0 --help"
         ;;
