@@ -114,6 +114,13 @@ pub fn readFileAs(allocator: std.mem.Allocator, uid: u32, gid: u32, path: []cons
     return readInChild(allocator, uid, gid, path, max, read_deadline_ms);
 }
 
+/// A file whose path is the administrator's, read by a child with this process's own rights and
+/// given up on in time. The path may lead to a drive that hangs rather than fails (a network
+/// mount, a stuck disk), and a plain read of it would hold the console, and with it every VT switch.
+pub fn readFileGuarded(allocator: std.mem.Allocator, path: []const u8, max: usize) ReadError![]u8 {
+    return readInChild(allocator, std.c.geteuid(), std.c.getegid(), path, max, read_deadline_ms);
+}
+
 /// Longest a user's file may take to read.
 const read_deadline_ms = 3000;
 /// Tests: the next child stops as a read on a hung mount would.
@@ -311,6 +318,11 @@ fn shellBelow(allocator: std.mem.Allocator, parent: c_int, wrappers: u32) ?u32 {
 /// console fonts) is unpacked. `max` limits what is read and what it unpacks to.
 pub fn readFontFile(allocator: std.mem.Allocator, path: []const u8, max: usize) ReadError![]u8 {
     return unpackFont(allocator, try readFile(allocator, path, max), max);
+}
+
+/// `readFontFile` for a path that may not answer: see `readFileGuarded`.
+pub fn readFontFileGuarded(allocator: std.mem.Allocator, path: []const u8, max: usize) ReadError![]u8 {
+    return unpackFont(allocator, try readFileGuarded(allocator, path, max), max);
 }
 
 /// Takes `raw` over: as it is, or what it unpacks to.
@@ -795,6 +807,13 @@ test "a user's file that never answers is given up on" {
     const before = monotonicMs();
     try std.testing.expectError(error.Failed, readInChild(std.testing.allocator, getuid(), getgid(), "/etc/hostname", 64, 200));
     try std.testing.expect(monotonicMs() - before < 2000);
+}
+
+test "a file read through the guard is the same file, and a missing one is not found" {
+    const a = std.testing.allocator;
+    const v = try readFileGuarded(a, "/proc/version", 4096);
+    a.free(v);
+    try std.testing.expectError(error.NotFound, readFileGuarded(a, "/nonexistent/dkconsole-font.ttf", 4096));
 }
 
 test "as root: a file only root may read is refused to a user" {

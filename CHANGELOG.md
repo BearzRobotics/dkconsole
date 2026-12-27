@@ -9,6 +9,12 @@
 - **`minimal`** (the administrator's, **on by default**): until someone has logged in, the console uses only its built-in font and colour schemes and shows no background picture, so it parses no font, picture or scheme file before the login. The issue file is still shown. Logging in applies the settings as usual; logging out goes back. **A change for a system that sets `font`, `fallback-fonts`, `background-image` or a scheme file in `/etc/dkconsole/config.toml`:** they now show only after a login; set `minimal = false` for the old behaviour.
 - **`user-settings = false`** (the administrator's, in `/etc/dkconsole/config.toml`) stops the console reading anything of a user's: their settings file, their colour schemes, and the fonts, pictures and commands those name. `config set --user` then says it would have no effect.
 
+### Fixed
+
+- A font the administrator names is read by a child process that is given up on after 3 seconds, as a
+  user's already was. A font on a drive that hangs (a network mount, a stuck disk) no longer holds the
+  console, and with it every VT switch.
+
 ## 0.7.0-rc12
 
 - `/etc/issue` colours: `\e{lightcyan}`, `\e{yellow}`, `\e{reset}` and the other names agetty knows now draw

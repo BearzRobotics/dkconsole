@@ -269,7 +269,8 @@ const FontSet = struct {
 
     /// A PSF or TrueType font file. TrueType gets `cell_h` pixels of height.
     fn addFile(self: *FontSet, a: std.mem.Allocator, path: []const u8, cell_h: u32) bool {
-        const bytes = sys.readFontFile(a, path, font_file_max) catch |e| {
+        // The path is the administrator's, and may be on a drive that hangs: read it in a child.
+        const bytes = sys.readFontFileGuarded(a, path, font_file_max) catch |e| {
             log.warn("font {s}: cannot read ({s}); using another", .{ path, @errorName(e) });
             return false;
         };
