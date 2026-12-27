@@ -37,7 +37,9 @@ environment
                   zig build -Doptimize=ReleaseSafe --prefix zig-out-safe
               A plain `zig build` is a Debug build and is very slow on a full screen.
   FONT        a TrueType font file to put in the test config. Default: DejaVu Sans Mono if there is one.
-  IMAGE       a PNG or JPEG to put in the config as the background picture. Default: none.
+  IMAGE       a PNG or JPEG to put in the config as the background picture. Default: the newest one
+              under ~SUDO_USER/Pictures (two levels deep), so that a root session has one too. Root has no
+              settings file of its own: only this config (and `set`) can give it a picture.
   TEST_DIR    where the test config and log go. Default: /run/dkconsole-test.
 
 The test console reads its own config, not /etc/dkconsole/config.toml, but a program run inside the
@@ -50,7 +52,8 @@ What to try, on tty12 (Ctrl+Alt+F12)
   1. At the login prompt: the built-in font, no picture, and a built-in colour scheme, not purple.
      `minimal` is on, so no font, picture or scheme file has been read. The banner (issue file) shows.
      The log says "minimal: until a login ...".
-  2. Log in as yourself. The font, the picture (if IMAGE is set) and the purple scheme appear.
+  2. Log in as yourself, and as root. The font, the picture and the purple scheme appear for both
+     (your own file may name another picture, which wins for you).
   3. Log out. Everything goes back to the plain look.
   4. Your own scheme: in your session run
          mkdir -p ~/.config/dkconsole
@@ -118,12 +121,18 @@ write_files() {
             if [ -r "$f" ]; then font=$f; break; fi
         done
     fi
+    image=${IMAGE:-}
+    if [ -z "$image" ] && [ -n "$tester" ]; then
+        # The newest picture under the tester's ~/Pictures, so a root session has one to show.
+        h=$(user_home "$tester")
+        image=$(find "$h/Pictures" -maxdepth 2 -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' \) -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 1 | cut -d' ' -f2-)
+    fi
     {
         printf '# The test console on tty12; written by scripts/tty12-test.\n[console]\n'
         printf 'minimal = true\nlog-level = "debug"\ncolor-scheme = "dkconsole-test-system"\n'
         printf 'fallback = "/sbin/agetty --noclear tty%%N linux"\n'
         if [ -n "$font" ]; then printf 'font = "%s"\n' "$font"; fi
-        if [ -n "${IMAGE:-}" ]; then printf 'background-image = "%s"\n' "$IMAGE"; fi
+        if [ -n "$image" ]; then printf 'background-image = "%s"\n' "$image"; fi
     } > "$dir/config.toml.new" || die "cannot write $cfg"
     mv "$dir/config.toml.new" "$cfg" && chmod 644 "$cfg"
     if [ -n "$dry" ]; then
