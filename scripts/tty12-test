@@ -1,0 +1,211 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# A throwaway dkconsole on tty12, with a test configuration of its own, to try by hand.
+#
+#   sudo scripts/tty12-test start | stop | status | log | set KEY VALUE | reset     (--help says more)
+#
+# It starts `dkconsole --vt 12` with DKCONSOLE_CONFIG pointing at a scratch config, so nothing in
+# /etc/dkconsole is read or changed. Your other consoles (tty1, the desktop, ...) are not touched:
+# switch to tty12 with Ctrl+Alt+F12 and back with Ctrl+Alt+F1 (or any other).
+
+usage() {
+    cat <<'USAGE'
+usage: tty12-test start        set up the test files and start dkconsole on tty12
+       tty12-test stop         stop it, and take the test files away again
+       tty12-test status       is it running, and the last lines of its log
+       tty12-test log          the console's log (all of it)
+       tty12-test set KEY VAL  change a setting of the test console, which applies at once
+       tty12-test reset        clear a "too many crashes" record for tty12
+       tty12-test --help
+
+Run it as root (sudo) from the repository, with dkconsole built (zig build). Keep another way in: a
+getty on another VT, or SSH.
+
+What `start` sets up
+  - /run/dkconsole-test/config.toml: the test console's settings, which are the administrator's.
+    `minimal = true` (on by default anyway), `log-level = "debug"`, and `color-scheme = "dkconsole-test-system"`, a scheme
+    file it installs as /etc/dkterm/schemes/dkconsole-test-system.toml (purple). With FONT and IMAGE
+    set (below), `font` and `background-image` too.
+  - ~SUDO_USER/.config/dkterm/schemes/dkconsole-test-user.toml: a green scheme of the user's own.
+  - dkconsole --vt 12, started as a background process; its pid is in /run/dkconsole-test/pid and
+    its output in /run/dkconsole-test/console.log (the console's own log is also in
+    /run/dkconsole/tty12.log).
+
+environment
+  DKCONSOLE   the binary. Default: zig-out/bin/dkconsole in this repository.
+  FONT        a TrueType font file to put in the test config. Default: DejaVu Sans Mono if there is one.
+  IMAGE       a PNG or JPEG to put in the config as the background picture. Default: none.
+  TEST_DIR    where the test config and log go. Default: /run/dkconsole-test.
+
+What to try, on tty12 (Ctrl+Alt+F12)
+  1. At the login prompt: the built-in font, no picture, and a built-in colour scheme, not purple.
+     `minimal` is on, so no font, picture or scheme file has been read. The banner (issue file) shows.
+     The log says "minimal: until a login ...".
+  2. Log in as yourself. The font, the picture (if IMAGE is set) and the purple scheme appear.
+  3. Log out. Everything goes back to the plain look.
+  4. Your own scheme: in your session run
+         mkdir -p ~/.config/dkconsole
+         printf '[console]\ncolor-scheme = "dkconsole-test-user"\n' > ~/.config/dkconsole/config.toml
+     The screen turns green. Edit ~/.config/dkterm/schemes/dkconsole-test-user.toml (change the
+     background) and save: it applies at once. A name with no file is refused by
+     `dkconsole config set --user color-scheme nowhere`, not applied.
+  5. From another VT or SSH: `sudo scripts/tty12-test set minimal false`. Now the login prompt
+     itself uses the purple scheme and the font. `set user-settings false`: your own green goes,
+     and the log says nothing of yours is read.
+  6. Ctrl+Alt+F1 and back, several times; Alt+F12 as well. Each switch shows in the log
+     ("switch to ttyN requested", "release requested", "release acknowledged").
+USAGE
+}
+
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+repo=$(dirname -- "$here")
+bin=${DKCONSOLE:-$repo/zig-out/bin/dkconsole}
+dir=${TEST_DIR:-/run/dkconsole-test}
+cfg=$dir/config.toml
+pidfile=$dir/pid
+logfile=$dir/console.log
+vt=12
+sys_scheme=/etc/dkterm/schemes/dkconsole-test-system.toml
+dry=${DRY_RUN:-}
+
+die() { printf 'tty12-test: %s\n' "$*" >&2; exit 1; }
+say() { printf '%s\n' "$*"; }
+run() { if [ -n "$dry" ]; then printf '[dry run] %s\n' "$*"; else "$@"; fi; }
+
+need_root() { [ -n "$dry" ] || [ "$(id -u)" -eq 0 ] || die "run it as root: sudo $0 $*"; }
+
+# The user who ran sudo: whose own scheme to install, and who will log in on tty12.
+tester=${SUDO_USER:-}
+user_home() { getent passwd "$1" | cut -d: -f6; }
+
+running() {
+    [ -r "$pidfile" ] || return 1
+    p=$(cat "$pidfile")
+    [ -n "$p" ] && kill -0 "$p" 2>/dev/null && grep -q 'dkconsole' "/proc/$p/cmdline" 2>/dev/null
+}
+
+scheme_file() { # name background foreground
+    cat <<EOF
+# A scheme for trying dkconsole by hand; tty12-test removes it again.
+name = "$1"
+background = "$2"
+foreground = "$3"
+ansi = [
+  "#000000", "#cc3333", "#33cc33", "#cccc33", "#3333cc", "#cc33cc", "#33cccc", "#cccccc",
+  "#666666", "#ff6666", "#66ff66", "#ffff66", "#6666ff", "#ff66ff", "#66ffff", "#ffffff",
+]
+EOF
+}
+
+write_files() {
+    mkdir -p "$dir" || die "cannot make $dir"
+    font=${FONT:-}
+    if [ -z "$font" ]; then
+        for f in /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf /usr/share/fonts/TTF/DejaVuSansMono.ttf /usr/share/fonts/dejavu/DejaVuSansMono.ttf; do
+            if [ -r "$f" ]; then font=$f; break; fi
+        done
+    fi
+    {
+        printf '# The test console on tty12; written by scripts/tty12-test.\n[console]\n'
+        printf 'minimal = true\nlog-level = "debug"\ncolor-scheme = "dkconsole-test-system"\n'
+        printf 'fallback = "/sbin/agetty --noclear tty%%N linux"\n'
+        if [ -n "$font" ]; then printf 'font = "%s"\n' "$font"; fi
+        if [ -n "${IMAGE:-}" ]; then printf 'background-image = "%s"\n' "$IMAGE"; fi
+    } > "$dir/config.toml.new" || die "cannot write $cfg"
+    mv "$dir/config.toml.new" "$cfg" && chmod 644 "$cfg"
+    if [ -n "$dry" ]; then
+        say "[dry run] would also write $sys_scheme and the user's scheme"
+    else
+        mkdir -p /etc/dkterm/schemes
+        scheme_file dkconsole-test-system "#2a0a3a" "#ffe0ff" > "$sys_scheme"
+        chmod 644 "$sys_scheme"
+        if [ -n "$tester" ]; then
+            h=$(user_home "$tester")
+            if [ -n "$h" ] && [ -d "$h" ]; then
+                mkdir -p "$h/.config/dkterm/schemes"
+                scheme_file dkconsole-test-user "#0a2a0a" "#e0ffe0" > "$h/.config/dkterm/schemes/dkconsole-test-user.toml"
+                chown -R "$tester:" "$h/.config/dkterm"
+            fi
+        else
+            say "(not run through sudo: no user scheme installed; set SUDO_USER, or copy $sys_scheme to ~/.config/dkterm/schemes yourself)"
+        fi
+    fi
+    say "config: $cfg"
+    sed 's/^/    /' "$cfg"
+}
+
+remove_files() {
+    run rm -f "$sys_scheme" "$cfg" "$dir/config.toml.new"
+    if [ -n "$tester" ]; then
+        h=$(user_home "$tester")
+        if [ -n "$h" ]; then run rm -f "$h/.config/dkterm/schemes/dkconsole-test-user.toml"; fi
+    fi
+}
+
+cmd=${1:-}
+case $cmd in
+    -h | --help | help | '') usage; [ -n "$cmd" ] || exit 2; exit 0 ;;
+    start)
+        need_root "$@"
+        [ -x "$bin" ] || die "$bin not found; build it first (zig build) or set DKCONSOLE"
+        running && die "already running (pid $(cat "$pidfile")); stop it first"
+        if [ -z "$dry" ]; then
+            # A getty already on tty12 would fight for the VT.
+            for p in /proc/[0-9]*; do
+                tty=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)
+                case $tty in *agetty*tty12* | *"getty"*tty12*) die "a getty is running on tty12 (pid ${p#/proc/}); stop it first" ;; esac
+            done
+        fi
+        write_files
+        run env DKCONSOLE_CONFIG="$cfg" "$bin" recovery reset --vt $vt >/dev/null 2>&1
+        if [ -n "$dry" ]; then
+            say "[dry run] would start: DKCONSOLE_CONFIG=$cfg $bin --vt $vt"
+            exit 0
+        fi
+        DKCONSOLE_CONFIG="$cfg" setsid "$bin" --vt $vt >> "$logfile" 2>&1 < /dev/null &
+        echo $! > "$pidfile"
+        sleep 1
+        running || { tail -n 20 "$logfile" >&2; die "it did not stay running; see $logfile"; }
+        say "dkconsole is running on tty12 (pid $(cat "$pidfile"))."
+        say "Switch to it with Ctrl+Alt+F12. Back with Ctrl+Alt+F1. Stop it: sudo $0 stop"
+        say "What to try: $0 --help"
+        ;;
+    stop)
+        need_root "$@"
+        if running; then
+            p=$(cat "$pidfile")
+            kill -TERM "$p"
+            for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$p" 2>/dev/null || break; sleep 1; done
+            if kill -0 "$p" 2>/dev/null; then
+                say "pid $p did not stop in 10 s; sending KILL (tty12 may need 'sudo dkconsole recovery reset --vt 12' and a restart)"
+                kill -KILL "$p"
+            else
+                say "stopped (pid $p)"
+            fi
+        else
+            say "not running"
+        fi
+        rm -f "$pidfile"
+        remove_files
+        say "test files removed. The log stays in $logfile"
+        ;;
+    status)
+        if running; then say "running, pid $(cat "$pidfile")"; else say "not running"; fi
+        [ -r "$logfile" ] && { say "--- last lines of $logfile"; tail -n 15 "$logfile"; }
+        ;;
+    log)
+        [ -r "$logfile" ] || die "no log yet ($logfile)"
+        cat "$logfile"
+        ;;
+    set)
+        need_root "$@"
+        [ $# -eq 3 ] || die "usage: $0 set KEY VALUE"
+        [ -r "$cfg" ] || die "no test config; run start first"
+        DKCONSOLE_CONFIG="$cfg" "$bin" config set "$2" "$3"
+        ;;
+    reset)
+        need_root "$@"
+        DKCONSOLE_CONFIG="$cfg" "$bin" recovery reset --vt $vt
+        ;;
+    *) printf 'tty12-test: unknown command %s\n' "$cmd" >&2; usage >&2; exit 2 ;;
+esac
