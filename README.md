@@ -432,7 +432,7 @@ See the spec's open questions: launching a Wayland session from the console
 
 ## Status
 
-0.7.0 (see `CHANGELOG.md`). It has run on real hardware under systemd and dinit; there
+0.7.1 (see `CHANGELOG.md`). It has run on real hardware under systemd and dinit; there
 is also a QEMU test (`scripts/qemu-console-test/run`). To try it on your machine, start with
 `docs/HARDWARE-TESTING.md`.
 
